@@ -1,0 +1,41 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> echo "line1" > /tmp/r.txt
+> echo "line2" >> /tmp/r.txt
+> cat < /tmp/r.txt
+line1
+line2
+> cat /tmp/r.txt | grep line | wc -l
+      2
+> echo "a b c" | tr " " "\n" | sort -r | head -n 2
+c
+b
+> alias count="wc -l"
+> cat /tmp/r.txt | count
+      2
+> alias pipeit="echo hello | upper"
+> pipeit
+HELLO
+> time sleep 100
+slept 100 ms
+real 0.10s
+> echo "x" > /tmp/r.txt | wc -l
+      0
+> cat /tmp/r.txt
+x
+> cat /tmp/nope > /tmp/out2.txt; echo $?
+cat: /tmp/nope: no such file
+1
+> ls -l /tmp/out2.txt
+-          0  out2.txt
+> echo "redirected" > /tmp/out3.txt
+> echo "append" >> /tmp/out3.txt
+> cat /tmp/out3.txt
+redirected
+append
+> 

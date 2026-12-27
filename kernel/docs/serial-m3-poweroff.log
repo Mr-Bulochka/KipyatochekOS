@@ -1,0 +1,9 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> poweroff
+Shutting down (ACPI)...

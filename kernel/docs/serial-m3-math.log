@@ -1,0 +1,96 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> calc "2+2*2"
+6
+> calc "(2+3)*4"
+20
+> calc "2**10"
+1024
+> calc "0xff & 0x0f"
+15
+> calc "1 << 4"
+16
+> expr "10 / 3"
+3
+> calc "1/0"
+calc: division by zero
+> seq 5
+1
+2
+3
+4
+5
+> seq 2 2 10
+2
+4
+6
+8
+10
+> rand 10
+9
+> yes hi 3
+hi
+hi
+hi
+> true; echo $?
+0
+> false; echo $?
+1
+> test -f /etc/motd; echo $?
+0
+> test 5 -gt 3; echo $?
+0
+> [ "a" = "a" ]; echo $?
+0
+> base 255 16
+ff
+> base ff 16 10
+255
+> hex 255
+0xff
+> bin 10
+0b1010
+> oct 64
+0o100
+> dec 0xff
+255
+> factor 360
+360: 2 2 2 3 3 5
+> gcd 48 18
+6
+> lcm 4 6
+12
+> prime 17
+17 is prime
+> prime 18
+18 is not prime
+> primes 20
+2
+3
+5
+7
+11
+13
+17
+19
+> sum 1 2 3 4
+10
+> printf "1\n2\n3\n" | sum
+6
+> roman 2024
+MMXXIV
+> dice
+dice: 6
+> coin
+heads
+> uuid
+cfc3c034-ceff-49a5-8890-a7377146cf49
+> time sleep 100
+slept 100 ms
+real 0.10s
+> 

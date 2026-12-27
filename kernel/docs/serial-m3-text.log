@@ -1,0 +1,86 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> echo -n abc | md5sum
+900150983cd24fb0d6963f7d28e17f72  -
+> echo -n abc | sha1sum
+a9993e364706816aba3e25717850c26c9cd0d89d  -
+> echo -n abc | sha256sum
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
+> echo -n 123456789 | crc32
+cbf43926  -
+> echo "hello world" | base64
+aGVsbG8gd29ybGQK
+> echo "aGVsbG8gd29ybGQ=" | base64 -d
+hello world> echo
+
+> printf "%s %d %05d %x %X %c %%\n" hi 42 7 255 255 Z
+hi 42 00007 ff FF Z %
+> printf "a\tb\n"
+a	b
+> echo "banana apple cherry" | tr " " "\n" | sort
+apple
+banana
+cherry
+> printf "b\na\nb\nc\na\n" | sort | uniq -c
+      2 a
+      2 b
+      1 c
+> echo "a:b:c" | cut -d : -f 1,3
+a:c
+> echo "hello" | tr a-z A-Z
+HELLO
+> echo "hello" | rev
+olleh
+> echo "hello" | rot13
+uryyb
+> echo "hello" | upper
+HELLO
+> echo "HELLO" | lower
+hello
+> printf "abcdefghij" | fold -w 4
+abcd
+efgh
+ij
+> echo "one two three" | sed "s/two/TWO/"
+one TWO three
+> echo "aaa" | sed "s/a/b/g"
+bbb
+> printf "abc\0def\n" | strings -n 2
+abc
+def
+> echo "hello world" | hexdump
+00000000  68 65 6c 6c 6f 20 77 6f  72 6c 64 0a              |hello world.|
+> echo "hello" | base64 | base64 -d
+hello
+> echo
+
+> echo "foo bar" | grep -n "o b"
+1:foo bar
+> echo "foo bar" | grep -v "foo"
+> echo "foo bar" | grep -c "o"
+1
+> echo "abc" | grep "^a.c$"
+abc
+> echo "abc" | grep "a.*c"
+abc
+> printf "3\n1\n2\n" | sort -n
+1
+2
+3
+> printf "1\n2\n3\n" | tac
+3
+2
+1
+> printf "x\ny\n" | nl
+     1	x
+     2	y
+> echo "tee test" | tee /tmp/tee.txt
+tee test
+> cat /tmp/tee.txt
+tee test
+> 

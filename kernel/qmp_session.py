@@ -78,8 +78,9 @@ def main():
     ap.add_argument("--memory", type=int, default=512)
     ap.add_argument("--serial", default=r"out\serial.log")
     ap.add_argument("--shot", default=r"out\screen.png")
-    ap.add_argument("--cmds", default="", help="commands separated by |")
-    ap.add_argument("--boot-wait", type=float, default=2.0)
+    ap.add_argument("--cmds", default="", help="commands separated by --sep (default |)")
+    ap.add_argument("--sep", default="|", help="separator between commands in --cmds")
+    ap.add_argument("--boot-wait", type=float, default=3.0)
     ap.add_argument("--wait", type=float, default=0.5)
     ap.add_argument("--port", type=int, default=45502)
     ap.add_argument("--no-shot", action="store_true")
@@ -108,7 +109,7 @@ def main():
         recv(f)
         cmd(f, {"execute": "qmp_capabilities"})
 
-        for command in [c for c in args.cmds.split("|") if c != ""]:
+        for command in [c for c in args.cmds.split(args.sep) if c != ""]:
             for ch in command:
                 hmp(f, "sendkey " + key_for(ch))
                 time.sleep(0.03)
@@ -119,15 +120,18 @@ def main():
             time.sleep(wait)
 
         time.sleep(0.4)
-        if proc.poll() is None and not args.no_shot:
-            r = cmd(f, {"execute": "screendump", "arguments": {"filename": args.shot, "format": "png"}})
-            if "error" in r:
-                print("screendump failed:", r, file=sys.stderr)
-        if proc.poll() is None:
-            try:
-                cmd(f, {"execute": "quit"})
-            except Exception:
-                pass
+        try:
+            if proc.poll() is None and not args.no_shot:
+                r = cmd(f, {"execute": "screendump", "arguments": {"filename": args.shot, "format": "png"}})
+                if "error" in r:
+                    print("screendump failed:", r, file=sys.stderr)
+            if proc.poll() is None:
+                try:
+                    cmd(f, {"execute": "quit"})
+                except Exception:
+                    pass
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            pass
         s.close()
     finally:
         try:

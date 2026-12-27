@@ -2,7 +2,7 @@
 // Переключение контекста — вручную на ассемблере (context_switch).
 
 use crate::interrupts;
-use crate::kprintln;
+use crate::oprintln;
 use core::arch::global_asm;
 
 const TASK_COUNT: usize = 3;
@@ -41,6 +41,7 @@ extern "C" {
 enum TaskState {
     Ready,
     Running,
+    Stopped,
 }
 
 impl TaskState {
@@ -48,6 +49,7 @@ impl TaskState {
         match self {
             TaskState::Ready => "ready",
             TaskState::Running => "running",
+            TaskState::Stopped => "stopped",
         }
     }
 }
@@ -122,8 +124,21 @@ pub fn yield_now() {
     unsafe {
         let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
         let cur = CURRENT;
-        let next = (cur + 1) % TASK_COUNT;
-        tasks[cur].state = TaskState::Ready;
+        let mut next = cur;
+        for step in 1..=TASK_COUNT {
+            let cand = (cur + step) % TASK_COUNT;
+            if tasks[cand].state != TaskState::Stopped {
+                next = cand;
+                break;
+            }
+        }
+        if next == cur {
+            interrupts::restore(flags);
+            return;
+        }
+        if tasks[cur].state != TaskState::Stopped {
+            tasks[cur].state = TaskState::Ready;
+        }
         tasks[next].state = TaskState::Running;
         tasks[next].switches = tasks[next].switches.wrapping_add(1);
         CURRENT = next;
@@ -134,6 +149,27 @@ pub fn yield_now() {
         }
     }
     interrupts::restore(flags);
+}
+
+/// Останавливает задачу (кроме shell и idle). Демо-задачу можно убить.
+pub fn kill(pid: usize) -> Result<(), &'static str> {
+    if pid >= TASK_COUNT {
+        return Err("no such process");
+    }
+    if pid == 0 {
+        return Err("cannot kill shell");
+    }
+    if pid == 1 {
+        return Err("cannot kill idle");
+    }
+    unsafe {
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        if tasks[pid].state == TaskState::Stopped {
+            return Err("already stopped");
+        }
+        tasks[pid].state = TaskState::Stopped;
+    }
+    Ok(())
 }
 
 extern "C" fn idle_task() -> ! {
@@ -160,10 +196,10 @@ extern "C" fn demo_task() -> ! {
 pub fn print_tasks() {
     unsafe {
         let tasks = &*core::ptr::addr_of!(TASKS);
-        kprintln!("PID  NAME   STATE    SWITCHES");
+        oprintln!("PID  NAME   STATE    SWITCHES");
         for (i, t) in tasks.iter().enumerate() {
-            kprintln!("{}    {:<6} {:<8} {}", i, t.name, t.state.as_str(), t.switches);
+            oprintln!("{}    {:<6} {:<8} {}", i, t.name, t.state.as_str(), t.switches);
         }
-        kprintln!("demo task counter: {}", *core::ptr::addr_of!(DEMO_COUNTER));
+        oprintln!("demo task counter: {}", *core::ptr::addr_of!(DEMO_COUNTER));
     }
 }

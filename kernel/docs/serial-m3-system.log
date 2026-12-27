@@ -1,0 +1,158 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> uptime
+uptime: 2.99 s (299 ticks at 100 Hz)
+> ticks
+ticks: 331 (PIT 100 Hz, uptime 3310 ms)
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 320 bytes used, 2096768 bytes free (0%)
+ramfs: 6 entries (3 files, 3 dirs), 198 bytes data
+> free
+              total        used        free
+RAM (MiB)       511           -           -
+Heap (KiB)     2048           0        2047
+Ramfs         6 entries, 198 bytes data
+> lsmem
+RAM: 511 MiB (523775 KiB)
+Mapped: 0..64 MiB identity, 4 KiB pages
+Heap: 2048 KiB total, 320 bytes used, 2096768 bytes free
+Ramfs: 6/64 entries, 198 bytes file data
+> ps
+PID  NAME   STATE    SWITCHES
+0    shell  running  465
+1    idle   ready    465
+2    demo   ready    465
+demo task counter: 465
+> kill 2
+killed pid 2
+> ps
+PID  NAME   STATE    SWITCHES
+0    shell  running  532
+1    idle   ready    532
+2    demo   stopped  504
+demo task counter: 504
+> kill 0
+kill: 0: cannot kill shell
+> cpuid
+CPUID vendor: AuthenticAMD
+CPUID family=15 model=107 stepping=1
+CPUID brand: QEMU Virtual CPU version 2.5+
+CPUID features: FPU TSC MSR PAE CX8 CMOV FXSR SSE
+> date
+2026-12-27 16:43:43 (CMOS RTC, UTC)
+> uname -a
+kOS kos 0.3 i686 (Rust no_std, milestone 3)
+> whoami
+root
+> hostname
+kos
+> hostname mykos
+hostname: mykos
+> hostname
+mykos
+> id
+uid=0(root) gid=0(root) groups=0(root)
+> tty
+console (VGA + COM1)
+> mount
+ramfs on / type ramfs (rw, 64 entries, 2048 KiB heap)
+> sysinfo
+kOS 0.3 (milestone 3)
+uptime: 9.62 s
+RAM: 511 MiB, heap: 0 KiB used / 2048 KiB, ramfs: 6 entries
+tasks: 3 (shell, idle, demo), commands: 127
+> alias ll="ls -l"
+> alias
+ll='ls -l'
+> ll /etc
+-         69  motd
+> which ll
+ll: alias -> ls -l
+> which ls
+ls: builtin
+> which nope
+nope: not found
+> man calc
+calc - integer calculator (+ - * / % ** & | ^ << >>)
+category: math
+usage: calc <expression>
+> env
+USER=root
+HOME=/
+HOSTNAME=mykos
+PATH=/
+SHELL=/bin/kos-sh
+PWD=/
+OLDPWD=/
+VERSION=0.3
+> set FOO=bar
+> echo $FOO
+bar
+> export BAZ=42
+> echo $BAZ
+42
+> unset FOO
+> echo "[$FOO]"
+[]
+> history
+  1: sysinfo
+  2: alias ll="ls -l"
+  3: alias
+  4: ll /etc
+  5: which ll
+  6: which ls
+  7: which nope
+  8: man calc
+  9: env
+  10: set FOO=bar
+  11: echo $FOO
+  12: export BAZ=42
+  13: echo $BAZ
+  14: unset FOO
+  15: echo "[$FOO]"
+  16: history
+> version
+kOS kernel 0.3 (milestone 3)
+> motd
+Welcome to kOS kernel milestone 3!
+Type 'help' for the command list.
+> logo
+  _  __  ___  ___
+ | |/ / / _ \/ __|
+ | ' < | (_) \__ \
+ |_|\_\ \___/|___/
+  KipyatochekOS kernel
+> banner kOS
+#   #   ###    ####
+#  #   #   #  #
+###    #   #   ###
+#  #   #   #      #
+#   #   ###   ####
+
+> cowsay hello kOS
+ ___________
+< hello kOS >
+ -----------
+        \   ^__^
+         \  (oo)\_______
+            (__)\       )\/\
+                ||----w |
+                ||     ||
+> coffee
+      ( (
+       ) )
+    ........
+    |      |]
+    \      /
+     `----'
+  kOS coffee: compiling...
+> fortune
+Make it work, make it right, make it fast.
+> 

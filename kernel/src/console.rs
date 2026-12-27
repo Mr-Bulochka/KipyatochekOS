@@ -25,6 +25,13 @@ pub fn write_fmt(args: fmt::Arguments) {
     let _ = serial.write_fmt(args);
 }
 
+pub fn write_bytes(bytes: &[u8]) {
+    for &b in bytes {
+        vga().write_byte(b);
+    }
+    SERIAL.write_bytes(bytes);
+}
+
 pub fn clear() {
     vga().clear();
     SERIAL.write_str("\x1b[2J\x1b[H");

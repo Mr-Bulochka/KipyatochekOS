@@ -1,6 +1,6 @@
 // Информация о процессоре через инструкцию CPUID.
 
-use crate::kprintln;
+use crate::oprintln;
 use core::arch::x86::__cpuid;
 
 fn bytes_to_str(bytes: &[u8]) -> &str {
@@ -38,8 +38,8 @@ pub fn print_info() {
     };
     let stepping = eax & 0xF;
 
-    kprintln!("CPUID vendor: {}", bytes_to_str(&vendor));
-    kprintln!("CPUID family={} model={} stepping={}", family, model, stepping);
+    oprintln!("CPUID vendor: {}", bytes_to_str(&vendor));
+    oprintln!("CPUID family={} model={} stepping={}", family, model, stepping);
 
     let max_ext = __cpuid(0x8000_0000).eax;
     if max_ext >= 0x8000_0004 {
@@ -52,9 +52,9 @@ pub fn print_info() {
             brand[off + 8..off + 12].copy_from_slice(&r.ecx.to_le_bytes());
             brand[off + 12..off + 16].copy_from_slice(&r.edx.to_le_bytes());
         }
-        kprintln!("CPUID brand: {}", bytes_to_str(&brand));
+        oprintln!("CPUID brand: {}", bytes_to_str(&brand));
     } else {
-        kprintln!("CPUID brand: (not provided)");
+        oprintln!("CPUID brand: (not provided)");
     }
 
     let mut features = [0u8; 64];
@@ -83,5 +83,5 @@ pub fn print_info() {
             }
         }
     }
-    kprintln!("CPUID features: {}", bytes_to_str(&features[..n]));
+    oprintln!("CPUID features: {}", bytes_to_str(&features[..n]));
 }

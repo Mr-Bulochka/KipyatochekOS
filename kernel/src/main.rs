@@ -6,19 +6,30 @@ use core::arch::global_asm;
 use core::panic::PanicInfo;
 
 mod allocator;
+mod calc;
+mod cmd_fs;
+mod cmd_math;
+mod cmd_sys;
+mod cmd_text;
+mod commands;
 mod console;
 mod cpuid;
+mod hash;
 mod interrupts;
 mod io;
 mod keyboard;
 mod memory;
+mod out;
 mod pic;
 mod pit;
 mod ramfs;
+mod rng;
 mod rtc;
 mod sched;
 mod serial;
 mod shell;
+mod state;
+mod textutil;
 mod vga;
 
 #[macro_export]
@@ -36,6 +47,42 @@ macro_rules! kprintln {
     ($($arg:tt)*) => {{
         $crate::console::write_fmt(format_args!($($arg)*));
         $crate::console::write_str("\n");
+    }};
+}
+
+#[macro_export]
+macro_rules! oprint {
+    ($($arg:tt)*) => {
+        $crate::out::write_fmt(format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! oprintln {
+    () => {
+        $crate::out::write_str("\n")
+    };
+    ($($arg:tt)*) => {{
+        $crate::out::write_fmt(format_args!($($arg)*));
+        $crate::out::write_str("\n");
+    }};
+}
+
+#[macro_export]
+macro_rules! err {
+    ($($arg:tt)*) => {
+        $crate::out::err_fmt(format_args!($($arg)*))
+    };
+}
+
+#[macro_export]
+macro_rules! errln {
+    () => {
+        $crate::out::err_str("\n")
+    };
+    ($($arg:tt)*) => {{
+        $crate::out::err_fmt(format_args!($($arg)*));
+        $crate::out::err_str("\n");
     }};
 }
 
@@ -118,15 +165,18 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     );
     memory::init(magic, info);
     allocator::init();
+    state::init();
     ramfs::init();
     interrupts::init();
     sched::init();
     interrupts::enable();
     kprintln!(
-        "memory: {} MiB RAM, paging on, heap {} KiB, ramfs {} file(s)",
+        "memory: {} MiB RAM, paging on, heap {} KiB, ramfs {} entries ({} files, {} dirs)",
         memory::total_mb(),
         allocator::total_bytes() / 1024,
-        ramfs::file_count()
+        ramfs::entry_count(),
+        ramfs::file_count(),
+        ramfs::dir_count()
     );
     shell::run()
 }

@@ -1,0 +1,80 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> mkdir -p /work/src
+> write /work/src/main.c "int main() { return 0; }"
+wrote 24 bytes to /work/src/main.c
+> append /work/src/main.c " // kOS"
+appended 7 bytes to /work/src/main.c
+> cat /work/src/main.c
+int main() { return 0; } // kOS
+> cp /work/src/main.c /work/src/main.bak
+> mv /work/src/main.bak /work/src/old.c
+> ls -la /work/src
+d          0  .
+d          0  ..
+-         31  main.c
+-         31  old.c
+> head -n 1 /work/src/main.c
+int main() { return 0; } // kOS
+> tail -n 1 /work/src/main.c
+int main() { return 0; } // kOS
+> wc /work/src/main.c
+      0       8      31 /work/src/main.c
+> file /work/src/main.c /work
+/work/src/main.c: ASCII text
+/work: directory
+> basename /work/src/main.c .c
+main
+> dirname /work/src/main.c
+/work/src
+> realpath /work/src/../src/main.c
+/work/src/main.c
+> pushd /work/src
+/work/src
+> dirs
+/work/src /
+> popd
+/
+> rm /work/src/old.c
+> rmdir /work/src
+rmdir: /work/src: directory not empty
+> rm -r /work
+> ls /
+etc/  hello.txt  home/  readme.txt  tmp/
+> mkdir -p /demo/sub
+> write /demo/sub/a.txt "alpha"
+wrote 5 bytes to /demo/sub/a.txt
+> write /demo/sub/b.txt "beta"
+wrote 4 bytes to /demo/sub/b.txt
+> tree /demo
+/demo
+`-- sub/
+    |-- a.txt
+    `-- b.txt
+
+1 directories, 2 files
+> find /demo -name "*.txt"
+/demo/sub/a.txt
+/demo/sub/b.txt
+> stat /demo/sub/a.txt
+  File: /demo/sub/a.txt
+  Type: regular file
+  Size: 5 bytes
+  Blocks: 1
+  Inode: 8
+  Parent: /demo/sub
+> du -h /demo
+5B	/demo/sub/a.txt
+4B	/demo/sub/b.txt
+9B	/demo/sub
+9B	/demo
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K      0K   2047K    0%  /
+entries: 10/64 (files 5, dirs 5), file data: 207 bytes
+> 

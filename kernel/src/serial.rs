@@ -38,6 +38,12 @@ impl Serial {
             self.write_byte(byte);
         }
     }
+
+    pub fn write_bytes(&self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_byte(byte);
+        }
+    }
 }
 
 impl fmt::Write for &Serial {

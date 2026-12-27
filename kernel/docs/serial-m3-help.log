@@ -1,0 +1,45 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+
+kOS experimental kernel (Rust) - milestone 3
+127 commands, pipes, redirection, quotes, aliases, env
+Type 'help' for commands.
+
+> help | head -n 28
+kOS shell commands (127):
+
+[files]
+  ls           list directory contents
+  cd           change current directory
+  pwd          print current directory
+  mkdir        create directories
+  rmdir        remove empty directories
+  rm           remove files or directories
+  cp           copy files or directories
+  mv           move or rename files
+  touch        create empty file if missing
+  stat         show file status
+  tree         show directory tree
+  find         find files by glob pattern
+  du           show disk usage of files
+  df           show ramfs and heap usage
+  cat          print files or stdin
+  head         print first N lines (10)
+  tail         print last N lines (10)
+  wc           count lines, words, bytes
+  more         page through text 20 lines at a time
+  less         alias for more
+  write        create/overwrite file with text
+  append       append text to file
+  file         guess file type
+  basename     strip directory from path
+  dirname      strip last component from path
+> help calc
+calc - integer calculator (+ - * / % ** & | ^ << >>)
+category: math
+usage: calc <expression>
+> help cowsay
+cowsay - cow says something
+category: fun
+usage: cowsay [text]...
+> 
