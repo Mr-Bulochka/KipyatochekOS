@@ -1,0 +1,350 @@
+/* ==========================================================================
+   kOSb Shield & Keyboard — стили расширения
+   ==========================================================================
+   1. Косметическая блокировка рекламы (селекторы можно править здесь).
+   2. Тёмная тема для сайтов (класс kosb-dark на <html>).
+   3. Панели kOSb: тост, подсказки ссылок, поиск, справка, читалка.
+   ========================================================================== */
+
+/* ---------- 1. Скрытие рекламных блоков ---------- */
+html:not(.kosb-shield-off) .adsbygoogle,
+html:not(.kosb-shield-off) ins.adsbygoogle,
+html:not(.kosb-shield-off) [id^="google_ads_iframe"],
+html:not(.kosb-shield-off) [id^="google_ads_"],
+html:not(.kosb-shield-off) [id^="div-gpt-ad"],
+html:not(.kosb-shield-off) iframe[src*="doubleclick.net"],
+html:not(.kosb-shield-off) iframe[src*="googlesyndication.com"],
+html:not(.kosb-shield-off) iframe[src*="adservice.google"],
+html:not(.kosb-shield-off) [data-ad-slot],
+html:not(.kosb-shield-off) [data-ad-client],
+html:not(.kosb-shield-off) [data-ad-format="auto"],
+html:not(.kosb-shield-off) .ad-banner,
+html:not(.kosb-shield-off) .advertisement,
+html:not(.kosb-shield-off) .advertising-block,
+html:not(.kosb-shield-off) .ad-container,
+html:not(.kosb-shield-off) .ads-container,
+html:not(.kosb-shield-off) .ad-slot,
+html:not(.kosb-shield-off) .ad-wrapper,
+html:not(.kosb-shield-off) .ad-block,
+html:not(.kosb-shield-off) .sponsored-ad,
+html:not(.kosb-shield-off) [class^="ad-slot-"],
+html:not(.kosb-shield-off) [id^="ad-slot-"],
+html:not(.kosb-shield-off) [id^="ad-banner-"],
+html:not(.kosb-shield-off) [class*="advert-banner"],
+html:not(.kosb-shield-off) [aria-label="Advertisement"],
+html:not(.kosb-shield-off) [aria-label="Реклама"] {
+  display: none !important;
+}
+
+/* ---------- 2. Тёмная тема для сайтов ---------- */
+/* Фильтр вешается на body, чтобы панели kOSb (они лежат в <html>) не инвертировались. */
+html.kosb-dark {
+  background: #0d0906 !important;
+}
+html.kosb-dark body {
+  filter: invert(1) hue-rotate(180deg) !important;
+}
+html.kosb-dark body img,
+html.kosb-dark body video,
+html.kosb-dark body iframe,
+html.kosb-dark body canvas,
+html.kosb-dark body svg,
+html.kosb-dark body [style*="background-image"] {
+  filter: invert(1) hue-rotate(180deg) !important;
+}
+/* Если сайт уже тёмный, просто просим у него тёмные системные элементы. */
+html.kosb-dark-native {
+  color-scheme: dark !important;
+}
+
+/* ---------- 3. Общие элементы интерфейса kOSb ---------- */
+.kosb-toast {
+  position: fixed !important;
+  left: 50% !important;
+  bottom: 24px !important;
+  transform: translateX(-50%) !important;
+  background: #1a110b !important;
+  color: #eadccb !important;
+  border: 1px solid #3a2819 !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .45) !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  padding: 6px 14px !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+  opacity: 0;
+  transition: opacity .2s !important;
+  white-space: nowrap !important;
+}
+.kosb-toast.kosb-toast-show {
+  opacity: 1 !important;
+}
+
+.kosb-hint {
+  position: fixed !important;
+  background: #e0a97a !important;
+  color: #1a110b !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  line-height: 1.3 !important;
+  padding: 1px 4px !important;
+  border-radius: 2px !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+  box-shadow: 0 0 0 1px #1a110b !important;
+  text-transform: lowercase !important;
+}
+.kosb-hint.kosb-hint-new {
+  background: #d98b5f !important;
+}
+
+.kosb-findbar,
+.kosb-prompt {
+  position: fixed !important;
+  top: 16px !important;
+  right: 16px !important;
+  display: none;
+  align-items: center !important;
+  gap: 8px !important;
+  background: #1a110b !important;
+  border: 1px solid #3a2819 !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .5) !important;
+  padding: 6px 10px !important;
+  z-index: 2147483647 !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 12px !important;
+  color: #eadccb !important;
+  border-radius: 3px !important;
+}
+.kosb-prompt {
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%) !important;
+  top: 18% !important;
+  padding: 10px 12px !important;
+}
+.kosb-input {
+  background: #0d0906 !important;
+  border: 1px solid #3a2819 !important;
+  color: #eadccb !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  padding: 4px 8px !important;
+  outline: none !important;
+  border-radius: 2px !important;
+  width: 240px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+.kosb-prompt .kosb-input {
+  width: 420px !important;
+  max-width: 70vw !important;
+  padding: 6px 10px !important;
+  font-size: 13px !important;
+}
+.kosb-input:focus {
+  border-color: #e0a97a !important;
+}
+.kosb-findcount {
+  color: #a6927e !important;
+  min-width: 44px !important;
+  text-align: right !important;
+  font-variant-numeric: tabular-nums !important;
+}
+
+/* ---------- Справка по клавишам ---------- */
+.kosb-help {
+  position: fixed !important;
+  inset: 0 !important;
+  display: none;
+  align-items: center !important;
+  justify-content: center !important;
+  background: rgba(13, 9, 6, .72) !important;
+  z-index: 2147483647 !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  color: #eadccb !important;
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+}
+.kosb-help-card {
+  background: #1a110b !important;
+  border: 1px solid #3a2819 !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55) !important;
+  padding: 20px 24px !important;
+  width: min(580px, calc(100vw - 32px)) !important;
+  max-height: 82vh !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+  border-radius: 4px !important;
+}
+.kosb-help-title {
+  color: #e0a97a !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  letter-spacing: 1px !important;
+  margin-bottom: 14px !important;
+}
+.kosb-help-grid {
+  display: grid !important;
+  grid-template-columns: 104px 1fr !important;
+  gap: 6px 14px !important;
+  align-items: baseline !important;
+}
+.kosb-help-grid kbd {
+  background: #0d0906 !important;
+  border: 1px solid #3a2819 !important;
+  color: #e0a97a !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+  padding: 1px 6px !important;
+  border-radius: 2px !important;
+  justify-self: start !important;
+  white-space: nowrap !important;
+}
+.kosb-help-grid span {
+  color: #eadccb !important;
+}
+.kosb-help-stats {
+  margin-top: 16px !important;
+  padding-top: 12px !important;
+  border-top: 1px solid #3a2819 !important;
+  color: #e0a97a !important;
+  font-size: 11px !important;
+}
+.kosb-help-foot {
+  margin-top: 8px !important;
+  color: #a6927e !important;
+  font-size: 10px !important;
+}
+
+/* ---------- Режим читалки ---------- */
+.kosb-reader {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483646 !important;
+  background: #0d0906 !important;
+  color: #eadccb !important;
+  overflow-y: auto !important;
+  padding: 48px 20px 96px !important;
+  font-family: Georgia, 'Times New Roman', serif !important;
+  font-size: 19px !important;
+  line-height: 1.7 !important;
+  text-align: left !important;
+  box-sizing: border-box !important;
+  color-scheme: dark !important;
+}
+.kosb-reader * {
+  box-sizing: border-box !important;
+}
+.kosb-reader-page {
+  max-width: 720px !important;
+  margin: 0 auto !important;
+}
+.kosb-reader-page h1 {
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 26px !important;
+  line-height: 1.25 !important;
+  color: #e0a97a !important;
+  margin: 0 0 8px !important;
+  font-weight: 700 !important;
+}
+.kosb-reader-meta {
+  color: #a6927e !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 11px !important;
+  line-height: 1.5 !important;
+  margin-bottom: 28px !important;
+  word-break: break-all !important;
+}
+.kosb-reader-page p {
+  margin: 0 0 1em !important;
+  color: inherit !important;
+}
+.kosb-reader-page h2,
+.kosb-reader-page h3,
+.kosb-reader-page h4 {
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  color: #e0a97a !important;
+  line-height: 1.3 !important;
+  margin: 1.4em 0 .5em !important;
+}
+.kosb-reader-page a {
+  color: #e0a97a !important;
+  text-decoration: underline !important;
+}
+.kosb-reader-page img,
+.kosb-reader-page video {
+  max-width: 100% !important;
+  height: auto !important;
+  border-radius: 4px !important;
+  margin: 12px 0 !important;
+}
+.kosb-reader-page pre,
+.kosb-reader-page code {
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: .82em !important;
+  background: #1a110b !important;
+  color: #eadccb !important;
+}
+.kosb-reader-page pre {
+  padding: 12px 14px !important;
+  overflow-x: auto !important;
+  border: 1px solid #3a2819 !important;
+  border-radius: 3px !important;
+}
+.kosb-reader-page blockquote {
+  border-left: 3px solid #d98b5f !important;
+  margin: 1em 0 !important;
+  padding-left: 16px !important;
+  color: #c9b6a2 !important;
+}
+.kosb-reader-page ul,
+.kosb-reader-page ol {
+  margin: 0 0 1em 1.4em !important;
+  padding: 0 !important;
+}
+.kosb-reader-page table {
+  border-collapse: collapse !important;
+  width: 100% !important;
+  font-size: .82em !important;
+  margin: 1em 0 !important;
+}
+.kosb-reader-page td,
+.kosb-reader-page th {
+  border: 1px solid #3a2819 !important;
+  padding: 6px 8px !important;
+  text-align: left !important;
+}
+.kosb-reader-bar {
+  position: fixed !important;
+  right: 20px !important;
+  bottom: 16px !important;
+  z-index: 2147483647 !important;
+}
+.kosb-reader-close {
+  background: #1a110b !important;
+  color: #e0a97a !important;
+  border: 1px solid #3a2819 !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 11px !important;
+  padding: 6px 12px !important;
+  cursor: pointer !important;
+  border-radius: 3px !important;
+}
+.kosb-reader-close:hover {
+  border-color: #e0a97a !important;
+  color: #eadccb !important;
+}
+
+/* ---------- Подсветка поиска по странице (CSS Custom Highlight API) ---------- */
+::highlight(kosb-find) {
+  background-color: #d98b5f;
+  color: #140b07;
+}
+::highlight(kosb-find-current) {
+  background-color: #e0a97a;
+  color: #140b07;
+}
