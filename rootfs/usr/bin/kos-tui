@@ -68,6 +68,14 @@ clear_main() {
     printf '\033[3;21H'
 }
 
+# После перевода строки курсор возвращается в колонку 1 и затирает левое
+# меню, поэтому каждую строку основной области ставим в колонку 21.
+main_lines() {
+    while IFS= read -r line; do
+        printf '\033[21G%s\n' "$line"
+    done
+}
+
 draw_home() {
     w=$((W-21)); h=$((H-6))
     printf '\033[3;21H%s' "$G"
@@ -98,7 +106,7 @@ draw_home() {
     }'
     printf '%s' "$R"
     # чашка слева, чтобы не закрывать солнце; отступ держит её в своей колонке
-    printf '\033[4;23H%s' "$C"
+    printf '\033[4;1H%s' "$C"
     sed 's/^/                      /' /etc/kos/ascii/cup.txt 2>/dev/null
     printf '%s' "$R"
     printf '\033[%d;22H%skOS — KipyatochekOS%s' $((H-7)) "$G" "$R"
@@ -107,44 +115,54 @@ draw_home() {
 
 draw_term() {
     clear_main
-    printf '\033[3;21H%sТерминал%s\n\n' "$G" "$R"
-    printf '  Введи команду через ":"  (например: : kos info)\n\n'
-    printf '  Последний вывод:\n'
-    printf '  %s\n' "$lastout"
+    {
+        printf '\033[3;21H%sТерминал%s\n\n' "$G" "$R"
+        printf '  Введи команду через ":"  (например: : kos info)\n\n'
+        printf '  Последний вывод:\n'
+        printf '  %s\n' "$lastout"
+    } | main_lines
 }
 
 draw_files() {
     clear_main
-    printf '\033[3;21H%sФайлы%s\n\n' "$G" "$R"
-    ls -1 / 2>/dev/null | sed 's/^/  /'
+    {
+        printf '\033[3;21H%sФайлы%s\n\n' "$G" "$R"
+        ls -1 / 2>/dev/null | sed 's/^/  /'
+    } | main_lines
 }
 
 draw_kosb() {
     clear_main
-    printf '\033[3;21H%skOSb%s — kipyatochekOS Browser\n\n' "$G" "$R"
-    printf '  Движок: Chromium (в полной сборке)\n'
-    printf '  В TUI-базе — текстовый режим.\n\n'
-    printf '  Открыть: : kos browser <url>\n'
+    {
+        printf '\033[3;21H%skOSb%s — kipyatochekOS Browser\n\n' "$G" "$R"
+        printf '  Движок: Chromium (в полной сборке)\n'
+        printf '  В TUI-базе — текстовый режим.\n\n'
+        printf '  Открыть: : kos browser <url>\n'
+    } | main_lines
 }
 
 draw_settings() {
     clear_main
-    printf '\033[3;21H%sНастройки / Пресеты%s\n\n' "$G" "$R"
-    printf '  Доступные пресеты:\n'
-    ls /etc/kos/presets 2>/dev/null | sed 's/^/    /'
-    printf '\n  Применить:  : kos preset apply <name>\n'
-    printf '  СУПЕР:      : kos preset super\n'
-    printf '  Тема:       : kos theme mint|dark|alert\n'
+    {
+        printf '\033[3;21H%sНастройки / Пресеты%s\n\n' "$G" "$R"
+        printf '  Доступные пресеты:\n'
+        ls /etc/kos/presets 2>/dev/null | sed 's/^/    /'
+        printf '\n  Применить:  : kos preset apply <name>\n'
+        printf '  СУПЕР:      : kos preset super\n'
+        printf '  Тема:       : kos theme mint|dark|alert\n'
+    } | main_lines
 }
 
 draw_sys() {
     clear_main
-    printf '\033[3;21H%sСистема%s\n\n' "$G" "$R"
-    printf '  Ядро:   %s\n' "$(uname -r)"
-    printf '  Хост:   %s\n' "$(hostname)"
-    printf '  Аптайм: %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
-    printf '  Память: %s\n' "$(grep MemTotal /proc/meminfo)"
-    printf '  Тема:   %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+    {
+        printf '\033[3;21H%sСистема%s\n\n' "$G" "$R"
+        printf '  Ядро:   %s\n' "$(uname -r)"
+        printf '  Хост:   %s\n' "$(hostname)"
+        printf '  Аптайм: %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
+        printf '  Память: %s\n' "$(grep MemTotal /proc/meminfo)"
+        printf '  Тема:   %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+    } | main_lines
 }
 
 while :; do

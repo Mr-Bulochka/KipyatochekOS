@@ -61,7 +61,7 @@ while :; do
     printf '\n'
     center_line "$ACC2$I_CAL$RST  $ACC$name $y$RST" 15 "$cols"
     printf '\n'
-    center_line "$MUTEПн Вт Ср Чт Пт Сб Вс$RST" 20 "$cols"
+    center_line "${MUTE}Пн Вт Ср Чт Пт Сб Вс$RST" 20 "$cols"
 
     awk -v m="$m" -v y="$y" -v today="$today" -v cols="$cols" '
     BEGIN {
