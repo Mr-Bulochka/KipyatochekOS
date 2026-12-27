@@ -61,7 +61,7 @@ if (Test-Path $persist) {
 $common += @('-netdev', 'user,id=n0', '-device', 'virtio-net-pci,netdev=n0')
 
 if ($Headless) {
-    $common += @('-display', 'none', '-vnc', ':5')
+    $common += @('-display', 'none', '-vnc', '127.0.0.1:5')
     $common += @('-device', 'virtio-gpu-pci')
 } elseif ($mode -eq 'minimal' -or $mode -eq 'tui') {
     $common += @('-nographic')

@@ -34,7 +34,7 @@ $qargs = @(
     '-netdev', 'user,id=n0', '-device', 'virtio-net-pci,netdev=n0',
     '-vga', 'none',
     '-display', 'none',
-    '-vnc', ':5',
+    '-vnc', '127.0.0.1:5',
     '-monitor', "tcp:127.0.0.1:$monPort,server,nowait",
     '-serial', "file:$log",
     '-accel', 'whpx'
