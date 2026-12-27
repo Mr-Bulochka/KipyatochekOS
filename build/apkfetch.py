@@ -78,6 +78,10 @@ def fetch(url, dest, size=None):
             if not chunk:
                 break
             f.write(chunk)
+    got = os.path.getsize(tmp)
+    if size is not None and got != size:
+        os.unlink(tmp)
+        raise IOError("size mismatch for %s: expected %d, got %d" % (url, size, got))
     os.replace(tmp, dest)
     return dest
 

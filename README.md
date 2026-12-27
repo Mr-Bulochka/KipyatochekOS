@@ -57,12 +57,14 @@ build\run-kos-minimal.cmd
 
 ## Как собрать заново
 
-Для сборки нужны Python 3 с библиотеками Pillow и pycdlib, интернет (скрипт
-`build\apkfetch.py` качает пакеты Alpine) и папка `build\cache` с ядром
-`vmlinuz-virt`, модулями и `syslinux.zip`. Эти файлы в репозиторий не входят,
-их нужно положить в `build\cache` самому.
+Для сборки нужны Python 3 с пакетами из `build\requirements.txt` (Pillow и
+pycdlib), 7-Zip (им распаковываются модули ядра из `modloop-virt`), интернет
+(скрипт `build\apkfetch.py` качает пакеты Alpine) и папка `build\cache` с
+файлами `busybox`, `vmlinuz-virt`, `modloop-virt` и `syslinux.zip`. Эти файлы
+в репозиторий не входят, их нужно положить в `build\cache` самому.
 
 ```powershell
+python -m pip install -r build\requirements.txt
 powershell -ExecutionPolicy Bypass -File build\build-alpha.ps1
 ```
 
