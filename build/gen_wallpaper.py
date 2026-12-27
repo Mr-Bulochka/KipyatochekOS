@@ -52,18 +52,6 @@ def draw():
     halo = halo.filter(ImageFilter.GaussianBlur(int(w * 0.022)))
     img = Image.alpha_composite(img.convert("RGBA"), halo).convert("RGB")
 
-    # Солнце: чуть размытый край, чтобы не выглядело наклейкой. Рисуем его
-    # до волн, а волны над верхней частью диска пропускаем — тогда солнце
-    # остаётся чистым, а гребни пересекают только его низ, как на референсе.
-    sun = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(sun)
-    sd.ellipse([sun_x - sun_r, sun_y - sun_r, sun_x + sun_r, sun_y + sun_r],
-               fill=SUN + (255,))
-    sun = sun.filter(ImageFilter.GaussianBlur(SS * 1.2))
-    img = Image.alpha_composite(img.convert("RGBA"), sun).convert("RGB")
-
-    d = ImageDraw.Draw(img)
-
     # Топографические волны. Каждая линия — сумма двух синусов плюс подъём
     # у солнца; шаг между линиями неравномерный, поэтому рисунок не выглядит
     # параллельной штриховкой.
@@ -98,15 +86,19 @@ def draw():
                  + amp1 * math.sin(2 * math.pi * f1 * xn + p1)
                  + amp2 * math.sin(2 * math.pi * f2 * xn + p2)
                  - hill_amp * math.exp(-(((xn - 0.443) / 0.15) ** 2)))
-            # Не рисуем контуры поверх верхних двух третей солнца.
-            dx, dy = x - sun_x, y - sun_y
-            if dx * dx + dy * dy < (sun_r * 1.02) ** 2 and y < sun_y + sun_r * 0.30:
-                prev = None
-                continue
             if prev:
                 wd.line([prev, (x, y)], fill=color + (alpha,), width=width)
             prev = (x, y)
     img = Image.alpha_composite(img.convert("RGBA"), waves)
+
+    # Солнце: чуть размытый край, чтобы не выглядело наклейкой. Рисуем его
+    # после волн, чтобы диск был поверх гребней и волны его не перекрывали.
+    sun = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sun)
+    sd.ellipse([sun_x - sun_r, sun_y - sun_r, sun_x + sun_r, sun_y + sun_r],
+               fill=SUN + (255,))
+    sun = sun.filter(ImageFilter.GaussianBlur(SS * 1.2))
+    img = Image.alpha_composite(img, sun)
 
     # Виньетка по краям.
     vig = Image.new("RGBA", (w, h), (0, 0, 0, 0))

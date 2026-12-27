@@ -125,7 +125,10 @@ while :; do
         "$MINT" "$I_CHIP" "$RST" "$MINT" "$RST" "$(bar "$cpu_pct" 8)" "$CREAM" "$cpu_pct" "$RST")
     mem_row=$(printf ' %s%s%s %sMEM%s %s %s%9s%s' \
         "$MINT" "$I_DB" "$RST" "$MINT" "$RST" "$(bar "$mem_pct" 8)" "$CREAM" "$mem_line" "$RST")
-    swap_row=$(printf ' %s%s%s %sSWAP%s %s %s%9s%s' \
+    # SWAP — четыре буквы, поэтому значение выравниваем в 8 колонок, а не в 9:
+    # все строки левой панели должны быть ровно LEFT=25 колонок, иначе
+    # вертикальный разделитель │ уезжает в соседнюю колонку.
+    swap_row=$(printf ' %s%s%s %sSWAP%s %s %s%8s%s' \
         "$MINT" "$I_BOX" "$RST" "$MINT" "$RST" "$(bar "$swap_pct" 8)" "$CREAM" "$swap_line" "$RST")
 
     printf '%s%*s\n' "$cpu_row"  5 '' >> "$left"

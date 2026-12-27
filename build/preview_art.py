@@ -73,6 +73,10 @@ for text in ("- маленький дистрибутив", "для больши
     pad = max(0, (cols - len(text)) // 2 - bias)
     d.text((box_x + PAD_X + pad * char_w, y), text, font=font, fill=MUTED)
     y += LINE_H
+caption = "— Кипяточек"
+pad = max(0, (cols - len(caption)) // 2 - bias)
+d.text((box_x + PAD_X + pad * char_w, y), caption, font=font, fill=MINT)
+y += LINE_H
 
 # --- мини-чашка в fetch (21-колоночное поле, 5+11+5) --------------------------
 fx, fy = 695, 72
