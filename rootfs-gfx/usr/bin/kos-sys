@@ -1,0 +1,183 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — правый нижний монитор: CPU, память, swap и процессы
+# ==============================================================================
+# app_id=kos-sys. Обновляется раз в 2 секунды. Данные — /proc и busybox top,
+# без демонов и без внешних зависимостей. Компоновка как на референсе:
+# слева полосы и цитата, справа таблица процессов, между ними вертикаль.
+# ==============================================================================
+
+export TERM=xterm-256color
+printf '\033[?25l\033[?7l'
+. /usr/bin/kos-icons
+
+MINT=$(printf '\033[38;2;217;139;95m')
+MINT2=$(printf '\033[1;38;2;239;177;133m')
+CREAM=$(printf '\033[38;2;234;220;203m')
+MUTE=$(printf '\033[38;2;166;146;126m')
+DIM=$(printf '\033[38;2;95;76;62m')
+ITAL=$(printf '\033[3m')
+RST=$(printf '\033[0m')
+
+LEFT=25
+RIGHT=30
+
+bar() {
+    pct=$1
+    width=$2
+    [ "$pct" -lt 0 ] && pct=0
+    [ "$pct" -gt 100 ] && pct=100
+    filled=$((pct * width / 100))
+    printf '%s' "$MINT2"
+    i=0
+    while [ "$i" -lt "$filled" ]; do
+        printf '━'
+        i=$((i + 1))
+    done
+    printf '%s' "$DIM"
+    while [ "$i" -lt "$width" ]; do
+        printf '─'
+        i=$((i + 1))
+    done
+    printf '%s' "$RST"
+}
+
+cpu_sample() {
+    set -- $(grep -m1 '^cpu ' /proc/stat)
+    total=$(( $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9 + $10 ))
+    idle=$(( $5 + $6 ))
+    printf '%s %s\n' "$total" "$idle"
+}
+
+title() {
+    cols=$1
+    printf '\033[48;2;8;5;3m\033[2K\033[H'
+    printf '  %s>_' "$MINT"
+    printf '\033[48;2;26;17;11m  %skOS@desktop  %s× ' "$CREAM" "$MUTE"
+    printf '\033[48;2;8;5;3m +'
+    if [ "$cols" -ge 44 ]; then
+        printf '\033[%dG%s—  □  ✕%s' $((cols - 11)) "$MUTE" "$RST"
+    fi
+    printf '\n'
+    printf '\033[48;2;8;5;3m\033[2K\n%s' "$RST"
+}
+
+while :; do
+    printf '\033[?2026h\033[2J\033[H'
+
+    cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+    rows=$(stty size 2>/dev/null | cut -d' ' -f1)
+    [ -z "$cols" ] && cols=59
+    [ -z "$rows" ] && rows=17
+
+    title "$cols"
+
+    # CPU: два замера с паузой.
+    set -- $(cpu_sample)
+    t1=$1
+    i1=$2
+    sleep 0.3
+    set -- $(cpu_sample)
+    t2=$1
+    i2=$2
+    dt=$((t2 - t1))
+    di=$((i2 - i1))
+    if [ "$dt" -gt 0 ]; then
+        cpu_pct=$(( (dt - di) * 100 / dt ))
+    else
+        cpu_pct=0
+    fi
+
+    # Память и swap.
+    mem_total=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)
+    mem_avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null)
+    [ -z "$mem_total" ] && mem_total=0
+    [ -z "$mem_avail" ] && mem_avail=0
+    mem_used=$((mem_total - mem_avail))
+    if [ "$mem_total" -gt 0 ]; then
+        mem_pct=$((mem_used * 100 / mem_total))
+    else
+        mem_pct=0
+    fi
+    mem_line=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%.1fG/%.1fG", (t-a)/1048576, t/1048576}' /proc/meminfo 2>/dev/null)
+    [ -z "$mem_line" ] && mem_line="0.0G/0.0G"
+
+    swap_total=$(awk '/SwapTotal/{print $2}' /proc/meminfo 2>/dev/null)
+    swap_free=$(awk '/SwapFree/{print $2}' /proc/meminfo 2>/dev/null)
+    [ -z "$swap_total" ] && swap_total=0
+    [ -z "$swap_free" ] && swap_free=0
+    swap_used=$((swap_total - swap_free))
+    if [ "$swap_total" -gt 0 ]; then
+        swap_pct=$((swap_used * 100 / swap_total))
+    else
+        swap_pct=0
+    fi
+    swap_line=$(awk '/SwapTotal/{t=$2} /SwapFree/{f=$2} END{if(t>0) printf "%.0fM/%.0fM", (t-f)/1024, t/1024; else printf "0M/0M"}' /proc/meminfo 2>/dev/null)
+    [ -z "$swap_line" ] && swap_line="0M/0M"
+
+    # --- левая колонка --------------------------------------------------------
+    left=/tmp/kos-sys.left
+    right=/tmp/kos-sys.right
+    : > "$left"
+    : > "$right"
+
+    cpu_row=$(printf ' %s%s%s %sCPU%s %s %s%3s%%%s' \
+        "$MINT" "$I_CHIP" "$RST" "$MINT" "$RST" "$(bar "$cpu_pct" 8)" "$CREAM" "$cpu_pct" "$RST")
+    mem_row=$(printf ' %s%s%s %sMEM%s %s %s%9s%s' \
+        "$MINT" "$I_DB" "$RST" "$MINT" "$RST" "$(bar "$mem_pct" 8)" "$CREAM" "$mem_line" "$RST")
+    swap_row=$(printf ' %s%s%s %sSWAP%s %s %s%9s%s' \
+        "$MINT" "$I_BOX" "$RST" "$MINT" "$RST" "$(bar "$swap_pct" 8)" "$CREAM" "$swap_line" "$RST")
+
+    printf '%s%*s\n' "$cpu_row"  5 '' >> "$left"
+    printf '%s%*s\n' "$mem_row"  0 '' >> "$left"
+    printf '%s%*s\n' "$swap_row" 0 '' >> "$left"
+    printf '%25s\n' '' >> "$left"
+    printf ' %s~^~^~^~^~^~^~^~^~^~^~%s%*s\n' "$DIM" "$RST" 3 '' >> "$left"
+    printf '%25s\n' '' >> "$left"
+    printf ' %s« Делаем Linux%s%*s\n' "$ITAL$MUTE" "$RST" 10 '' >> "$left"
+    printf ' %s  проще. »%s%*s\n' "$ITAL$MUTE" "$RST" 14 '' >> "$left"
+
+    # --- правая колонка: таблица процессов ------------------------------------
+    printf '%s%-5s %5s %5s  %-11s%s\n' \
+        "$MINT" "PID" "CPU%" "MEM%" "COMMAND" "$RST" >> "$right"
+
+    mem_total_kb=$mem_total
+    [ -z "$mem_total_kb" ] && mem_total_kb=0
+
+    top -b -n 1 2>/dev/null \
+        | awk -v total="$mem_total_kb" '
+            $1 ~ /^[0-9]+$/ && NF >= 9 {
+                pid = $1
+                cpu = $8
+                name = $9
+                for (i = 10; i <= NF; i++) name = name " " $i
+                rss = 0
+                while ((getline st < ("/proc/" pid "/statm")) > 0) {
+                    split(st, a, " ")
+                    rss = a[2]
+                    close("/proc/" pid "/statm")
+                    break
+                }
+                mem = (total > 0) ? int(rss * 4 * 100 / total) : 0
+                printf "%s %s %s%%\n", pid, cpu, mem
+            }' \
+        | head -n 7 \
+        | while read -r pid cpu mem; do
+            name=$(cat "/proc/$pid/comm" 2>/dev/null)
+            [ -z "$name" ] && name="?"
+            printf '%-5s %s%5s%s %s%5s%s  %-11.11s\n' \
+                "$pid" "$MINT" "$cpu" "$RST" "$MINT" "$mem" "$RST" "$name" >> "$right"
+        done
+
+    # --- склейка колонок ------------------------------------------------------
+    i=1
+    while [ "$i" -le 8 ]; do
+        ll=$(sed -n "${i}p" "$left")
+        rl=$(sed -n "${i}p" "$right")
+        printf '%s %s│%s %s\n' "$ll" "$DIM" "$RST" "$rl"
+        i=$((i + 1))
+    done
+
+    printf '\033[?2026l'
+    sleep 2
+done

@@ -1,0 +1,196 @@
+#!/bin/busybox sh
+# ==============================================================================
+# kOS — desktop TUI
+# ==============================================================================
+# Тайловый ASCII-интерфейс в терминале. Управление с клавиатуры.
+# 1..6 — разделы, ':' — команда, q — выход в консоль.
+# ==============================================================================
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+
+size=$(stty size 2>/dev/null)
+W=$(echo "$size" | cut -d' ' -f2); [ -z "$W" ] && W=100
+H=$(echo "$size" | cut -d' ' -f1); [ -z "$H" ] && H=34
+[ "$W" -lt 70 ] && W=70
+[ "$H" -lt 24 ] && H=24
+
+# Цвета — реальные ESC-последовательности, а не текст '\033...': иначе
+# printf '%s' печатает их буквально (особенно заметно на console=tty0).
+G=$(printf '\033[1;32m'); C=$(printf '\033[1;36m'); D=$(printf '\033[2m')
+R=$(printf '\033[0m'); REV=$(printf '\033[7m')
+
+view=home
+t=0
+lastout=""
+msg="kOS desktop — 1..6 разделы, ':' команда, q выход"
+
+printf '\033[?25l'
+cleanup() {
+    stty sane 2>/dev/null
+    printf '\033[?25h\033[2J\033[H'
+}
+trap cleanup INT TERM
+
+# Неблокирующий ввод
+stty -icanon -echo min 0 time 0 2>/dev/null
+
+topbar() {
+    clock=$(date '+%H:%M')
+    # В текстовой консоли только 16 цветов: оранжевого нет, поэтому акцент
+    # подбираем по теме из доступной палитры (жёлтый = тёплый оранжевый).
+    case "$(cat /run/kos/theme 2>/dev/null || echo mint)" in
+        dark)  bg=44 ;;
+        alert) bg=41 ;;
+        *)     bg=43 ;;
+    esac
+    printf '\033[1;1H\033[%sm\033[30m kOS \033[0m' "$bg"
+    printf '\033[7m %-*s %s ' $((W-18)) "KipyatochekOS / desktop" "$clock"
+    printf '%s' "$R"
+}
+
+leftmenu() {
+    printf '\033[3;1H'
+    printf "  %s[1]%s Дом        \n" "$G" "$R"
+    printf "  %s[2]%s Терминал   \n" "$G" "$R"
+    printf "  %s[3]%s Файлы      \n" "$G" "$R"
+    printf "  %s[4]%s kOSb       \n" "$G" "$R"
+    printf "  %s[5]%s Настройки  \n" "$G" "$R"
+    printf "  %s[6]%s Система    \n" "$G" "$R"
+}
+
+clear_main() {
+    y=3
+    while [ $y -lt $((H-1)) ]; do
+        printf '\033[%d;21H%*s' "$y" $((W-21)) ""
+        y=$((y+1))
+    done
+    printf '\033[3;21H'
+}
+
+draw_home() {
+    w=$((W-21)); h=$((H-6))
+    printf '\033[3;21H%s' "$G"
+    # Каждую строку ставим на своё место явно: после '\n' консоль возвращает
+    # курсор в колонку 1 и иначе затирает левое меню.
+    awk -v t=$t -v w=$w -v h=$h 'BEGIN{
+        esc=sprintf("%c",27);
+        cx=int(w*0.66); cy=int(h*0.42); r=int(h*0.16);
+        for(y=0;y<h;y++){
+            line="";
+            for(x=0;x<w;x++){
+                ch=" ";
+                # три тонкие волны
+                for(k=0;k<3;k++){
+                    base=h*0.58 + k*2.2;
+                    amp=1.3 + k*0.5;
+                    yy=base + sin(x*0.11 + t*0.35 + k*1.7)*amp + sin(x*0.045 - t*0.22 + k*0.9)*1.1;
+                    d=y-yy;
+                    if(d>=-0.5 && d<0.5) ch=(k==0?"~":(k==1?"-":"."));
+                }
+                # солнце
+                dx=x-cx; dy=y-cy;
+                if(dx*dx+dy*dy <= r*r) ch="#";
+                line=line ch;
+            }
+            printf "%s[%d;21H%s", esc, y+3, line;
+        }
+    }'
+    printf '%s' "$R"
+    # чашка слева, чтобы не закрывать солнце; отступ держит её в своей колонке
+    printf '\033[4;23H%s' "$C"
+    sed 's/^/                      /' /etc/kos/ascii/cup.txt 2>/dev/null
+    printf '%s' "$R"
+    printf '\033[%d;22H%skOS — KipyatochekOS%s' $((H-7)) "$G" "$R"
+    printf '\033[%d;22H%s— маленький дистрибутив для больших дел —%s' $((H-6)) "$D" "$R"
+}
+
+draw_term() {
+    clear_main
+    printf '\033[3;21H%sТерминал%s\n\n' "$G" "$R"
+    printf '  Введи команду через ":"  (например: : kos info)\n\n'
+    printf '  Последний вывод:\n'
+    printf '  %s\n' "$lastout"
+}
+
+draw_files() {
+    clear_main
+    printf '\033[3;21H%sФайлы%s\n\n' "$G" "$R"
+    ls -1 / 2>/dev/null | sed 's/^/  /'
+}
+
+draw_kosb() {
+    clear_main
+    printf '\033[3;21H%skOSb%s — kipyatochekOS Browser\n\n' "$G" "$R"
+    printf '  Движок: Chromium (в полной сборке)\n'
+    printf '  В TUI-базе — текстовый режим.\n\n'
+    printf '  Открыть: : kos browser <url>\n'
+}
+
+draw_settings() {
+    clear_main
+    printf '\033[3;21H%sНастройки / Пресеты%s\n\n' "$G" "$R"
+    printf '  Доступные пресеты:\n'
+    ls /etc/kos/presets 2>/dev/null | sed 's/^/    /'
+    printf '\n  Применить:  : kos preset apply <name>\n'
+    printf '  СУПЕР:      : kos preset super\n'
+    printf '  Тема:       : kos theme mint|dark|alert\n'
+}
+
+draw_sys() {
+    clear_main
+    printf '\033[3;21H%sСистема%s\n\n' "$G" "$R"
+    printf '  Ядро:   %s\n' "$(uname -r)"
+    printf '  Хост:   %s\n' "$(hostname)"
+    printf '  Аптайм: %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
+    printf '  Память: %s\n' "$(grep MemTotal /proc/meminfo)"
+    printf '  Тема:   %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+}
+
+while :; do
+    topbar
+    leftmenu
+
+    case "$view" in
+        home)     draw_home ;;
+        term)     draw_term ;;
+        files)    draw_files ;;
+        kosb)     draw_kosb ;;
+        settings) draw_settings ;;
+        sys)      draw_sys ;;
+    esac
+
+    printf '\033[%d;1H%s %s %s' $((H-1)) "$G" "$msg" "$R"
+    printf '\033[%d;1H%s 1-6 разделы   : команда   q выход %s' "$H" "$REV" "$R"
+
+    t=$((t+1))
+
+    key=""
+    key=$(/usr/bin/kos-readkey)
+
+    case "$key" in
+        1) view=home;     msg="Дом" ;;
+        2) view=term;     msg="Терминал" ;;
+        3) view=files;    msg="Файлы" ;;
+        4) view=kosb;     msg="kOSb" ;;
+        5) view=settings; msg="Настройки" ;;
+        6) view=sys;      msg="Система" ;;
+        :)
+            stty icanon echo 2>/dev/null
+            printf '\033[?25h'
+            printf '\033[%d;1H: ' $((H-1))
+            read cmd
+            printf '\033[?25l'
+            stty -icanon -echo min 0 time 0 2>/dev/null
+            lastout=$(/usr/bin/kos $cmd 2>&1)
+            msg=$(printf '%s' "$lastout" | head -n 1)
+            ;;
+        q)
+            break
+            ;;
+    esac
+
+    sleep 0.15
+done
+
+cleanup

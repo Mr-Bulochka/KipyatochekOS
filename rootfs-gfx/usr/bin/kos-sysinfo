@@ -1,0 +1,17 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — информация о системе
+# ==============================================================================
+
+clear
+printf '\n  \033[1;32mkOS\033[0m (KipyatochekOS)\n\n'
+printf '  Ядро:        %s\n' "$(uname -r)"
+printf '  Хост:        %s\n' "$(hostname)"
+printf '  Аптайм:      %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
+printf '  Память:      %s\n' "$(grep MemTotal /proc/meminfo | sed 's/MemTotal: *//')"
+printf '  Тема:        %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+printf '  Диск:        %s\n' "$(mount | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live, без диска')"
+printf '  Sway:        %s\n' "$(sway --version 2>/dev/null | head -n 1)"
+printf '  Chromium:    %s\n' "$(chromium --version 2>/dev/null)"
+printf '\n  \033[2mВсё ещё кипяток.\033[0m\n\n  Enter — закрыть'
+read x

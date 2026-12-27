@@ -1,0 +1,42 @@
+/* kOS — левый сайдбар: тонкие иконки, тёплый активный пункт. */
+* {
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 13px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: transparent;
+    color: #a6927e;
+}
+
+#custom-side-home,
+#custom-side-term,
+#custom-side-files,
+#custom-side-web,
+#custom-side-settings,
+#custom-side-trash {
+    padding: 8px 12px;
+    margin: 2px 8px;
+    border-radius: 6px;
+    color: #a6927e;
+    background: transparent;
+    border-left: 3px solid transparent;
+}
+
+#custom-side-home {
+    color: #e8c9a8;
+    background: transparent;
+    border-left: 3px solid #e0a97a;
+    border-radius: 0;
+}
+
+#custom-side-home:hover,
+#custom-side-term:hover,
+#custom-side-files:hover,
+#custom-side-web:hover,
+#custom-side-settings:hover,
+#custom-side-trash:hover {
+    color: #efb185;
+    background: #1a110b;
+}

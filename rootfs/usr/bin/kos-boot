@@ -1,0 +1,90 @@
+#!/bin/busybox sh
+# ==============================================================================
+# kOS — загрузочная анимация
+# ==============================================================================
+# 1) kOS посимвольно разворачивается в KIPYATOCHEKOS
+# 2) ASCII-чайник (кадры в /etc/kos/boot-anim/)
+# ==============================================================================
+
+W=$(stty size 2>/dev/null | cut -d' ' -f2)
+[ -z "$W" ] && W=80
+
+# Настоящие ESC-байты: printf '%s' не разворачивает '\033' в аргументе.
+G=$(printf '\033[1;32m')   # мятно-зелёный
+C=$(printf '\033[1;36m')   # циан
+R=$(printf '\033[0m')
+WORD=KIPYATOCHEKOS
+
+center() {
+    s="$1"
+    p=$(( (W - ${#s}) / 2 ))
+    [ $p -lt 0 ] && p=0
+    printf "%${p}s%s\n" "" "$s"
+}
+
+center_c() {
+    s="$1"; c="$2"
+    p=$(( (W - ${#s}) / 2 ))
+    [ $p -lt 0 ] && p=0
+    printf "%${p}s%s%s%s\n" "" "$c" "$s" "$R"
+}
+
+printf '\033[?25l'
+
+# --- Этап 1: kOS ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+sleep 0.5
+
+# --- Этап 2: разворачивание в KIPYATOCHEKOS ---
+i=1
+while [ $i -le ${#WORD} ]; do
+    printf '\033[2J\033[H'
+    center ""
+    center_c "kOS" "$G"
+    center ""
+    center_c "$(printf %s "$WORD" | cut -c1-$i)" "$C"
+    sleep 0.07
+    i=$((i+1))
+done
+
+# --- Этап 3: полный заголовок + девиз ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+center ""
+center_c "$WORD" "$C"
+center ""
+center "— маленький дистрибутив для больших дел —"
+sleep 0.7
+
+# --- Этап 4: ASCII-чайник ---
+frame=1
+n=0
+while [ $n -lt 32 ]; do
+    printf '\033[2J\033[H'
+    center ""
+    center_c "kOS" "$G"
+    center ""
+    center_c "$WORD" "$C"
+    center ""
+    f="/etc/kos/boot-anim/teapot$frame.txt"
+    [ -f "$f" ] || f=/etc/kos/boot-anim/teapot1.txt
+    pad=$(( (W - 46) / 2 ))
+    [ $pad -lt 0 ] && pad=0
+    sp=$(printf '%*s' $pad '')
+    printf "%s%s%s\n" "$G" "$(sed "s/^/$sp/" "$f")" "$R"
+    frame=$((frame % 8 + 1))
+    n=$((n+1))
+    sleep 0.11
+done
+
+# --- Этап 5: готово ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+center ""
+center "загрузка завершена"
+sleep 0.35
+printf '\033[?25h'

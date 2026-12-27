@@ -1,0 +1,117 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — fetch в правом верхнем окне
+# ==============================================================================
+# Как на референсе: заголовок окна, слева маленькая чашка, справа пары
+# «подпись — значение». После вывода остаётся обычный shell, поэтому окно
+# не одноразовое.
+# ==============================================================================
+
+export TERM=xterm-256color
+. /usr/bin/kos-icons
+
+MINT=$(printf '\033[38;2;217;139;95m')
+MINT2=$(printf '\033[1;38;2;239;177;133m')
+CREAM=$(printf '\033[38;2;234;220;203m')
+MUTE=$(printf '\033[38;2;166;146;126m')
+DIM=$(printf '\033[38;2;95;76;62m')
+RST=$(printf '\033[0m')
+
+# Ждём, пока Sway разложит окно: иначе ширина заголовка будет старой.
+sleep 2
+
+cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+rows=$(stty size 2>/dev/null | cut -d' ' -f1)
+[ -z "$cols" ] && cols=60
+[ -z "$rows" ] && rows=18
+
+# --- заголовок окна -----------------------------------------------------------
+# Сначала весь ряд тёмный, затем «вкладка» с заголовком — светлее. Сброс
+# атрибутов (\033[0m) внутри вкладки сбросил бы фон, поэтому фон задаём
+# явно и не сбрасываем до конца строки.
+printf '\033[?25l\033[?7l'
+printf '\033[48;2;8;5;3m\033[2K\033[H'
+printf '  %s>_' "$MINT"
+printf '\033[48;2;26;17;11m  %skOS@desktop: ~  %s× ' "$CREAM" "$MUTE"
+printf '\033[48;2;8;5;3m +'
+if [ "$cols" -ge 44 ]; then
+    printf '\033[%dG%s—  □  ✕%s' $((cols - 11)) "$MUTE" "$RST"
+fi
+printf '\n'
+printf '\033[48;2;8;5;3m\033[2K\n%s' "$RST"
+
+# --- значения ---------------------------------------------------------------
+kernel=$(uname -r 2>/dev/null | cut -c1-22)
+[ -z "$kernel" ] && kernel="?"
+
+up_s=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+[ -z "$up_s" ] && up_s=0
+up_h=$((up_s / 3600))
+up_m=$(((up_s % 3600) / 60))
+if [ "$up_h" -gt 0 ]; then
+    uptime="${up_h}h ${up_m}m"
+else
+    uptime="${up_m}m"
+fi
+
+packages=$(cat /etc/kos/packages 2>/dev/null)
+[ -z "$packages" ] && packages=$(grep -c '^P:' /lib/apk/db/installed 2>/dev/null)
+[ -z "$packages" ] && packages=0
+
+out=$(swaymsg -t get_outputs -r 2>/dev/null)
+w=$(printf '%s' "$out" | grep -o '"width": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+h=$(printf '%s' "$out" | grep -o '"height": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+[ -z "$w" ] && w=1280
+[ -z "$h" ] && h=800
+
+sway_ver=$(sway --version 2>/dev/null | awk '{print $3}')
+[ -z "$sway_ver" ] && sway_ver="?"
+
+tmp=/tmp/kos-fetch.right
+: > "$tmp"
+
+printf ' %s%s%s\n' "$MINT2" "kOS@desktop" "$RST" >> "$tmp"
+printf ' %s------------%s\n' "$DIM" "$RST" >> "$tmp"
+
+row() {
+    printf ' %s%-11s%s %s%s%s\n' \
+        "$MINT" "$1" "$RST" "$CREAM" "$2" "$RST" >> "$tmp"
+}
+
+row "OS:"         "KipyatochekOS 1.0"
+row "Kernel:"     "$kernel"
+row "Uptime:"     "$uptime"
+row "Packages:"   "$packages (apk)"
+row "Shell:"      "ash"
+row "Resolution:" "${w}x${h}"
+row "DE:"         "Sway"
+row "WM:"         "Sway $sway_ver"
+row "Theme:"      "kOS coffee"
+row "Icons:"      "Nerd Font"
+row "Font:"       "CaskaydiaCove NF 11"
+
+# --- две колонки: чашка слева, fetch справа -----------------------------------
+cup=/etc/kos/ascii/cup-mini.txt
+cup_n=$(wc -l < "$cup")
+right_n=$(wc -l < "$tmp")
+max=$cup_n
+[ "$right_n" -gt "$max" ] && max=$right_n
+
+i=1
+while [ "$i" -le "$max" ]; do
+    cl=$(sed -n "${i}p" "$cup")
+    rl=$(sed -n "${i}p" "$tmp")
+    printf '%s%-21s%s  %s\n' "$MINT" "$cl" "$RST" "$rl"
+    i=$((i + 1))
+done
+
+# Подтянуть приглашение к низу окна.
+used=$((2 + max + 1))
+blanks=$((rows - used))
+while [ "$blanks" -gt 0 ]; do
+    printf '\n'
+    blanks=$((blanks - 1))
+done
+
+printf '\033[?25h\033[?7h'
+KOS_KEEP=1 exec /bin/sh

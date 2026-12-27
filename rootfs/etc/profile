@@ -1,0 +1,19 @@
+# kOS — профиль входа
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export PS1='user@kos:\w$ '
+alias ls='ls --color=auto'
+alias ll='ls -la'
+
+# Только для интерактивного входа, не для скриптов.
+# В графическом терминале (TERM=foot) баннер не нужен — там своя шапка.
+case "$-" in
+    *i*)
+        if [ "$TERM" = "linux" ]; then
+            echo ""
+            echo "  kOS minimal — консоль. Введи 'kos help'."
+            echo "  Всё открыто. Всё настраивается."
+            echo ""
+        fi
+        ;;
+esac

@@ -1,0 +1,33 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — самопроверка (для сборки и для тебя)
+# ==============================================================================
+# Проверяет то, что легко сломать: диск, тему, пресеты, графику.
+# Запуск: kos selftest   или   kos.run=/usr/bin/kos-selftest
+#
+# Маркер /persist/.selftest хранит время прошлой проверки — так видно, что
+# записи действительно переживают перезагрузку.
+# ==============================================================================
+
+echo "--- kOS selftest ---"
+echo "kernel:         $(uname -r)"
+echo "persist:        $(mount 2>/dev/null | grep -q ' /persist ' && echo yes || echo no)"
+echo "boot.count:     $(cat /persist/boot.count 2>/dev/null || echo -)"
+echo "marker-before:  $(cat /persist/.selftest 2>/dev/null || echo none)"
+echo "theme:          $(cat /persist/theme 2>/dev/null || echo -)"
+echo "presets:        $(ls /etc/kos/presets 2>/dev/null | tr '\n' ' ')"
+echo "sway:           $(command -v sway || echo no)"
+echo "chromium:       $(command -v chromium || echo no)"
+echo "gpu:            $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
+echo "input:          $(ls /dev/input 2>/dev/null | tr '\n' ' ')"
+
+date +%s > /persist/.selftest 2>/dev/null
+sync
+echo "marker-after:   $(cat /persist/.selftest 2>/dev/null || echo -)"
+
+# Проверка записи темы на диск (потом возвращаем mint).
+kos theme dark >/dev/null 2>&1
+echo "theme-after:    $(cat /persist/theme 2>/dev/null || echo -)"
+kos preset apply mint >/dev/null 2>&1
+echo "theme-back:     $(cat /persist/theme 2>/dev/null || echo -)"
+echo "--- end selftest ---"

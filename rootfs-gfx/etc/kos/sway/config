@@ -1,0 +1,152 @@
+# ==============================================================================
+# kOS — Sway: tiling ASCII desktop
+# ==============================================================================
+# Alt — модификатор. Alt+ЛКМ двигает окно (в том числе тайловое), Alt+ПКМ
+# меняет размер. Домашний стол kOS — виджеты, остальные столы — обычный
+# тайлинг для работы. Всё читаемо, всё можно переписать.
+# ==============================================================================
+
+set $mod Mod1
+set $term foot
+set $browser /usr/bin/kos-browser
+
+set $ws1 1:home
+set $ws2 2:term
+set $ws3 3:web
+set $ws4 4:files
+set $ws5 5:music
+set $ws6 6:sys
+
+font pango:CaskaydiaCove NF 10
+
+default_border pixel 1
+default_floating_border pixel 1
+default_orientation auto
+workspace_layout default
+
+gaps inner 8
+gaps outer 10
+# Верхняя и нижняя полосы — Waybar на layer-shell. Боковая панель тоже Waybar
+# и сама резервирует ширину слева. Тайловым окнам хватает небольшого зазора.
+gaps top 8
+gaps bottom 8
+# Сайдбар — Waybar поверх стола (exclusive=false), поэтому тайловым окнам
+# оставляем место слева вручную.
+gaps left 160
+
+# smart_gaps выключаем: иначе Sway обнуляет внешние отступы при одном окне.
+smart_gaps off
+smart_borders on
+
+# Клавиатура важнее мыши, но Alt+ЛКМ всегда двигает окно.
+focus_follows_mouse no
+mouse_warping output
+# Alt+ЛКМ двигает, Alt+ПКМ меняет размер. tiling_drag распространяет это и на
+# тайловые окна: тянется любая точка окна, а не только заголовок.
+floating_modifier $mod normal
+tiling_drag enable
+# Виджетам-панелям может понадобиться меньше 50 px по высоте.
+floating_minimum_size 1 x 1
+
+client.focused          #3a2819 #080503 #f6ecdf #3a2819 #080503
+client.focused_inactive #2a1d13 #080503 #a6927e #2a1d13 #080503
+client.unfocused        #1e140d #080503 #7a6857 #1e140d #080503
+client.urgent           #c98a7a #080503 #ffffff #c98a7a #080503
+
+# Тёплый кофейный фон: тонкие контурные волны и песочное солнце у горизонта.
+# Sway рисует только сплошной фон (в его gdk-pixbuf нет PNG-загрузчика),
+# поэтому PNG ставит wbg — он читает libpng. -s растягивает картинку на весь
+# экран; без него wbg оставит поля.
+exec --no-startup-id wbg -s /etc/kos/wallpaper.png
+
+# --- верхняя полоса -----------------------------------------------------------
+# Верхняя панель — Waybar (см. автозапуск ниже). Swaybar отключён: его
+# палитра и раскладка не дают нужного вида.
+
+# --- клавиатура ---------------------------------------------------------------
+input type:keyboard xkb_layout us,ru
+# Caps Lock переключает раскладку: Alt+Shift больше не конфликтует с move.
+input type:keyboard xkb_options grp:caps_toggle
+input type:keyboard repeat_delay 300
+input type:keyboard repeat_rate 40
+
+# --- стартовый стол -----------------------------------------------------------
+workspace $ws1
+
+# --- окна kOS -----------------------------------------------------------------
+for_window [app_id="kos-menu"]   floating enable, border pixel 1
+for_window [app_id="kos-dash"]   floating enable, border none
+for_window [app_id="kos-sys"]    floating enable, border pixel 1
+for_window [app_id="kos-fetch"]  floating enable, border pixel 1
+for_window [app_id="kos-cal"]    floating enable, border pixel 1
+for_window [app_id="kos-term"]   floating enable, border pixel 1
+for_window [app_id="kosb"]       border pixel 1
+for_window [app_id="foot"]       border pixel 1
+
+# --- запуск -------------------------------------------------------------------
+# Верхняя панель, нижний док и левый сайдбар — три экземпляра Waybar.
+exec --no-startup-id waybar -c /etc/kos/waybar/config -s /etc/kos/waybar/style.css
+exec --no-startup-id waybar -c /etc/kos/waybar/bottom.json -s /etc/kos/waybar/bottom.css
+exec --no-startup-id waybar -c /etc/kos/waybar/sidebar.json -s /etc/kos/waybar/sidebar.css
+
+# Центр — чашка и цитата, справа — fetch и системный монитор.
+exec --no-startup-id foot -c /etc/xdg/foot/dash.ini -a kos-dash -e /usr/bin/kos-dash
+exec --no-startup-id foot -c /etc/xdg/foot/panel.ini -a kos-fetch -e /usr/bin/kos-fetch
+exec --no-startup-id foot -c /etc/xdg/foot/panel.ini -a kos-sys -e /usr/bin/kos-sys
+exec --no-startup-id /usr/bin/kos-arrange
+
+# Автозапуск kOSb для проверки: добавить в cmdline kos.browser=1
+exec --no-startup-id sh -c 'grep -q kos.browser=1 /proc/cmdline && sleep 8 && /usr/bin/kos-browser'
+
+# --- горячие клавиши ----------------------------------------------------------
+bindsym $mod+Return      workspace "2:term", exec foot
+bindsym $mod+b           workspace "3:web", exec /usr/bin/kos-browser
+bindsym $mod+e           workspace "4:files", exec foot -e /usr/bin/kos-files
+bindsym $mod+m           workspace "5:music", exec foot -e /usr/bin/kos-music
+bindsym $mod+s           workspace "6:sys", exec foot -e top
+bindsym $mod+space       exec /usr/bin/kos-menu-toggle
+
+bindsym $mod+q           kill
+bindsym $mod+Shift+q     exec swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'
+bindsym $mod+f           fullscreen toggle
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+r           reload
+bindsym $mod+Shift+c     reload
+bindsym $mod+Shift+i     exec /usr/bin/kos-debug-tree
+
+# Переключение и перенос окон.
+bindsym $mod+Tab         focus next
+bindsym $mod+Shift+Tab   focus prev
+bindsym $mod+h           focus left
+bindsym $mod+j           focus down
+bindsym $mod+k           focus up
+bindsym $mod+l           focus right
+bindsym $mod+Shift+h     move left
+bindsym $mod+Shift+j     move down
+bindsym $mod+Shift+k     move up
+bindsym $mod+Shift+l     move right
+
+# Раскладки.
+bindsym $mod+Shift+t     layout tabbed
+bindsym $mod+Shift+s     layout stacking
+bindsym $mod+Shift+d     layout default
+
+# Рабочие столы.
+bindsym $mod+1 workspace $ws1
+bindsym $mod+2 workspace $ws2
+bindsym $mod+3 workspace $ws3
+bindsym $mod+4 workspace $ws4
+bindsym $mod+5 workspace $ws5
+bindsym $mod+6 workspace $ws6
+
+bindsym $mod+Shift+1 move container to workspace $ws1
+bindsym $mod+Shift+2 move container to workspace $ws2
+bindsym $mod+Shift+3 move container to workspace $ws3
+bindsym $mod+Shift+4 move container to workspace $ws4
+bindsym $mod+Shift+5 move container to workspace $ws5
+bindsym $mod+Shift+6 move container to workspace $ws6
+
+# Звук/яркость — если железо умеет.
+bindsym XF86AudioRaiseVolume exec amixer set Master 5%+ 2>/dev/null
+bindsym XF86AudioLowerVolume exec amixer set Master 5%- 2>/dev/null
+bindsym XF86AudioMute        exec amixer set Master toggle 2>/dev/null

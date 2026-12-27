@@ -1,0 +1,56 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — файловый менеджер (TUI, без GUI-зависимостей)
+# ==============================================================================
+# 1..9 — открыть, n/p — страница, b — вверх, q — выход.
+# ==============================================================================
+
+export TERM=xterm-256color
+cd / 2>/dev/null || cd /
+page=0
+
+while :; do
+    clear
+    printf '\n  \033[1;38;2;239;177;133mkOS\033[0m files  \033[2m%s\033[0m\n\n' "$PWD"
+
+    ls -1A > /tmp/kos-files.list 2>/dev/null
+    total=$(wc -l < /tmp/kos-files.list 2>/dev/null)
+    [ -z "$total" ] && total=0
+
+    start=$((page * 9 + 1))
+    end=$((start + 8))
+    i=1
+    sed -n "${start},${end}p" /tmp/kos-files.list 2>/dev/null | while IFS= read -r name; do
+        if [ -d "$name" ]; then
+            printf '  \033[1;36m[%d]\033[0m %s/\n' "$i" "$name"
+        else
+            printf '  \033[2m[%d]\033[0m %s\n' "$i" "$name"
+        fi
+        i=$((i + 1))
+    done
+
+    printf '\n  \033[2m%d entries | page %d\033[0m\n' "$total" "$((page + 1))"
+    printf '  \033[2m1..9 open  n/p page  b up  q quit\033[0m\n\n  > '
+
+    key=$(/usr/bin/kos-readkey)
+    case "$key" in
+        q) exit 0 ;;
+        b) cd .. 2>/dev/null || cd /; page=0 ;;
+        n) [ "$end" -lt "$total" ] && page=$((page + 1)) ;;
+        p) [ "$page" -gt 0 ] && page=$((page - 1)) ;;
+        [1-9])
+            n=$((page * 9 + key))
+            name=$(sed -n "${n}p" /tmp/kos-files.list 2>/dev/null)
+            if [ -n "$name" ] && [ -d "$name" ]; then
+                cd "$name" 2>/dev/null
+                page=0
+            elif [ -n "$name" ] && [ -f "$name" ]; then
+                clear
+                printf '\n  \033[1;38;2;239;177;133m%s\033[0m\n\n' "$name"
+                head -n 40 "$name" 2>/dev/null
+                printf '\n\n  \033[2mEnter — назад\033[0m'
+                read -r _
+            fi
+            ;;
+    esac
+done

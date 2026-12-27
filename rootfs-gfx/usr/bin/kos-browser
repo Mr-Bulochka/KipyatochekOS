@@ -1,0 +1,27 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kOSb (kipyatochekOS browser) внутри системы
+# ==============================================================================
+# Chromium + брендинг + ASCII-стартовая страница + keyboard-first расширение.
+# Флаги выбраны под live-систему: root, Wayland, программный рендер в QEMU.
+# ==============================================================================
+
+URL="${1:-file:///etc/kosb/start.html}"
+
+exec chromium \
+    --no-sandbox \
+    --ozone-platform=wayland \
+    --user-data-dir=/root/.config/kosb \
+    --load-extension=/etc/kosb/extension \
+    --start-maximized \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-sync \
+    --disable-dev-shm-usage \
+    --password-store=basic \
+    --disable-gpu \
+    --test-type \
+    --force-dark-mode \
+    --lang=ru \
+    --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection \
+    "$URL"

@@ -1,0 +1,24 @@
+# Build artifacts and downloaded packages
+/build/out/*
+!/build/out/gfx31-5.png
+!/build/out/gfx32-2.png
+!/build/out/gfx77-1.png
+!/build/out/gfx77-2.png
+!/build/out/gfx78-1.png
+!/build/out/gfx78-2.png
+/build/pkgs/
+/build/cache/
+/build/__pycache__/
+__pycache__/
+*.pyc
+
+# Kernel modules extracted during the build
+/rootfs/lib/modules/
+
+# Local browser runtime for kOSb
+/kosb/runtime/
+/kosb/chrome-win.zip
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

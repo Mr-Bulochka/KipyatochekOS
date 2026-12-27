@@ -1,0 +1,20 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — открыть/закрыть меню на текущем рабочем столе
+# ==============================================================================
+# Важно: шаблон не должен встречаться в имени этого скрипта, иначе pkill -f
+# убивает сам kos-menu-toggle. Ищем именно окно foot с app_id=kos-menu.
+MENU_PAT='foot .*-a kos-menu'
+
+if pgrep -f "$MENU_PAT" >/dev/null 2>&1; then
+    pkill -f "$MENU_PAT" 2>/dev/null
+    exit 0
+fi
+
+setsid foot -c /etc/xdg/foot/menu.ini -a kos-menu -e /usr/bin/kos-menu >/dev/null 2>&1 &
+sleep 0.4
+/usr/bin/kos-arrange-once
+# Поднять меню над прозрачным окном чашки: Sway может оставить его ниже,
+# и ASCII-чашка просвечивает сквозь пункты меню.
+swaymsg '[app_id="kos-menu"] raise' >/dev/null 2>&1
+swaymsg '[app_id="kos-menu"] focus' >/dev/null 2>&1

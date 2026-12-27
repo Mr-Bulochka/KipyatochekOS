@@ -1,0 +1,166 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — CLI (работает и в desktop, и в minimal, и в графике)
+# ==============================================================================
+# Всё открыто. Команды простые. Добавляй свои.
+# ==============================================================================
+
+CMD="$1"
+shift 2>/dev/null
+
+apply_preset() {
+    file="$1"
+    name="$2"
+    [ -f "$file" ] || { echo "Пресет не найден: $name"; return 1; }
+    # shellcheck disable=SC1090
+    . "$file"
+    [ -n "$THEME" ] && echo "$THEME" > /run/kos/theme
+    [ -n "$HOSTNAME" ] && hostname "$HOSTNAME" 2>/dev/null
+    printf '%s\n' "$name" > /run/kos/preset 2>/dev/null
+    cp "$file" /run/kos/last-preset.conf 2>/dev/null
+    if [ -w /persist ]; then cp "$file" /persist/last-preset.conf 2>/dev/null; sync; fi
+    echo "Пресет применён: $name"
+    echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
+}
+
+case "$CMD" in
+    help|"")
+        cat <<'EOF'
+kOS — команды
+  kos help                    эта справка
+  kos whoami                  кто ты в системе
+  kos info                    информация о kOS
+  kos files [path]            список файлов
+  kos theme [mint|dark|alert] сменить/показать тему
+  kos preset list             список пресетов
+  kos preset apply <name>     применить пресет
+  kos preset super            применить СУПЕР-пресет
+  kos preset import <file>    импортировать пресет
+  kos browser [url]           kOSb (Chromium)
+  kos install <pkg>           установить пакет Alpine
+  kos update                  обновить систему
+  kos persist                 состояние постоянного диска
+  kos selftest                самопроверка (диск, тема, графика)
+  kos reboot | kos poweroff   перезагрузка / выключение
+  kos coffee                  ASCII-чашка
+  kos secret                  маленькая пасхалка
+EOF
+        ;;
+    whoami)
+        echo "Ты — пользователь kOS. Создатель этой системы — ты."
+        ;;
+    info)
+        echo "kOS (KipyatochekOS) 1.0-alpha"
+        echo "Состояние: всё ещё кипяток."
+        echo "Ядро: $(uname -r)"
+        echo "Хост: $(hostname)"
+        echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
+        echo "Диск: $(mount 2>/dev/null | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live')"
+        ;;
+    files)
+        ls -la "${1:-/}" 2>/dev/null
+        ;;
+    theme)
+        case "$1" in
+            mint|dark|alert)
+                echo "$1" > /run/kos/theme
+                sync
+                echo "Тема: $1"
+                ;;
+            "")
+                echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
+                ;;
+            *)
+                echo "kos theme mint|dark|alert"
+                ;;
+        esac
+        ;;
+    preset)
+        case "$1" in
+            list)
+                ls /etc/kos/presets 2>/dev/null | sed 's/\.conf$//'
+                ;;
+            apply)
+                apply_preset "/etc/kos/presets/$2.conf" "$2"
+                ;;
+            super)
+                if [ -f /etc/kos/superpreset.conf ]; then
+                    apply_preset /etc/kos/superpreset.conf "super"
+                else
+                    echo "СУПЕР-пресет не задан: /etc/kos/superpreset.conf"
+                    echo "Пример: /etc/kos/superpreset.conf.example"
+                fi
+                ;;
+            import)
+                f="$2"
+                if [ -f "$f" ]; then
+                    cp "$f" "/etc/kos/presets/$(basename "$f")"
+                    sync
+                    echo "Импортирован: $f"
+                else
+                    echo "Файл не найден: $f"
+                fi
+                ;;
+            *)
+                echo "kos preset list|apply <name>|super|import <file>"
+                ;;
+        esac
+        ;;
+    browser)
+        if command -v chromium >/dev/null 2>&1; then
+            setsid /usr/bin/kos-browser "$1" >/tmp/kosb.log 2>&1 &
+            echo "kOSb запущен: ${1:-стартовая страница}"
+        else
+            echo "kOSb (текстовый режим) — $1"
+            echo "В этой сборке Chromium нет. Графическая альфа: build-alpha.ps1"
+        fi
+        ;;
+    install)
+        if [ -z "$1" ]; then
+            echo "kos install <пакет>"
+        elif command -v apk >/dev/null 2>&1; then
+            apk add "$@"
+        else
+            echo "apk недоступен в этой сборке"
+        fi
+        ;;
+    update)
+        if command -v apk >/dev/null 2>&1; then
+            apk update && apk upgrade
+        else
+            echo "apk недоступен в этой сборке"
+        fi
+        ;;
+    persist)
+        if mount 2>/dev/null | grep -q ' /persist '; then
+            echo "Диск подключён:"
+            df -h /persist 2>/dev/null
+            echo "Файлы:"
+            ls -la /persist
+        else
+            echo "Постоянного диска нет — система работает live (в памяти)."
+        fi
+        ;;
+    reboot)
+        echo "Перезагрузка..."
+        sync
+        reboot -f
+        ;;
+    poweroff)
+        echo "Выключение..."
+        sync
+        poweroff -f
+        ;;
+    selftest)
+        /usr/bin/kos-selftest
+        ;;
+    coffee)
+        cat /etc/kos/ascii/cup.txt
+        ;;
+    secret)
+        echo "Ты нашёл маленькую пасхалку. Всё ещё кипяток."
+        ;;
+    *)
+        echo "kos: неизвестная команда '$CMD'. Попробуй 'kos help'."
+        ;;
+esac

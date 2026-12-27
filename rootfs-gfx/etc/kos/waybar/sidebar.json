@@ -1,0 +1,53 @@
+{
+  "layer": "top",
+  "position": "left",
+  "width": 150,
+  "spacing": 0,
+  "margin-top": 20,
+  "margin-bottom": 52,
+  "exclusive": false,
+  "modules-left": [
+    "custom/side-home",
+    "custom/side-term",
+    "custom/side-files",
+    "custom/side-web",
+    "custom/side-settings",
+    "custom/side-trash"
+  ],
+
+  "custom/side-home": {
+    "format": "\uF015   Дом",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"1:home\""
+  },
+
+  "custom/side-term": {
+    "format": "\uF120   Терминал",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"2:term\", exec foot"
+  },
+
+  "custom/side-files": {
+    "format": "\uF07B   Файлы",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+  },
+
+  "custom/side-web": {
+    "format": "\uF0AC   Браузер",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+  },
+
+  "custom/side-settings": {
+    "format": "\uF013   Настройки",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"6:sys\", exec foot -e /usr/bin/kos-settings"
+  },
+
+  "custom/side-trash": {
+    "format": "\uF1F8   Корзина",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+  }
+}

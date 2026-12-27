@@ -1,0 +1,78 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — раскладка плавающих окон (один проход)
+# ==============================================================================
+# Слева сайдбар (Waybar), в центре чашка, справа сверху fetch, справа снизу
+# системный монитор. Внизу — док и карточка (Waybar).
+#
+# Координаты сняты с референса 1536x1024 и пересчитаны на 1280x800:
+#   правый столбец x=697 w=553, fetch y=73 h=314, sys y=421 h=208.
+# ==============================================================================
+
+M=30
+SIDE=160
+RIGHT=555
+TOP=72
+BOT=70
+
+out=$(swaymsg -t get_outputs -r 2>/dev/null)
+W=$(printf '%s' "$out" | grep -o '"width": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+H=$(printf '%s' "$out" | grep -o '"height": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+[ -z "$W" ] && W=1280
+[ -z "$H" ] && H=800
+
+RIGHT_X=$((W - RIGHT - M))
+
+# Центр: чашка, имя и цитата. Окно прозрачное, поэтому важен только
+# вертикальный отступ содержимого (top=5 в kos-dash).
+DASH_X=$SIDE
+DASH_Y=48
+DASH_W=$((RIGHT_X - DASH_X - 10))
+[ "$DASH_W" -lt 300 ] && DASH_W=300
+DASH_H=$((H - BOT - DASH_Y))
+
+# Правая колонка: fetch сверху, монитор снизу.
+FETCH_X=$RIGHT_X
+FETCH_Y=$TOP
+FETCH_W=$RIGHT
+FETCH_H=330
+
+SYS_X=$RIGHT_X
+SYS_Y=$((FETCH_Y + FETCH_H + 24))
+SYS_W=$RIGHT
+# На референсе монитор ниже fetch и не доходит до дока — оставляем воздух.
+SYS_H=224
+[ "$SYS_H" -gt $((H - BOT - SYS_Y)) ] && SYS_H=$((H - BOT - SYS_Y))
+
+# Меню и календарь — поверх стола.
+MENU_X=$SIDE
+MENU_Y=100
+MENU_W=320
+MENU_H=380
+
+CAL_X=$SIDE
+CAL_Y=100
+CAL_W=340
+CAL_H=300
+
+move() { swaymsg "[app_id=\"$1\"] move absolute position $2 $3" >/dev/null 2>&1; }
+size() { swaymsg "[app_id=\"$1\"] resize set $2 $3" >/dev/null 2>&1; }
+
+move kos-dash "$DASH_X" "$DASH_Y"
+size kos-dash "$DASH_W" "$DASH_H"
+
+move kos-fetch "$FETCH_X" "$FETCH_Y"
+size kos-fetch "$FETCH_W" "$FETCH_H"
+
+move kos-sys "$SYS_X" "$SYS_Y"
+size kos-sys "$SYS_W" "$SYS_H"
+
+move kos-menu "$MENU_X" "$MENU_Y"
+size kos-menu "$MENU_W" "$MENU_H"
+
+move kos-cal "$CAL_X" "$CAL_Y"
+size kos-cal "$CAL_W" "$CAL_H"
+
+# Свести курсор с сайдбара в пустую зону: иначе на старте подсвечивается
+# пункт под неподвижным указателем (выглядит как лишний выбранный пункт).
+swaymsg seat - cursor set $((W - 120)) $((H - 150)) >/dev/null 2>&1

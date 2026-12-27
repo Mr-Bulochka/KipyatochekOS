@@ -1,0 +1,29 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — пресеты (терминальное меню)
+# ==============================================================================
+
+while :; do
+    clear
+    printf '\n  \033[1;32mkOS\033[0m — пресеты\n\n'
+    i=1
+    for f in /etc/kos/presets/*.conf; do
+        [ -f "$f" ] || continue
+        printf '  [%s] %s\n' "$i" "$(basename "$f" .conf)"
+        i=$((i + 1))
+    done
+    printf '\n  [s] СУПЕР-пресет\n  [q] назад\n\n  > '
+    k=$(/usr/bin/kos-readkey)
+    case "$k" in
+        q) exit 0 ;;
+        s) kos preset super; printf '\n\n  Enter...'; read x ;;
+        *)
+            name=$(ls /etc/kos/presets 2>/dev/null | sed 's/\.conf$//' | sed -n "${k}p")
+            if [ -n "$name" ]; then
+                kos preset apply "$name"
+            fi
+            printf '\n  Enter...'
+            read x
+            ;;
+    esac
+done

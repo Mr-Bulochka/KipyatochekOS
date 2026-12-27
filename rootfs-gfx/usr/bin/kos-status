@@ -1,0 +1,63 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — строка состояния swaybar (i3bar JSON)
+# ==============================================================================
+# Слева Sway рисует рабочие столы (kOS, 2:term, ...), справа — эта строка:
+# CPU, память, IP, время, дата. Без фоновых демонов.
+# ==============================================================================
+
+printf '{"version":1}\n'
+printf '[\n'
+
+prev_total=0
+prev_idle=0
+cpu=0
+
+while :; do
+    set -- $(grep '^cpu ' /proc/stat 2>/dev/null)
+    total=0
+    i=2
+    while [ "$i" -le 9 ]; do
+        eval "v=\${$i}"
+        total=$((total + v))
+        i=$((i + 1))
+    done
+    idle=$5
+
+    if [ "$prev_total" -gt 0 ]; then
+        dt=$((total - prev_total))
+        di=$((idle - prev_idle))
+        if [ "$dt" -gt 0 ]; then
+            cpu=$(( (100 * (dt - di)) / dt ))
+        fi
+    fi
+    prev_total=$total
+    prev_idle=$idle
+
+    mem=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%d", (t-a)*100/t}' /proc/meminfo 2>/dev/null)
+    [ -z "$mem" ] && mem=0
+
+    ip=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+    [ -z "$ip" ] && ip=$(ifconfig eth0 2>/dev/null | awk '/inet /{print $2}' | sed 's/^addr://')
+    [ -z "$ip" ] && ip="-"
+
+    theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
+    case "$theme" in
+        dark)  accent="#8ab4ff" ;;
+        alert) accent="#ff5555" ;;
+        *)     accent="#d98b5f" ;;
+    esac
+
+    cpu_color="#8a8a8a"
+    [ "$cpu" -ge 80 ] && cpu_color="#ff5555"
+    mem_color="#8a8a8a"
+    [ "$mem" -ge 85 ] && mem_color="#ff5555"
+
+    printf '[{"full_text":" CPU %s%% ","color":"%s"},' "$cpu" "$cpu_color"
+    printf '{"full_text":" MEM %s%% ","color":"%s"},' "$mem" "$mem_color"
+    printf '{"full_text":" %s ","color":"#8a8a8a"},' "$ip"
+    printf '{"full_text":" %s ","color":"#d8d8d8"},' "$(date '+%H:%M')"
+    printf '{"full_text":" %s ","color":"#6a6a6a"}],\n' "$(date '+%d/%m/%y')"
+
+    sleep 1
+done

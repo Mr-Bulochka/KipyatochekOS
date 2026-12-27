@@ -1,0 +1,64 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — графическая сессия (Sway + kOSb)
+# ==============================================================================
+# Запускается из init. Если Sway падает, init вернёт текстовый десктоп.
+# ==============================================================================
+
+export XDG_RUNTIME_DIR=/run/user/0
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=sway
+export XDG_SESSION_DESKTOP=kOS
+export DESKTOP_SESSION=kOS
+export MOZ_ENABLE_WAYLAND=1
+
+# В QEMU нет GPU — рендерим программно (llvmpipe/pixman).
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export WLR_NO_HARDWARE_CURSORS=1
+
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+# Тема курсора. Без неё wlroots рисует странный fallback-глиф вместо стрелки.
+export XCURSOR_THEME=capitaine-cursors-dark
+export XCURSOR_SIZE=24
+
+# Интерактивный shell в терминале: чистый экран + приглашение kOS.
+# ENV читают только интерактивные shell, скрипты это не затрагивает.
+export ENV=/etc/kos/shrc
+
+cd /root 2>/dev/null || cd /
+
+# dbus нужен части приложений; без него Chromium тоже работает.
+if command -v dbus-daemon >/dev/null 2>&1 && [ ! -S /run/dbus/system_bus_socket ]; then
+    mkdir -p /run/dbus
+    dbus-daemon --system --fork 2>/dev/null
+fi
+
+# Отдельная session-шина для GTK/Waybar. Без неё Waybar падает с
+# "Cannot autolaunch D-Bus without X11 $DISPLAY".
+if command -v dbus-daemon >/dev/null 2>&1; then
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+    if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
+        dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" \
+            --fork --print-pid >/dev/null 2>&1
+    fi
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
+# seatd даёт Sway доступ к DRM и вводу (libseat без systemd/logind).
+if command -v seatd >/dev/null 2>&1; then
+    seatd -g root >/dev/null 2>&1 &
+    sleep 0.5
+fi
+export LIBSEAT_BACKEND=seatd
+
+# Лог в консоль — если что-то падает, это видно в serial/консоли.
+if ! sway --config /etc/kos/sway/config -d >/dev/console 2>&1; then
+    # Запасной вариант 1: встроенный seat.
+    LIBSEAT_BACKEND=builtin sway --config /etc/kos/sway/config -d >/dev/console 2>&1 && exit 0
+    # Запасной вариант 2: программный рендерер без GL.
+    WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1
+fi

@@ -1,0 +1,70 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — уведомление в правом нижнем углу
+# ==============================================================================
+# Маленькое, живое, с мигающей точкой. Фразы чуть-чуть юмористические и
+# привязаны к состоянию системы/пользователя, а не рандомные.
+# ==============================================================================
+
+i=0
+last_pick=""
+while :; do
+    if [ $((i % 2)) -eq 0 ]; then d='*'; else d='-'; fi
+
+    # Сигналы системы: дешёвые, один swaymsg на цикл.
+    hour=$(date '+%H')
+    up=$(cut -d. -f1 /proc/uptime 2>/dev/null); up=${up:-0}
+    load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null); load=${load:-0}
+    mem_avail=$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null); mem_avail=${mem_avail:-0}
+    tree=$(swaymsg -t get_tree 2>/dev/null || true)
+    wins=$(printf '%s\n' "$tree" | grep -c '"pid":' 2>/dev/null); wins=${wins:-0}
+    focused=$(printf '%s\n' "$tree" | awk -F'"' '/"focused": true/{f=1} f && /"app_id"|"class"/{if($4!=""){print $4; exit}}')
+    theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
+    boot=$(cat /persist/boot.count 2>/dev/null || echo '?')
+    persist_ok="no"; [ -d /persist ] && mountpoint -q /persist 2>/dev/null && persist_ok="yes"
+
+    msg="Всё ещё кипяток."
+
+    # Контекст выбирается по приоритету: сначала конкретное состояние.
+    case "$focused" in
+        *chromium*|*Chromium*)
+            msg="kOSb открыт. Интернет, аккуратно: чайник уже горячий."
+            ;;
+        *foot*|*Foot*)
+            msg="Терминал открыт. Клавиатура сегодня главная."
+            ;;
+    esac
+
+    # Системные состояния могут переопределить фразу, если они важнее.
+    if [ "$persist_ok" != "yes" ]; then
+        msg="Живём в RAM. /persist не на месте — чайник без подставки."
+    elif [ "$mem_avail" -lt 220000 ] && [ "$mem_avail" -gt 0 ]; then
+        msg="Памяти маловато. Чайник кипит, но кружка маленькая."
+    elif [ "${load%%.*}" -ge 3 ] 2>/dev/null; then
+        msg="Нагрузка высокая. Система парит, но держится."
+    elif [ "$wins" -ge 6 ]; then
+        msg="Окон много. Тайлинг держит, как крышка на чайнике."
+    elif [ "$wins" -eq 0 ]; then
+        msg="Рабочий стол пустой. Чайник ждёт команд."
+    elif [ "$up" -lt 90 ]; then
+        msg="Только загрузились. Вода уже горячая."
+    elif [ "$up" -gt 7200 ]; then
+        msg="Аптайм солидный. Всё ещё кипяток, без пауз."
+    elif [ "$hour" -ge 0 ] && [ "$hour" -lt 6 ]; then
+        msg="Ночь на дворе. kOS не спит, чайник тоже."
+    elif [ "$theme" = "alert" ]; then
+        msg="Тема alert. Кипяток, но с характером."
+    elif [ "$boot" != "?" ] && [ "$boot" -ge 10 ] 2>/dev/null; then
+        msg="Загрузка #$boot. Этот чайник уже обкатан."
+    fi
+
+    # Не дёргаем текст каждую секунду без причины: меняем только при смене смысла.
+    [ -n "$msg" ] && last_pick="$msg"
+
+    clear
+    printf '\033[1;32m kOS notice\033[0m\n'
+    printf ' \033[38;2;217;139;95m%s\033[0m  %s\n' "$d" "$last_pick"
+    printf ' \033[2m%s  boot #%s\033[0m\n' "$(date '+%H:%M')" "$boot"
+    i=$((i + 1))
+    sleep 2
+done

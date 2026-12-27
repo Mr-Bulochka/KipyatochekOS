@@ -1,0 +1,19 @@
+{
+  "translate": {
+    "enabled": false
+  },
+  "intl": {
+    "accept_languages": "ru-RU,ru,en-US,en",
+    "app_locale": "ru"
+  },
+  "browser": {
+    "show_home_button": false
+  },
+  "bookmark_bar": {
+    "show_on_all_tabs": false
+  },
+  "profile": {
+    "exit_type": "Normal",
+    "exited_cleanly": true
+  }
+}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — настройки (TUI)
+# ==============================================================================
+
+export TERM=xterm-256color
+
+while :; do
+    clear
+    printf '\n  \033[1;38;2;239;177;133mkOS\033[0m  настройки\n\n'
+    printf '  [1] тема\n'
+    printf '  [2] пресеты\n'
+    printf '  [3] система\n'
+    printf '  [4] нижняя полоса\n'
+    printf '  [q] назад\n\n  > '
+    key=$(/usr/bin/kos-readkey)
+    case "$key" in
+        1) /usr/bin/kos-theme ;;
+        2) /usr/bin/kos-presets ;;
+        3) /usr/bin/kos-sysinfo ;;
+        4) /usr/bin/kos-keybar-toggle ;;
+        q) exit 0 ;;
+    esac
+done

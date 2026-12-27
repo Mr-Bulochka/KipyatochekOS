@@ -1,0 +1,12 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — показать/спрятать нижнюю панель
+# ==============================================================================
+
+if pgrep -f '/usr/bin/kos-bottom' >/dev/null 2>&1; then
+    pkill -f '/usr/bin/kos-bottom' 2>/dev/null
+else
+    setsid foot -a kos-bottom -e /usr/bin/kos-bottom >/dev/null 2>&1 &
+    sleep 0.5
+    /usr/bin/kos-arrange
+fi

@@ -1,0 +1,29 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — нижняя полоса подсказок
+# ==============================================================================
+# app_id=kos-keybar. Живёт во всю ширину внизу, на всех рабочих столах.
+# Слева — клавиши, справа — бренд и часы. Текст только ASCII: ${#left}
+# считает байты, иначе полоса «съезжает» на иконках и кириллице.
+# ==============================================================================
+
+export TERM=xterm-256color
+printf '\033[?25l\033[?7l'
+
+MUTE=$(printf '\033[38;2;166;146;126m')
+ACC=$(printf '\033[38;2;217;139;95m')
+RST=$(printf '\033[0m')
+
+left=' Alt+1..6 ws | Alt+hjkl focus | Alt+Shift+hjkl move | Alt+q close | Alt+space menu | Alt+Return term | Alt+b web'
+while :; do
+    cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+    [ -z "$cols" ] && cols=80
+
+    right="kOS <3  $(date '+%H:%M')"
+    pad=$((cols - ${#left} - ${#right}))
+    [ "$pad" -lt 1 ] && pad=1
+
+    printf '\033[2K\r%s%s%*s%s%s%s' \
+        "$MUTE" "$left" "$pad" "" "$ACC" "$right" "$RST"
+    sleep 5
+done

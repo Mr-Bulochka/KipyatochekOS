@@ -1,0 +1,19 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — смена темы
+# ==============================================================================
+
+clear
+printf '\n  \033[1;32mkOS\033[0m — тема\n\n'
+printf '  [1] mint   (по умолчанию)\n'
+printf '  [2] dark\n'
+printf '  [3] alert\n\n  > '
+k=$(/usr/bin/kos-readkey)
+case "$k" in
+    1) echo mint  > /run/kos/theme ;;
+    2) echo dark  > /run/kos/theme ;;
+    3) echo alert > /run/kos/theme ;;
+esac
+sync
+printf '\n\n  Тема: %s\n\n  Enter — закрыть' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+read x

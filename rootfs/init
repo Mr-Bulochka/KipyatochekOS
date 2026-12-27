@@ -1,0 +1,206 @@
+#!/bin/busybox sh
+# ==============================================================================
+# kOS — init (PID 1)
+# ==============================================================================
+# Порядок: псевдо-ФС -> модули -> постоянный диск -> анимация -> режим.
+#
+# Режимы (параметр ядра kos.mode=):
+#   alpha   — графический десктоп Sway + kOSb (по умолчанию, если есть Sway)
+#   tui     — текстовый десктоп
+#   minimal — чистый shell
+#
+# Всё открыто и читаемо. Это твоя система.
+# ==============================================================================
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+export HOME=/root
+
+# Ссылки на applet-ы busybox (ls, cat, mount, modprobe, ...).
+/bin/busybox --install -s /bin 2>/dev/null
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm /run/kos /run/user/0 /var/log /root /tmp /persist
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+mount -t tmpfs -o mode=1777,size=1G tmpfs /dev/shm 2>/dev/null
+chmod 700 /run/user/0 2>/dev/null
+
+hostname kos 2>/dev/null
+stty rows 40 cols 120 2>/dev/null
+
+# ------------------------------------------------------------------------------
+# Кириллица в текстовой консоли.
+# ------------------------------------------------------------------------------
+# Встроенный шрифт ядра не содержит русских букв, и VT подменяет их латинской
+# транслитерацией. Terminus-c (c = cyrillic) возвращает нормальный русский текст
+# и в загрузочной анимации, и в TUI.
+for f in /usr/share/consolefonts/ter-c16n.psf.gz \
+         /usr/share/consolefonts/ter-u16n.psf.gz; do
+    [ -f "$f" ] || continue
+    gzip -dc "$f" > /run/kos/consolefont.psf 2>/dev/null || continue
+    setfont -C /dev/tty0 /run/kos/consolefont.psf 2>/dev/null && break
+done
+
+# ------------------------------------------------------------------------------
+# Модули ядра (из Alpine modloop, лежат в initramfs).
+# ------------------------------------------------------------------------------
+# modules.dep из Alpine решает зависимости сам: drm -> i2c-core, ext4 -> jbd2 и т.д.
+loadmod() {
+    modprobe -q "$1" 2>/dev/null && return 0
+    return 1
+}
+
+# Диск и файловые системы
+loadmod virtio_blk
+loadmod nls_cp437
+loadmod nls_utf8
+loadmod nls_iso8859-1
+loadmod fat
+loadmod vfat
+loadmod ext4
+
+# Ввод
+loadmod evdev
+loadmod mousedev
+loadmod uinput
+loadmod hid-generic
+loadmod virtio_input
+loadmod usbhid
+
+# Графика
+loadmod drm
+loadmod drm_kms_helper
+loadmod drm_shmem_helper
+loadmod drm_client_lib
+loadmod virtio-gpu
+loadmod bochs
+
+# Сеть (нужна для apk и kOSb)
+loadmod virtio_net
+
+# udev — чтобы libinput и DRM видели устройства так, как ожидают.
+# Без udevd у устройств нет свойств ID_INPUT, и libinput их игнорирует.
+UDEVD=""
+for p in /sbin/udevd /usr/sbin/udevd /usr/lib/udev/udevd; do
+    [ -x "$p" ] && UDEVD="$p" && break
+done
+if [ -n "$UDEVD" ]; then
+    mkdir -p /run/udev /run/udev/data
+    "$UDEVD" --daemon 2>/dev/null
+    sleep 0.3
+    udevadm trigger --action=add 2>/dev/null
+    udevadm settle --timeout=10 2>/dev/null
+    echo "kOS: udev started ($UDEVD), devices: $(ls /dev/input 2>/dev/null | tr '\n' ' ')" > /dev/console
+fi
+
+# ------------------------------------------------------------------------------
+# Постоянный диск: /persist (FAT32, второй диск в QEMU / раздел на флешке).
+# ------------------------------------------------------------------------------
+PERSIST=""
+for dev in /dev/vda1 /dev/vdb1 /dev/sda1 /dev/vda /dev/vdb; do
+    if [ -b "$dev" ]; then
+        if mount -t vfat -o rw,umask=022 "$dev" /persist 2>/dev/null; then
+            PERSIST="$dev"; break
+        fi
+    fi
+done
+
+if [ -n "$PERSIST" ]; then
+    mkdir -p /persist/presets /persist/logs
+    # Пресеты по умолчанию появляются один раз, дальше живут на диске.
+    for f in /etc/kos/presets/*.conf; do
+        [ -f "$f" ] || continue
+        [ -f "/persist/presets/${f##*/}" ] || cp "$f" "/persist/presets/" 2>/dev/null
+    done
+    mount --bind /persist/presets /etc/kos/presets 2>/dev/null
+    [ -f /persist/theme ] || echo mint > /persist/theme
+    ln -sf /persist/theme /run/kos/theme
+    # Конфиг СУПЕР-пресета тоже переживает перезагрузку.
+    [ -f /persist/superpreset.conf ] && ln -sf /persist/superpreset.conf /etc/kos/superpreset.conf
+    # Счётчик загрузок — живое доказательство, что диск пишется.
+    n=$(cat /persist/boot.count 2>/dev/null | tr -dc '0-9')
+    [ -z "$n" ] && n=0
+    n=$((n + 1))
+    echo "$n" > /persist/boot.count
+    sync
+    echo "kOS: persistence on $PERSIST, boot #$n" > /dev/console
+else
+    echo mint > /run/kos/theme
+    echo "kOS: no persistence disk, running live" > /dev/console
+fi
+
+# ------------------------------------------------------------------------------
+# Режим
+# ------------------------------------------------------------------------------
+MODE=alpha
+for a in $(cat /proc/cmdline); do
+    case "$a" in
+        kos.mode=*) MODE="${a#kos.mode=}" ;;
+    esac
+done
+
+# Сеть: нужна kOSb и apk. Не блокирует загрузку.
+if [ -e /sys/class/net/eth0 ]; then
+    ( ifconfig eth0 up 2>/dev/null || ip link set eth0 up 2>/dev/null
+      udhcpc -i eth0 -b -q >/dev/null 2>&1 ) &
+fi
+
+# Кеши загрузчиков картинок и шрифтов: без них swaybg не откроет обои,
+# а шрифты в панели будут квадратами.
+PIXBUF_CACHE=/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
+    mkdir -p "${PIXBUF_CACHE%/*}"
+    if ! gdk-pixbuf-query-loaders --update-cache 2>/dev/null || [ ! -s "$PIXBUF_CACHE" ]; then
+        # Запасной путь: пишем кеш сами, если апдейт не сработал.
+        gdk-pixbuf-query-loaders > "$PIXBUF_CACHE" 2>/dev/null
+    fi
+fi
+if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f >/dev/null 2>&1
+fi
+
+# Отладочный запуск: kos.run=/usr/bin/kos-diag (вывод в консоль)
+for a in $(cat /proc/cmdline); do
+    case "$a" in
+        kos.run=*) RUN="${a#kos.run=}" ;;
+    esac
+done
+if [ -n "$RUN" ]; then
+    echo "=== kos.run: $RUN ===" > /dev/console
+    eval "$RUN" > /dev/console 2>&1
+    echo "=== end kos.run ===" > /dev/console
+fi
+
+# Загрузочная анимация (kOS -> KIPYATOCHEKOS + вращающийся чайник)
+/bin/busybox sh /usr/bin/kos-boot
+
+start_shell() {
+    # setsid -c делает текущий терминал управляющим — иначе busybox ругается
+    # "can't access tty" и отключает job control.
+    if setsid -c true 2>/dev/null; then
+        exec setsid -c /bin/busybox sh -l
+    fi
+    exec /bin/busybox sh -l
+}
+
+start_tui() {
+    /bin/busybox sh /usr/bin/kos-tui
+    start_shell
+}
+
+start_graphical() {
+    if command -v sway >/dev/null 2>&1 && [ -e /dev/dri/card0 ]; then
+        /bin/busybox sh /usr/bin/kos-session
+    fi
+    # Sway не запустился — честно падаем в TUI, а не в чёрный экран.
+    start_tui
+}
+
+case "$MODE" in
+    minimal) start_shell ;;
+    tui)     start_tui ;;
+    alpha|graphical|desktop) start_graphical ;;
+    *)       start_graphical ;;
+esac
