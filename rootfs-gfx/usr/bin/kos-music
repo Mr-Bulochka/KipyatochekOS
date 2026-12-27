@@ -32,7 +32,7 @@ while :; do
         printf '  \033[2mпока пусто — положи файлы в /persist/music\033[0m\n'
     fi
 
-    printf '\n  \033[2mAlt+q — закрыть окно\033[0m\n'
+    printf '\n  \033[2mSuper+q — закрыть окно\033[0m\n'
     frame=$((frame + 1))
     sleep 0.4
 done

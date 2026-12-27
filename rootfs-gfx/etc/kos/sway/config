@@ -1,12 +1,12 @@
 # ==============================================================================
 # kOS — Sway: tiling ASCII desktop
 # ==============================================================================
-# Alt — модификатор. Alt+ЛКМ двигает окно (в том числе тайловое), Alt+ПКМ
-# меняет размер. Домашний стол kOS — виджеты, остальные столы — обычный
-# тайлинг для работы. Всё читаемо, всё можно переписать.
+# Super (Win/Cmd) — модификатор. Super+ЛКМ двигает окно (в том числе
+# тайловое), Super+ПКМ меняет размер. Домашний стол kOS — виджеты, остальные
+# столы — обычный тайлинг для работы. Всё читаемо, всё можно переписать.
 # ==============================================================================
 
-set $mod Mod1
+set $mod Mod4
 set $term foot
 set $browser /usr/bin/kos-browser
 
@@ -38,10 +38,10 @@ gaps left 160
 smart_gaps off
 smart_borders on
 
-# Клавиатура важнее мыши, но Alt+ЛКМ всегда двигает окно.
+# Клавиатура важнее мыши, но Super+ЛКМ всегда двигает окно.
 focus_follows_mouse no
 mouse_warping output
-# Alt+ЛКМ двигает, Alt+ПКМ меняет размер. tiling_drag распространяет это и на
+# Super+ЛКМ двигает, Super+ПКМ меняет размер. tiling_drag распространяет это и на
 # тайловые окна: тянется любая точка окна, а не только заголовок.
 floating_modifier $mod normal
 tiling_drag enable
@@ -65,7 +65,7 @@ exec --no-startup-id wbg -s /etc/kos/wallpaper.png
 
 # --- клавиатура ---------------------------------------------------------------
 input type:keyboard xkb_layout us,ru
-# Caps Lock переключает раскладку: Alt+Shift больше не конфликтует с move.
+# Caps Lock переключает раскладку: Super+Shift больше не конфликтует с move.
 input type:keyboard xkb_options grp:caps_toggle
 input type:keyboard repeat_delay 300
 input type:keyboard repeat_rate 40
