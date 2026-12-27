@@ -1,7 +1,15 @@
 use crate::io::inb;
+use core::sync::atomic::{AtomicU32, Ordering};
 
+// Состояние декодера скан-кодов (трогает только обработчик IRQ1).
 static mut SHIFT: bool = false;
 static mut EXTENDED: bool = false;
+
+// Кольцевой буфер символов: IRQ1 пишет, shell читает.
+const BUF_SIZE: usize = 64;
+static mut BUF: [u8; BUF_SIZE] = [0; BUF_SIZE];
+static HEAD: AtomicU32 = AtomicU32::new(0);
+static TAIL: AtomicU32 = AtomicU32::new(0);
 
 const MAP: [u8; 0x3A] = [
     0x00, 0x1B, b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'0', b'-', b'=', 0x08, b'\t',
@@ -38,45 +46,73 @@ fn shifted(c: u8) -> u8 {
     }
 }
 
-pub fn read_char() -> Option<u8> {
+fn push_char(c: u8) {
+    let head = HEAD.load(Ordering::Relaxed);
+    let tail = TAIL.load(Ordering::Relaxed);
+    if head.wrapping_sub(tail) as usize >= BUF_SIZE {
+        return; // буфер переполнен — символ теряется
+    }
     unsafe {
-        if inb(0x64) & 0x01 == 0 {
-            return None;
-        }
-        let scancode = inb(0x60);
+        let buf = &mut *core::ptr::addr_of_mut!(BUF);
+        buf[(head as usize) % BUF_SIZE] = c;
+    }
+    HEAD.store(head.wrapping_add(1), Ordering::Release);
+}
+
+/// Обработчик IRQ1: читает скан-код из порта 0x60 и кладёт символ в буфер.
+pub fn on_irq() {
+    let scancode = unsafe { inb(0x60) };
+    unsafe {
+        let shift = &mut *core::ptr::addr_of_mut!(SHIFT);
+        let extended = &mut *core::ptr::addr_of_mut!(EXTENDED);
 
         if scancode == 0xE0 {
-            EXTENDED = true;
-            return None;
+            *extended = true;
+            return;
         }
-        if EXTENDED {
-            EXTENDED = false;
+        if *extended {
+            *extended = false;
             if scancode == 0x1C {
-                return Some(b'\n');
+                push_char(b'\n');
             }
-            return None;
+            return;
         }
 
         match scancode {
             0x2A | 0x36 => {
-                SHIFT = true;
-                return None;
+                *shift = true;
+                return;
             }
             0xAA | 0xB6 => {
-                SHIFT = false;
-                return None;
+                *shift = false;
+                return;
             }
             _ => {}
         }
 
         if scancode & 0x80 != 0 {
-            return None;
+            return;
         }
 
-        let c = *MAP.get(scancode as usize)?;
-        if c == 0 {
-            return None;
-        }
-        Some(if SHIFT { shifted(c) } else { c })
+        let c = match MAP.get(scancode as usize) {
+            Some(&c) if c != 0 => c,
+            _ => return,
+        };
+        push_char(if *shift { shifted(c) } else { c });
     }
+}
+
+/// Достаёт следующий символ из буфера (не блокируется).
+pub fn pop_char() -> Option<u8> {
+    let tail = TAIL.load(Ordering::Relaxed);
+    let head = HEAD.load(Ordering::Acquire);
+    if tail == head {
+        return None;
+    }
+    let c = unsafe {
+        let buf = &*core::ptr::addr_of!(BUF);
+        buf[(tail as usize) % BUF_SIZE]
+    };
+    TAIL.store(tail.wrapping_add(1), Ordering::Release);
+    Some(c)
 }

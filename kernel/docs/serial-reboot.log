@@ -1,15 +1,19 @@
 kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 1024 KiB, ramfs 2 file(s)
 
-kOS experimental kernel (Rust) - milestone 1
-VGA text mode + COM1 serial + PS/2 keyboard
+kOS experimental kernel (Rust) - milestone 2
+PIC + PIT 100 Hz + IRQ1 keyboard + paging + heap + ramfs + scheduler
 Type 'help' for commands.
 
+> echo before reboot
+before reboot
 > reboot
 Rebooting...
 kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 1024 KiB, ramfs 2 file(s)
 
-kOS experimental kernel (Rust) - milestone 1
-VGA text mode + COM1 serial + PS/2 keyboard
+kOS experimental kernel (Rust) - milestone 2
+PIC + PIT 100 Hz + IRQ1 keyboard + paging + heap + ramfs + scheduler
 Type 'help' for commands.
 
 > 

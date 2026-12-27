@@ -1,4 +1,4 @@
-use crate::kprintln;
+use crate::{keyboard, kprintln, pic, pit};
 use core::arch::global_asm;
 
 global_asm!(
@@ -71,6 +71,54 @@ isr_common:
     hlt
     jmp 1b
 
+.macro IRQ num, vec
+.global irq_\num
+irq_\num:
+    pushl $0
+    pushl $\vec
+    jmp irq_common
+.endm
+
+IRQ 0, 32
+IRQ 1, 33
+IRQ 2, 34
+IRQ 3, 35
+IRQ 4, 36
+IRQ 5, 37
+IRQ 6, 38
+IRQ 7, 39
+IRQ 8, 40
+IRQ 9, 41
+IRQ 10, 42
+IRQ 11, 43
+IRQ 12, 44
+IRQ 13, 45
+IRQ 14, 46
+IRQ 15, 47
+
+irq_common:
+    pusha
+    push %ds
+    push %es
+    push %fs
+    push %gs
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    mov 48(%esp), %eax
+    push %eax
+    call irq_handler
+    add $4, %esp
+    pop %gs
+    pop %fs
+    pop %es
+    pop %ds
+    popa
+    add $8, %esp
+    iret
+
 .section .rodata
 .align 4
 .global isr_table
@@ -79,6 +127,11 @@ isr_table:
     .long isr_8, isr_9, isr_10, isr_11, isr_12, isr_13, isr_14, isr_15
     .long isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23
     .long isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31
+
+.global irq_table
+irq_table:
+    .long irq_0, irq_1, irq_2, irq_3, irq_4, irq_5, irq_6, irq_7
+    .long irq_8, irq_9, irq_10, irq_11, irq_12, irq_13, irq_14, irq_15
 "#
 );
 
@@ -102,6 +155,16 @@ impl IdtEntry {
             offset_high: 0,
         }
     }
+
+    fn new(addr: u32) -> Self {
+        Self {
+            offset_low: addr as u16,
+            selector: 0x08,
+            zero: 0,
+            type_attr: 0x8E,
+            offset_high: (addr >> 16) as u16,
+        }
+    }
 }
 
 #[repr(C, align(8))]
@@ -117,20 +180,19 @@ struct IdtDescriptor {
 
 extern "C" {
     static isr_table: [usize; 32];
+    static irq_table: [usize; 16];
 }
 
+/// Настраивает IDT (исключения 0..31 и IRQ 32..47), перенастраивает PIC и PIT.
+/// Сами прерывания включает `enable()` после инициализации планировщика.
 pub fn init() {
     unsafe {
         let table = &mut *core::ptr::addr_of_mut!(IDT);
         for i in 0..32 {
-            let addr = isr_table[i] as u32;
-            table.0[i] = IdtEntry {
-                offset_low: addr as u16,
-                selector: 0x08,
-                zero: 0,
-                type_attr: 0x8E,
-                offset_high: (addr >> 16) as u16,
-            };
+            table.0[i] = IdtEntry::new(isr_table[i] as u32);
+        }
+        for i in 0..16 {
+            table.0[32 + i] = IdtEntry::new(irq_table[i] as u32);
         }
         let desc = IdtDescriptor {
             limit: (core::mem::size_of::<Idt>() - 1) as u16,
@@ -141,6 +203,34 @@ pub fn init() {
             in(reg) &desc,
             options(readonly, nostack, preserves_flags)
         );
+    }
+    pic::remap();
+    pit::init();
+}
+
+/// Разрешает аппаратные прерывания (sti).
+pub fn enable() {
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+}
+
+/// Запрещает прерывания и возвращает прежний EFLAGS.
+#[inline]
+pub fn disable_and_save() -> u32 {
+    let flags: u32;
+    unsafe {
+        core::arch::asm!("pushfd; pop {}", out(reg) flags, options(nomem));
+        core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    flags
+}
+
+/// Восстанавливает EFLAGS (включая флаг IF).
+#[inline]
+pub fn restore(flags: u32) {
+    unsafe {
+        core::arch::asm!("push {}; popfd", in(reg) flags, options(nomem));
     }
 }
 
@@ -182,4 +272,16 @@ pub extern "C" fn exception_handler(vector: u32, error: u32) -> ! {
     }
     kprintln!("System halted.");
     crate::halt_loop()
+}
+
+/// Общий обработчик аппаратных прерываний (векторы 32..47).
+#[no_mangle]
+pub extern "C" fn irq_handler(vector: u32) {
+    let irq = vector - 32;
+    match irq {
+        0 => pit::on_tick(),
+        1 => keyboard::on_irq(),
+        _ => {}
+    }
+    pic::send_eoi(irq as u8);
 }

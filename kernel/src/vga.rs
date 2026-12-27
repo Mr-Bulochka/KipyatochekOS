@@ -6,7 +6,6 @@ const VGA_ADDR: usize = 0xB8000;
 const WIDTH: usize = 80;
 const HEIGHT: usize = 25;
 const DEFAULT_COLOR: u8 = 0x07;
-const BLANK: u16 = 0x0720;
 
 pub struct Vga {
     col: usize,
@@ -23,13 +22,35 @@ impl Vga {
         }
     }
 
+    fn blank_cell(&self) -> u16 {
+        ((self.color as u16) << 8) | b' ' as u16
+    }
+
     pub fn clear(&mut self) {
+        let blank = self.blank_cell();
         for i in 0..WIDTH * HEIGHT {
-            unsafe { write_volatile((VGA_ADDR as *mut u16).add(i), BLANK) };
+            unsafe { write_volatile((VGA_ADDR as *mut u16).add(i), blank) };
         }
         self.col = 0;
         self.row = 0;
         self.update_cursor();
+    }
+
+    /// Меняет цвета текста (0..15) и перекрашивает уже выведенные символы.
+    pub fn set_color(&mut self, fg: u8, bg: u8) {
+        self.color = ((bg & 0x0F) << 4) | (fg & 0x0F);
+        let attr = (self.color as u16) << 8;
+        unsafe {
+            let buf = VGA_ADDR as *mut u16;
+            for i in 0..WIDTH * HEIGHT {
+                let ch = read_volatile(buf.add(i)) & 0x00FF;
+                write_volatile(buf.add(i), attr | ch);
+            }
+        }
+    }
+
+    pub fn color(&self) -> u8 {
+        self.color
     }
 
     fn update_cursor(&self) {
@@ -43,6 +64,7 @@ impl Vga {
     }
 
     fn scroll(&mut self) {
+        let blank = self.blank_cell();
         unsafe {
             let buf = VGA_ADDR as *mut u16;
             for row in 1..HEIGHT {
@@ -52,7 +74,7 @@ impl Vga {
                 }
             }
             for col in 0..WIDTH {
-                write_volatile(buf.add((HEIGHT - 1) * WIDTH + col), BLANK);
+                write_volatile(buf.add((HEIGHT - 1) * WIDTH + col), blank);
             }
         }
         self.row = HEIGHT - 1;
@@ -77,7 +99,7 @@ impl Vga {
         } else {
             return;
         }
-        let cell = ((self.color as u16) << 8) | b' ' as u16;
+        let cell = self.blank_cell();
         unsafe { write_volatile((VGA_ADDR as *mut u16).add(self.row * WIDTH + self.col), cell) };
         self.update_cursor();
     }

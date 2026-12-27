@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Run the kOS kernel in headless QEMU, type a list of shell commands via QMP,
+save the serial log and a screenshot. Standard library only.
+
+Example:
+  python qmp_session.py --cmds "uptime|ticks|mem|ps" --shot out/screen.png
+"""
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+PLAIN = {
+    " ": "spc",
+    "": "backspace",
+    "-": "minus",
+    "=": "equal",
+    "[": "bracket_left",
+    "]": "bracket_right",
+    ";": "semicolon",
+    "'": "apostrophe",
+    "`": "grave_accent",
+    "\\": "backslash",
+    ",": "comma",
+    ".": "dot",
+    "/": "slash",
+}
+SHIFTED = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6",
+    "&": "7", "*": "8", "(": "9", ")": "0", "_": "minus", "+": "equal",
+    "{": "bracket_left", "}": "bracket_right", ":": "semicolon",
+    '"': "apostrophe", "~": "grave_accent", "|": "backslash",
+    "<": "comma", ">": "dot", "?": "slash",
+}
+
+
+def key_for(ch):
+    if ch in PLAIN:
+        return PLAIN[ch]
+    if ch in SHIFTED:
+        return "shift-" + SHIFTED[ch]
+    if "A" <= ch <= "Z":
+        return "shift-" + ch.lower()
+    return ch
+
+
+def recv(f):
+    while True:
+        line = f.readline()
+        if not line:
+            raise RuntimeError("QMP connection closed")
+        try:
+            obj = json.loads(line.decode("utf-8"))
+        except ValueError:
+            continue
+        if "return" in obj or "error" in obj or "QMP" in obj:
+            return obj
+
+
+def cmd(f, payload):
+    f.write((json.dumps(payload) + "\n").encode("utf-8"))
+    f.flush()
+    return recv(f)
+
+
+def hmp(f, line):
+    return cmd(f, {"execute": "human-monitor-command", "arguments": {"command-line": line}})
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--qemu", default=r"D:\Tools\qemu\qemu-system-x86_64.exe")
+    ap.add_argument("--kernel", default=r"target\i686-unknown-none\release\kos-kernel")
+    ap.add_argument("--memory", type=int, default=512)
+    ap.add_argument("--serial", default=r"out\serial.log")
+    ap.add_argument("--shot", default=r"out\screen.png")
+    ap.add_argument("--cmds", default="", help="commands separated by |")
+    ap.add_argument("--boot-wait", type=float, default=2.0)
+    ap.add_argument("--wait", type=float, default=0.5)
+    ap.add_argument("--port", type=int, default=45502)
+    ap.add_argument("--no-shot", action="store_true")
+    args = ap.parse_args()
+
+    os.makedirs(os.path.dirname(args.serial) or ".", exist_ok=True)
+    if os.path.exists(args.serial):
+        os.remove(args.serial)
+    if not args.no_shot and os.path.exists(args.shot):
+        os.remove(args.shot)
+
+    qemu_args = [
+        args.qemu, "-m", str(args.memory), "-kernel", args.kernel,
+        "-accel", "tcg", "-vga", "std", "-display", "none", "-monitor", "none",
+        "-serial", "file:" + args.serial,
+        "-qmp", f"tcp:127.0.0.1:{args.port},server,nowait",
+    ]
+    proc = subprocess.Popen(qemu_args)
+    try:
+        time.sleep(args.boot_wait)
+        if proc.poll() is not None:
+            print("QEMU exited early", file=sys.stderr)
+            return 1
+        s = socket.create_connection(("127.0.0.1", args.port), timeout=15)
+        f = s.makefile("rwb")
+        recv(f)
+        cmd(f, {"execute": "qmp_capabilities"})
+
+        for command in [c for c in args.cmds.split("|") if c != ""]:
+            for ch in command:
+                hmp(f, "sendkey " + key_for(ch))
+                time.sleep(0.03)
+            hmp(f, "sendkey ret")
+            wait = args.wait
+            if command.strip().startswith("sleep"):
+                wait = max(wait, 1.2)
+            time.sleep(wait)
+
+        time.sleep(0.4)
+        if proc.poll() is None and not args.no_shot:
+            r = cmd(f, {"execute": "screendump", "arguments": {"filename": args.shot, "format": "png"}})
+            if "error" in r:
+                print("screendump failed:", r, file=sys.stderr)
+        if proc.poll() is None:
+            try:
+                cmd(f, {"execute": "quit"})
+            except Exception:
+                pass
+        s.close()
+    finally:
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+
+    print("serial:", args.serial)
+    if not args.no_shot and os.path.exists(args.shot):
+        print("screenshot:", args.shot)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

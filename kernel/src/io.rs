@@ -19,3 +19,19 @@ pub unsafe fn outb(port: u16, value: u8) {
         options(nomem, nostack, preserves_flags)
     );
 }
+
+#[inline]
+pub unsafe fn outw(port: u16, value: u16) {
+    core::arch::asm!(
+        "out dx, ax",
+        in("dx") port,
+        in("ax") value,
+        options(nomem, nostack, preserves_flags)
+    );
+}
+
+/// Короткая задержка для старых контроллеров (PIC, PIT): чтение порта 0x80.
+#[inline]
+pub unsafe fn io_wait() {
+    outb(0x80, 0);
+}

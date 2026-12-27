@@ -1,16 +1,32 @@
 kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 1024 KiB, ramfs 2 file(s)
 
-kOS experimental kernel (Rust) - milestone 1
-VGA text mode + COM1 serial + PS/2 keyboard
+kOS experimental kernel (Rust) - milestone 2
+PIC + PIT 100 Hz + IRQ1 keyboard + paging + heap + ramfs + scheduler
 Type 'help' for commands.
 
 > help
 Available commands:
-  help          - show this help
-  clear         - clear the screen
-  echo <text>   - print text
-  about         - kernel information
-  reboot        - reboot the machine
-  fault         - test CPU exception handler (divide by zero)
-  panic         - test kernel panic handler
+  help                  - show this help
+  clear                 - clear the screen
+  echo <text>           - print text
+  about                 - kernel information
+  reboot                - reboot the machine
+  shutdown              - power off (ACPI port)
+  uptime                - time since boot
+  ticks                 - PIT timer ticks
+  mem                   - RAM and heap usage
+  color <fg> <bg>       - set VGA colors (0-15 or names)
+  cpuid                 - CPU vendor/model/features
+  ps                    - list scheduler tasks
+  sleep <ms>            - sleep using PIT timer
+  beep [freq] [ms]      - PC speaker beep
+  history               - last commands
+  date                  - CMOS RTC date/time
+  ls                    - list ramfs files
+  cat <file>            - print file
+  write <file> <text>   - create/overwrite file
+  rm <file>             - delete file
+  fault                 - test CPU exception handler
+  panic                 - test kernel panic handler
 > 

@@ -5,10 +5,18 @@
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 
+mod allocator;
 mod console;
+mod cpuid;
 mod interrupts;
 mod io;
 mod keyboard;
+mod memory;
+mod pic;
+mod pit;
+mod ramfs;
+mod rtc;
+mod sched;
 mod serial;
 mod shell;
 mod vga;
@@ -108,7 +116,18 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         magic,
         info
     );
+    memory::init(magic, info);
+    allocator::init();
+    ramfs::init();
     interrupts::init();
+    sched::init();
+    interrupts::enable();
+    kprintln!(
+        "memory: {} MiB RAM, paging on, heap {} KiB, ramfs {} file(s)",
+        memory::total_mb(),
+        allocator::total_bytes() / 1024,
+        ramfs::file_count()
+    );
     shell::run()
 }
 

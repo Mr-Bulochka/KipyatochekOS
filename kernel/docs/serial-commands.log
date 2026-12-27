@@ -1,0 +1,74 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 1024 KiB, ramfs 2 file(s)
+
+kOS experimental kernel (Rust) - milestone 2
+PIC + PIT 100 Hz + IRQ1 keyboard + paging + heap + ramfs + scheduler
+Type 'help' for commands.
+
+> uptime
+uptime: 2.00 s (200 ticks at 100 Hz)
+> ticks
+ticks: 266 (PIT 100 Hz, uptime 2660 ms)
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 1024 KiB total, 160 bytes used, 1048368 bytes free (0%)
+ramfs: 2 file(s)
+> cpuid
+CPUID vendor: AuthenticAMD
+CPUID family=15 model=107 stepping=1
+CPUID brand: QEMU Virtual CPU version 2.5+
+CPUID features: FPU TSC MSR PAE CX8 CMOV FXSR SSE
+> ps
+PID  NAME   STATE    SWITCHES
+0    shell  running  414
+1    idle   ready    414
+2    demo   ready    414
+demo task counter: 414
+> date
+2026-12-27 14:01:21 (CMOS RTC, UTC)
+> ls
+  readme.txt               95 bytes
+  hello.txt                22 bytes
+> cat readme.txt
+kOS ramfs: files live in the kernel heap.
+Use: ls, cat <file>, write <file> <text>, rm <file>.
+> write test.txt hello kOS ramfs
+wrote 15 bytes to test.txt
+> ls
+  readme.txt               95 bytes
+  hello.txt                22 bytes
+  test.txt                 15 bytes
+> cat test.txt
+hello kOS ramfs
+> rm test.txt
+removed test.txt
+> ls
+  readme.txt               95 bytes
+  hello.txt                22 bytes
+> history
+  1: ls
+  2: cat readme.txt
+  3: write test.txt hello kOS ramfs
+  4: ls
+  5: cat test.txt
+  6: rm test.txt
+  7: ls
+  8: history
+> color 14 1
+colors set: fg=14 bg=1
+> sleep 300
+slept 300 ms
+> beep 880 150
+beep: 880 Hz for 150 ms (PC speaker)
+> uptime
+uptime: 11.45 s (1145 ticks at 100 Hz)
+> ticks
+ticks: 1191 (PIT 100 Hz, uptime 11910 ms)
+> ps
+PID  NAME   STATE    SWITCHES
+0    shell  running  1292
+1    idle   ready    1292
+2    demo   ready    1292
+demo task counter: 1292
+> 
