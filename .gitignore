@@ -15,9 +15,13 @@ __pycache__/
 # Kernel modules extracted during the build
 /rootfs/lib/modules/
 
-# Local browser runtime for kOSb
+# Local browser runtime and profile for kOSb
 /kosb/runtime/
 /kosb/chrome-win.zip
+/kosb/profile/
+
+# Working notes
+/.planning/
 
 # OS / editor noise
 .DS_Store
