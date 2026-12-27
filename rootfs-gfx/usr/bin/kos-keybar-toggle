@@ -3,8 +3,10 @@
 # kOS — переключатель нижней полосы подсказок
 # ==============================================================================
 
-if pgrep -f '/usr/bin/kos-keybar' >/dev/null 2>&1; then
-    pkill -f '/usr/bin/kos-keybar' 2>/dev/null
+KEYBAR_PAT='foot .*-a kos-keybar'
+
+if pgrep -f "$KEYBAR_PAT" >/dev/null 2>&1; then
+    pkill -f "$KEYBAR_PAT" 2>/dev/null
 else
     setsid foot -c /etc/xdg/foot/bar.ini -a kos-keybar -e /usr/bin/kos-keybar >/dev/null 2>&1 &
     sleep 0.4

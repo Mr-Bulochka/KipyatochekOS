@@ -146,11 +146,11 @@ while :; do
 
     top -b -n 1 2>/dev/null \
         | awk -v total="$mem_total_kb" '
-            $1 ~ /^[0-9]+$/ && NF >= 9 {
+            $1 ~ /^[0-9]+$/ && NF >= 8 {
                 pid = $1
-                cpu = $8
-                name = $9
-                for (i = 10; i <= NF; i++) name = name " " $i
+                cpu = $7
+                name = $8
+                for (i = 9; i <= NF; i++) name = name " " $i
                 rss = 0
                 while ((getline st < ("/proc/" pid "/statm")) > 0) {
                     split(st, a, " ")

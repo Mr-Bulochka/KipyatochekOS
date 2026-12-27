@@ -60,5 +60,5 @@ if ! sway --config /etc/kos/sway/config -d >/dev/console 2>&1; then
     # Запасной вариант 1: встроенный seat.
     LIBSEAT_BACKEND=builtin sway --config /etc/kos/sway/config -d >/dev/console 2>&1 && exit 0
     # Запасной вариант 2: программный рендерер без GL.
-    WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1
+    LIBSEAT_BACKEND=builtin WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1
 fi

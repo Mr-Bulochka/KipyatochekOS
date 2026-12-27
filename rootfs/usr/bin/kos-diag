@@ -22,10 +22,12 @@ echo "fonts:    $(ls /usr/share/fonts 2>&1 | tr '\n' ' ')"
 
 # gdk-pixbuf: без loaders.cache не рисуются обои (swaybg).
 echo "pixbuf:   $(ls /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders 2>&1)"
-gdk-pixbuf-query-loaders --update-cache 2>&1 | head -n 3
-echo "pixbuf-query rc=$?"
+gdk-pixbuf-query-loaders --update-cache >/tmp/kos-pixbuf.log 2>&1
+rc=$?
+head -n 3 /tmp/kos-pixbuf.log
+echo "pixbuf-query rc=$rc"
 echo "pixbuf-cache: $(ls -l /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache 2>&1)"
 head -n 8 /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache 2>&1
-gdk-pixbuf-pixdata /etc/kos/wallpaper.xpm /tmp/wall.pixdata 2>&1
+gdk-pixbuf-pixdata /etc/kos/wallpaper.png /tmp/wall.pixdata 2>&1
 echo "pixdata rc=$?"
 echo "--- end diag ---"
