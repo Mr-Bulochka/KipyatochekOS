@@ -96,8 +96,9 @@ def load_apk(path, into):
             while name.startswith("./"):
                 name = name[2:]
             name = name.strip("/")
-            # Служебные файлы пакета не нужны в корне системы.
-            if not name or name.startswith(".SIGN") or name in (".PKGINFO", ".INSTALL"):
+            # Служебные файлы пакета (.PKGINFO, .INSTALL, .post-install и т.п.)
+            # не нужны в корне системы.
+            if not name or name.startswith("."):
                 continue
 
             if ti.isdir():

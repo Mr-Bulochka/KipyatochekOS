@@ -39,6 +39,32 @@ ROOTS = [
     "font-terminus",               # консольный шрифт с кириллицей (TUI, загрузка)
     "seatd", "libinput", "udev",   # udev = eudev, нужен libinput/wlroots
     "capitaine-cursors",           # нормальный курсор мыши (в Alpine нет темы по умолчанию)
+
+    # --- Базовые консольные утилиты (полноценные версии вместо applet-ов busybox) ---
+    "coreutils", "findutils", "grep", "sed", "gawk",
+    "tar", "gzip", "bzip2", "xz", "zstd", "zip", "unzip",
+    "less", "nano", "vim", "diffutils", "patch", "bc",
+    "which", "tree", "file", "jq", "ncurses", "dialog", "mc",
+
+    # --- Процессы, отладка и мониторинг ---
+    "procps-ng", "psmisc", "htop", "lsof", "strace", "sysstat",
+
+    # --- Сеть ---
+    "iproute2", "net-tools", "iputils", "bind-tools",
+    "netcat-openbsd", "socat", "curl", "wget", "rsync", "openssh",
+    "tcpdump", "traceroute", "whois", "ethtool", "bridge-utils", "wireless-tools",
+
+    # --- Диски, файловые системы и права ---
+    # В Alpine v3.24 util-linux разбит на подпакеты, а util-linux — пустая мета.
+    "e2fsprogs", "e2fsprogs-extra", "dosfstools", "parted", "smartmontools",
+    "util-linux-misc", "util-linux-login", "hexdump",
+    "shadow", "sudo", "hdparm", "squashfs-tools", "mtools",
+    "exfatprogs", "f2fs-tools", "btrfs-progs", "xfsprogs",
+    "cryptsetup", "mdadm", "lvm2", "iptables", "nftables",
+
+    # --- Разработка и повседневные инструменты ---
+    "git", "python3", "bash", "zsh", "tmux", "screen",
+    "openssl", "sqlite", "pciutils", "usbutils",
 ]
 
 
@@ -144,6 +170,9 @@ def resolve():
         return None
 
     def visit(dep, chain):
+        # "!пакет" — это конфликт, а не отсутствующая зависимость.
+        if dep.startswith("!"):
+            return
         pkg = pick(dep)
         if pkg is None:
             unresolved.add(dep)

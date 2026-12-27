@@ -149,7 +149,7 @@ while :; do
 
     top -b -n 1 2>/dev/null \
         | awk -v total="$mem_total_kb" '
-            $1 ~ /^[0-9]+$/ && NF >= 8 {
+            $1 ~ /^[0-9]+$/ && NF >= 8 && shown < 7 {
                 pid = $1
                 cpu = $7
                 name = $8
@@ -163,8 +163,8 @@ while :; do
                 }
                 mem = (total > 0) ? int(rss * 4 * 100 / total) : 0
                 printf "%s %s %s%%\n", pid, cpu, mem
+                shown++
             }' \
-        | head -n 7 \
         | while read -r pid cpu mem; do
             name=$(cat "/proc/$pid/comm" 2>/dev/null)
             [ -z "$name" ] && name="?"
