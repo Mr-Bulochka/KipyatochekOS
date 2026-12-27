@@ -52,8 +52,14 @@ build\run-kos-minimal.cmd
 ## Как собрать заново
 
 ```powershell
+python -m pip install -r build\requirements.txt
 powershell -ExecutionPolicy Bypass -File build\build-alpha.ps1
 ```
+
+Для сборки нужны Python 3 с пакетами из `build\requirements.txt` (Pillow и
+pycdlib), 7-Zip (распаковывает модули ядра из `modloop-virt`) и файлы в
+`build\cache`: `busybox`, `vmlinuz-virt`, `modloop-virt`, `syslinux.zip`.
+В git они не хранятся. Пакеты Alpine скачивает `build\apkfetch.py`.
 
 Что получится в `build\out`:
 

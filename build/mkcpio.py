@@ -79,6 +79,9 @@ def load_dir(root, into):
         for filename in filenames:
             full = os.path.join(dirpath, filename)
             relf = os.path.relpath(full, root).replace("\\", "/")
+            if os.path.islink(full):
+                into[relf] = Entry(relf, 0o777, "link", link=os.readlink(full).replace("\\", "/"))
+                continue
             with open(full, "rb") as f:
                 data = f.read()
             mode = 0o755 if is_executable(relf) else 0o644

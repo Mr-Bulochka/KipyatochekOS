@@ -13,7 +13,11 @@ import sys
 import tempfile
 import zipfile
 
-import pycdlib
+try:
+    import pycdlib
+except ImportError:
+    print("missing Python package: pycdlib (install: python -m pip install -r build/requirements.txt)")
+    sys.exit(1)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")

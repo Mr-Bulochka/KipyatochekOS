@@ -66,12 +66,22 @@ class Pkg:
         return os.path.join(PKGS, self.key + ".apk")
 
 
-def fetch(url, dest):
-    if os.path.exists(dest):
+def fetch(url, dest, size=None):
+    if os.path.exists(dest) and (size is None or os.path.getsize(dest) == size):
         return dest
     req = urllib.request.Request(url, headers={"User-Agent": "kOS-build/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
-        f.write(r.read())
+    tmp = dest + ".part"
+    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+    got = os.path.getsize(tmp)
+    if size is not None and got != size:
+        os.unlink(tmp)
+        raise IOError("size mismatch for %s: expected %d, got %d" % (url, size, got))
+    os.replace(tmp, dest)
     return dest
 
 
@@ -192,7 +202,7 @@ def main():
         return
 
     def get(p):
-        fetch(p.url, p.path)
+        fetch(p.url, p.path, p.size)
         return p.path
 
     with ThreadPoolExecutor(max_workers=8) as pool:
