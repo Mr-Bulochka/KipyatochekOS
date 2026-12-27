@@ -1,0 +1,16 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+
+kOS experimental kernel (Rust) - milestone 1
+VGA text mode + COM1 serial + PS/2 keyboard
+Type 'help' for commands.
+
+> help
+Available commands:
+  help          - show this help
+  clear         - clear the screen
+  echo <text>   - print text
+  about         - kernel information
+  reboot        - reboot the machine
+  fault         - test CPU exception handler (divide by zero)
+  panic         - test kernel panic handler
+> 
