@@ -195,7 +195,9 @@ kOS/
 
 ## Лицензия и благодарности
 
-Код проекта распространяется по лицензии MIT (файл `LICENSE`).
+Код проекта распространяется по лицензии PolyForm Noncommercial 1.0.0 (файл
+`LICENSE`): пользоваться, менять и распространять можно в некоммерческих целях,
+продавать и использовать в бизнесе — нельзя.
 
 - ASCII-чашка «Cup of coffee» взята с
   [texteditor.com/gallery/food](https://texteditor.com/gallery/food/#art-coffee),

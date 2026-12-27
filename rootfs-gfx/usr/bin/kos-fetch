@@ -78,7 +78,7 @@ row() {
         "$MINT" "$1" "$RST" "$CREAM" "$2" "$RST" >> "$tmp"
 }
 
-row "OS:"         "KipyatochekOS 1.0"
+row "OS:"         "KipyatochekOS 0.1.0a"
 row "Kernel:"     "$kernel"
 row "Uptime:"     "$uptime"
 row "Packages:"   "$packages (apk)"

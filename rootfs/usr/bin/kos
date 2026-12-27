@@ -50,7 +50,7 @@ EOF
         echo "Ты — пользователь kOS. Создатель этой системы — ты."
         ;;
     info)
-        echo "kOS (KipyatochekOS) 1.0-alpha"
+        echo "kOS (KipyatochekOS) 0.1.0-alpha"
         echo "Состояние: всё ещё кипяток."
         echo "Ядро: $(uname -r)"
         echo "Хост: $(hostname)"
