@@ -1,12 +1,41 @@
 {
   "manifest_version": 3,
-  "name": "kOSb Keyboard",
-  "version": "1.0",
-  "description": "Vim-like keyboard navigation for kOSb. Open, readable, hackable.",
+  "name": "kOSb Shield & Keyboard",
+  "version": "2.0",
+  "description": "Блокировка рекламы и трекеров + vim-навигация, поиск по странице, читалка и тёмная тема для kOSb.",
+  "permissions": [
+    "storage",
+    "declarativeNetRequest",
+    "declarativeNetRequestFeedback"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "kOSb Shield"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ads",
+        "enabled": true,
+        "path": "rules/ads.json"
+      },
+      {
+        "id": "trackers",
+        "enabled": true,
+        "path": "rules/trackers.json"
+      }
+    ]
+  },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
+      "css": ["content.css"],
       "run_at": "document_idle",
       "all_frames": false
     }

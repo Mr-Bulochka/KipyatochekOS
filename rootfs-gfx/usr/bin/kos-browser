@@ -2,8 +2,26 @@
 # ==============================================================================
 # kOS — kOSb (kipyatochekOS browser) внутри системы
 # ==============================================================================
-# Chromium + брендинг + ASCII-стартовая страница + keyboard-first расширение.
+# Chromium + брендинг + стартовая страница + расширение kOSb Shield & Keyboard.
 # Флаги выбраны под live-систему: root, Wayland, программный рендер в QEMU.
+#
+# Приватность:
+#   --disable-sync                  — без синхронизации профиля
+#   --disable-background-networking — без фоновых запросов Chromium
+#   --disable-component-update      — без обновлений компонентов
+#   --disable-default-apps          — без стандартных приложений
+#   --disable-breakpad              — без отправки crash-дампов
+#   --no-pings                      — без <a ping> при кликах
+#   --disable-domain-reliability    — без телеметрии доменов
+#   --disable-client-side-phishing-detection — без проверки URL через Google
+#   --dns-over-https-mode=secure    — DNS только через HTTPS (DoH)
+#   --dns-over-https-templates=...  — DoH-сервер Cloudflare (можно заменить)
+#   --host-resolver-rules=...       — bootstrap: IP для имени DoH-сервера
+#   --disable-features=...          — перевод, подсказки, Media Router,
+#                                     Privacy Sandbox / Topics / FLEDGE
+#
+# Если в QEMU нет доступа к 1.1.1.1 или DoH заблокирован провайдером,
+# замените secure на automatic или уберите три строки DoH.
 # ==============================================================================
 
 URL="${1:-file:///etc/kosb/start.html}"
@@ -17,11 +35,21 @@ exec chromium \
     --no-first-run \
     --no-default-browser-check \
     --disable-sync \
+    --disable-background-networking \
+    --disable-component-update \
+    --disable-default-apps \
+    --disable-breakpad \
+    --no-pings \
+    --disable-domain-reliability \
+    --disable-client-side-phishing-detection \
+    --dns-over-https-mode=secure \
+    --dns-over-https-templates=https://cloudflare-dns.com/dns-query \
+    --host-resolver-rules="MAP cloudflare-dns.com 1.1.1.1, MAP cloudflare-dns.com 1.0.0.1" \
     --disable-dev-shm-usage \
     --password-store=basic \
     --disable-gpu \
     --test-type \
     --force-dark-mode \
     --lang=ru \
-    --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection \
+    --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics \
     "$URL"
