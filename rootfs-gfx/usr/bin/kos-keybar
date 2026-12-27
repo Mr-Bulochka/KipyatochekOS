@@ -14,7 +14,7 @@ MUTE=$(printf '\033[38;2;166;146;126m')
 ACC=$(printf '\033[38;2;217;139;95m')
 RST=$(printf '\033[0m')
 
-left=' Alt+1..6 ws | Alt+hjkl focus | Alt+Shift+hjkl move | Alt+q close | Alt+space menu | Alt+Return term | Alt+b web'
+left=' Super+1..6 ws | Super+hjkl focus | Super+Shift+hjkl move | Super+q close | Super+space menu | Super+Return term | Super+b web'
 while :; do
     cols=$(stty size 2>/dev/null | cut -d' ' -f2)
     [ -z "$cols" ] && cols=80

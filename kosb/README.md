@@ -45,7 +45,7 @@ powershell -ExecutionPolicy Bypass -File .\kOSb.ps1 -DryRun   # показать
 
 ### Внутри kOS (live-система)
 
-`kos-browser` (или `Alt+B` в рабочем столе) запускает Chromium с
+`kos-browser` (или `Super+B` в рабочем столе) запускает Chromium с
 `--load-extension=/etc/kosb/extension` и стартовой страницей
 `file:///etc/kosb/start.html`.
 
