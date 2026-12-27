@@ -7,3 +7,5 @@
 *.gz binary
 *.iso binary
 *.img binary
+# Compiled static ELF binary — never apply line-ending conversion.
+rootfs-gfx/usr/bin/kos-fetch binary
