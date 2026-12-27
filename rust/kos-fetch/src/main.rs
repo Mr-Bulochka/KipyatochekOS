@@ -199,12 +199,22 @@ fn main() {
     let cup_raw = fs::read_to_string("/etc/kos/ascii/cup-mini.txt").unwrap_or_default();
     let cup_n = cup_raw.bytes().filter(|&b| b == b'\n').count();
     let cup_lines: Vec<&str> = cup_raw.split('\n').take(cup_n).collect();
+    // Ширина блока — по самой широкой строке; короткие строки дополняем
+    // пробелами, чтобы стенки чашки стояли в одних и тех же колонках.
+    let cup_w = cup_lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
     let max = cup_n.max(right.len());
 
     for i in 0..max {
         let cl = cup_lines.get(i).copied().unwrap_or("");
+        let cell = format!("{:<width$}", cl, width = cup_w);
         let rl = right.get(i).map(String::as_str).unwrap_or("");
-        out.push_str(&format!("{}{:<21}{}  {}\n", MINT, cl, RST, rl));
+        // Блок чашки (сдвиг 5 + арт 11 = 16 колонок) печатаем в поле 21:
+        // 5 + 11 + 5 — арт визуально по центру поля.
+        out.push_str(&format!("{}{:<21}{}  {}\n", MINT, cell, RST, rl));
     }
 
     // Подтянуть приглашение к низу окна.

@@ -44,7 +44,9 @@ def mini_cup():
 
 
 def write(name, grid):
-    lines = ["".join(row).rstrip() for row in grid]
+    # Не обрезаем хвостовые пробелы: все строки блока должны быть одной
+    # ширины, чтобы чашку можно было центрировать целиком, а не построчно.
+    lines = ["".join(row) for row in grid]
     while lines and not lines[0]:
         lines.pop(0)
     while lines and not lines[-1]:

@@ -28,10 +28,19 @@ center_file() {
     file="$1"
     width="$2"
     cols="$3"
-    pad=$(((cols - width) / 2 - BIAS))
+    # Центрируем весь блок по самой широкой строке, а строки дополняем
+    # пробелами до её ширины — иначе стенки чашки съезжают друг относительно
+    # друга. Арт ASCII, поэтому ${#line} считает именно колонки.
+    block_w="$width"
+    while IFS= read -r line; do
+        len=${#line}
+        [ "$len" -gt "$block_w" ] && block_w="$len"
+    done < "$file"
+    pad=$(((cols - block_w) / 2 - BIAS))
     [ "$pad" -lt 0 ] && pad=0
     while IFS= read -r line; do
-        printf '%*s%s\n' "$pad" "" "$line"
+        len=${#line}
+        printf '%*s%s%*s\n' "$pad" "" "$line" $((block_w - len)) ""
     done < "$file"
 }
 
@@ -81,6 +90,11 @@ while :; do
     printf '%s' "$MUTE"
     center_line "- маленький дистрибутив" 23 "$cols"
     center_line "для больших дел -" 17 "$cols"
+    printf '%s\n' "$RST"
+
+    # Подпись автора цитаты — акцентным терракотовым цветом.
+    printf '%s' "$ACC"
+    center_line "— Кипяточек" 11 "$cols"
     printf '%s\n' "$RST"
 
     printf '\033[?2026l'
