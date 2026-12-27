@@ -24,6 +24,56 @@ kOS — это небольшой самодельный дистрибутив 
   диске и не пропадают после перезагрузки.
 - Можно собрать ISO и записать на флешку.
 
+## Какие команды есть
+
+В alpha-образе собрано больше тысячи команд (с учётом апплетов busybox).
+Полноценные пакеты Alpine ставятся в `/bin`, `/sbin`, `/usr/bin` и
+`/usr/sbin` и перекрывают одноимённые апплеты busybox, поэтому `ls`, `grep`,
+`tar`, `ps`, `ip` и другие команды — это полноценные версии из пакетов
+Alpine, а не упрощённые встроенные команды.
+
+Основные группы:
+
+- **Файлы и текст:** `ls`, `cp`, `mv`, `rm`, `mkdir`, `find`, `grep`, `sed`,
+  `awk`, `diff`, `patch`, `tar`, `gzip`, `bzip2`, `xz`, `zstd`, `zip`,
+  `unzip`, `less`, `nano`, `vim`, `mc`.
+- **Процессы и система:** `ps`, `top`, `htop`, `free`, `uptime`, `kill`,
+  `killall`, `pstree`, `lsof`, `strace`, `sysctl`, `watch`, `iostat`,
+  `mpstat`, `pidstat`, `sar`.
+- **Сеть:** `ip`, `ifconfig`, `netstat`, `ss`, `route`, `ping`, `traceroute`,
+  `dig`, `nslookup`, `host`, `curl`, `wget`, `nc`, `socat`, `ssh`, `scp`,
+  `sftp`, `sshd`, `tcpdump`, `ethtool`, `iwconfig`, `brctl`, `whois`.
+- **Диски и файловые системы:** `fdisk`, `parted`, `lsblk`, `blkid`,
+  `mkfs.ext4`, `e2fsck`, `resize2fs`, `tune2fs`, `mkfs.vfat`, `fsck.fat`,
+  `mkfs.exfat`, `mkfs.f2fs`, `mkfs.btrfs`, `mkfs.xfs`, `mksquashfs`,
+  `mount`, `umount`, `swapon`, `cryptsetup`, `mdadm`, `lvm`, `smartctl`,
+  `hdparm`.
+- **Пользователи и права:** `useradd`, `usermod`, `passwd`, `groupadd`,
+  `su`, `sudo`, `chown`, `chmod`, `chroot`.
+- **Разработка и инструменты:** `git`, `python3`, `bash`, `zsh`, `tmux`,
+  `screen`, `openssl`, `sqlite3`, `jq`, `tree`, `file`, `bc`, `which`,
+  `dialog`, `lspci`, `lsusb`.
+- **Команды kOS:** `kos`, `kos-fetch`, `kos-sys`, `kos-files`, `kos-music`,
+  `kos-settings`, `kos-theme`, `kos-preset`, `kos-selftest`.
+
+Примеры:
+
+```
+ls -la /etc
+grep -r "kOS" /etc/kos
+find /usr/bin -name "python*"
+tar -czf /tmp/home.tar.gz /root
+ps aux | grep sway
+ip addr show
+ping -c 3 1.1.1.1
+dig example.com
+curl -I https://example.com
+python3 --version
+git --version
+vim /etc/profile
+htop
+```
+
 ## Как запустить
 
 Для запуска нужен QEMU и уже собранные образы в `build\out`. Готовые образы
@@ -139,9 +189,13 @@ kos selftest
 ## Как это устроено
 
 Основа — ядро Linux от Alpine (`vmlinuz-virt`) и часть пакетов оттуда же:
-Chromium, Mesa, шрифты, терминал, панели. Скрипт `build/apkfetch.py` скачивает
-нужные пакеты в `build/pkgs`. Звук пока не настроен: кнопки громкости есть,
-но звуковых пакетов в системе нет.
+Chromium, Mesa, шрифты, терминал, панели, а также базовый набор консольных
+утилит (coreutils, util-linux, findutils, grep, sed, gawk, tar, архиваторы,
+редакторы, сетевые и дисковые утилиты, python3, git и другие). Скрипт
+`build/apkfetch.py` скачивает нужные пакеты в `build/pkgs`. При загрузке
+`init` создаёт ссылки на апплеты busybox только для тех команд, которых нет
+в полноценных пакетах. Звук пока не настроен: кнопки громкости есть, но
+звуковых пакетов в системе нет.
 
 Поверх ядра лежит свой корень системы:
 

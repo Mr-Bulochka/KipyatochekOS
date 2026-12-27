@@ -15,8 +15,15 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
 export HOME=/root
 
-# Ссылки на applet-ы busybox (ls, cat, mount, modprobe, ...).
-/bin/busybox --install -s /bin 2>/dev/null
+# Ссылки на applet-ы busybox только для команд, которых нет в полноценных
+# пакетах: иначе busybox перекрыл бы coreutils, iproute2, procps и другие.
+for a in $(/bin/busybox --list); do
+    [ -e "/bin/$a" ] && continue
+    [ -e "/sbin/$a" ] && continue
+    [ -e "/usr/bin/$a" ] && continue
+    [ -e "/usr/sbin/$a" ] && continue
+    /bin/busybox ln -s /bin/busybox "/bin/$a" 2>/dev/null
+done
 
 mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sysfs /sys 2>/dev/null
