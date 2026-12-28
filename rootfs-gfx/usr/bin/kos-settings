@@ -81,6 +81,7 @@ while :; do
             printf '  [6] Косынка: выкл\n'
         fi
     fi
+    printf '  [7] установить kOS на диск\n'
     printf '  [q] назад\n'
     if [ -n "$msg" ]; then
         printf '\n  %s\n' "$msg"
@@ -105,6 +106,7 @@ while :; do
                 fi
             fi
             ;;
+        7) /usr/bin/kos-install ;;
         k|K) reveal=1 ;;
         q) exit 0 ;;
     esac

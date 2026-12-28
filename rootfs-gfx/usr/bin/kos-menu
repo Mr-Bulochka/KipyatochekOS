@@ -76,10 +76,11 @@ while :; do
     item "$I_GAME"   "Игры       " "6"
     item "$I_CHART"  "Монитор    " "7"
     item "$I_COG"    "Настройки  " "8"
-    item "$I_POWER"  "Выход      " "9"
+    item "$I_HDD"    "Установка  " "9"
+    item "$I_POWER"  "Выход      " "0"
 
     printf '\n'
-    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–9%s %sзапуск%s\n' \
+    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–9, 0%s %sзапуск%s\n' \
         "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" \
         "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$RST"
     printf '\n'
@@ -97,7 +98,8 @@ while :; do
         6) setsid /usr/bin/kos-games-toggle >/dev/null 2>&1 & ;;
         7) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e top >/dev/null 2>&1 & ;;
         8) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-settings >/dev/null 2>&1 & ;;
-        9) setsid swaynag -t warning -m 'Выйти из kOS в консоль?' -B 'Да, выйти' 'swaymsg exit' >/dev/null 2>&1 & ;;
+        9) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-install >/dev/null 2>&1 & ;;
+        0) setsid swaynag -t warning -m 'Выйти из kOS в консоль?' -B 'Да, выйти' 'swaymsg exit' >/dev/null 2>&1 & ;;
         q) exit 0 ;;
     esac
 done

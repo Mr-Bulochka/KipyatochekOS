@@ -44,6 +44,8 @@ kOS — команды
   kos preset super            применить СУПЕР-пресет
   kos preset import <file>    импортировать пресет
   kos browser [url]           kOSb (Chromium)
+  kos install                 установить kOS на диск
+  kos install --disk /dev/vda установить на выбранный диск
   kos install <pkg>           установить пакет Alpine
   kos update                  обновить систему
   kos persist                 состояние постоянного диска
@@ -154,13 +156,20 @@ EOF
         fi
         ;;
     install)
-        if [ -z "$1" ]; then
-            echo "kos install <пакет>"
-        elif command -v apk >/dev/null 2>&1; then
-            apk add "$@"
-        else
-            echo "apk недоступен в этой сборке"
-        fi
+        # Без аргументов, с ключами или с путём к диску — установка kOS на диск.
+        # С именем пакета — старое поведение: apk add.
+        case "$1" in
+            ""|-*|/dev/*)
+                exec /usr/bin/kos-install "$@"
+                ;;
+            *)
+                if command -v apk >/dev/null 2>&1; then
+                    apk add "$@"
+                else
+                    echo "apk недоступен в этой сборке"
+                fi
+                ;;
+        esac
         ;;
     update)
         if command -v apk >/dev/null 2>&1; then
