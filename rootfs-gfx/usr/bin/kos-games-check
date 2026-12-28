@@ -1,0 +1,32 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — проверка игровой подсистемы (GPU, Vulkan, звук, ввод, SDL2)
+# ==============================================================================
+# Запуск из терминала: kos-games-check
+# Показывает, что реально доступно в этой машине/QEMU.
+# ==============================================================================
+
+echo "== GPU =="
+ls -l /dev/dri 2>/dev/null || echo "нет /dev/dri"
+for c in /sys/class/drm/card*/device/uevent; do
+    [ -f "$c" ] && grep -E "DRIVER=|PCI_ID=" "$c"
+done
+
+echo "== Vulkan =="
+if command -v vulkaninfo >/dev/null 2>&1; then
+    vulkaninfo --summary 2>&1 | grep -E "deviceName|driverName|apiVersion|GPU[0-9]" | head -n 12
+else
+    echo "vulkaninfo не установлен"
+fi
+
+echo "== Звук =="
+cat /proc/asound/cards 2>/dev/null || echo "нет /proc/asound"
+if command -v aplay >/dev/null 2>&1; then
+    aplay -l 2>&1 | head -n 8
+fi
+
+echo "== Ввод =="
+ls /dev/input 2>/dev/null || echo "нет /dev/input"
+
+echo "== SDL2 =="
+ls -l /usr/lib/libSDL2-2.0.so.0 /usr/lib/libSDL2_ttf-2.0.so.0 2>/dev/null

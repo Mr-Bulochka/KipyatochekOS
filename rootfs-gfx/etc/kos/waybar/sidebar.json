@@ -11,6 +11,7 @@
     "custom/side-term",
     "custom/side-files",
     "custom/side-web",
+    "custom/side-games",
     "custom/side-settings",
     "custom/side-trash"
   ],
@@ -37,6 +38,12 @@
     "format": "\uF0AC   Браузер",
     "tooltip": false,
     "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+  },
+
+  "custom/side-games": {
+    "format": "\uF11B   Игры",
+    "tooltip": false,
+    "on-click": "/usr/bin/kos-games-toggle"
   },
 
   "custom/side-settings": {

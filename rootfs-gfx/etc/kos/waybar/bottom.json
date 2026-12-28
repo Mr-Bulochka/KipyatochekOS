@@ -9,6 +9,7 @@
     "custom/dock-term",
     "custom/dock-files",
     "custom/dock-web",
+    "custom/dock-games",
     "custom/dock-settings",
     "custom/dock-power"
   ],
@@ -30,6 +31,12 @@
     "format": "\uF0AC",
     "tooltip": "Браузер",
     "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+  },
+
+  "custom/dock-games": {
+    "format": "\uF11B",
+    "tooltip": "Игры",
+    "on-click": "/usr/bin/kos-games-toggle"
   },
 
   "custom/dock-settings": {
