@@ -5,6 +5,7 @@ use crate::cmd_math;
 use crate::cmd_net;
 use crate::cmd_sys;
 use crate::cmd_text;
+use crate::user;
 use crate::{errln, oprintln};
 
 pub struct CmdInfo {
@@ -117,8 +118,10 @@ pub static COMMANDS: &[CmdInfo] = &[
     cmd!("mem", "mem", "RAM, paging, heap, ramfs", "system"),
     cmd!("free", "free", "memory usage summary", "system"),
     cmd!("lsmem", "lsmem", "memory details", "system"),
-    cmd!("ps", "ps", "list scheduler tasks", "system"),
-    cmd!("kill", "kill <pid>", "stop a scheduler task (demo)", "system"),
+    cmd!("ps", "ps", "list scheduler tasks and user processes", "system"),
+    cmd!("kill", "kill <pid>", "stop a task or user process", "system"),
+    cmd!("run", "run [-b] <program>", "run a ring 3 user program (hello, echo, counter, bad, spin)", "system"),
+    cmd!("exec", "exec [-b] <program>", "alias for run", "system"),
     cmd!("color", "color <fg> <bg>", "set VGA colors (0-15 or names)", "system"),
     cmd!("cpuid", "cpuid", "CPU vendor/model/features", "system"),
     cmd!("lscpu", "lscpu", "alias for cpuid", "system"),
@@ -293,6 +296,7 @@ pub fn run(name: &str, args: &[&str]) -> i32 {
         "lsmem" => cmd_sys::lsmem(args),
         "ps" => cmd_sys::ps(args),
         "kill" => cmd_sys::kill(args),
+        "run" | "exec" => user::cmd_run(args),
         "color" => cmd_sys::color(args),
         "cpuid" => cmd_sys::cpuid_cmd(args),
         "lscpu" => cmd_sys::lscpu(args),

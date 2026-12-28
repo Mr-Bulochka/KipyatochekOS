@@ -1,0 +1,12 @@
+# Build with .\build.ps1: it sets CARGO_ENCODED_RUSTFLAGS to override the
+# parent kernel/.cargo/config.toml (which points to the kernel linker.ld).
+[build]
+target = "../i686-unknown-none.json"
+
+[target.i686-unknown-none]
+rustflags = [
+    "-C", "link-arg=-Tuser.ld",
+    "-C", "link-arg=-melf_i386",
+    "-C", "relocation-model=static",
+    "-C", "panic=abort",
+]

@@ -1,0 +1,44 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 5
+134 commands, ring 3 user programs, syscalls, pipes, network
+Type 'help' for commands.
+
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 3 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000021
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  488      -
+1    idle     kernel ready    488      -
+2    demo     kernel ready    488      -
+3    bad      user   stopped  1        142
+demo task counter: 488
+> run counter
+counter: pid=4, counting 1..10
+counter: 1
+counter: 2
+counter: 3
+counter: 4
+counter: 5
+counter: 6
+counter: 7
+counter: 8
+counter: 9
+counter: 10
+counter: done
+run: counter exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  874      -
+1    idle     kernel ready    874      -
+2    demo     kernel ready    874      -
+3    bad      user   stopped  1        142
+4    counter  user   stopped  51       0
+demo task counter: 874
+> 

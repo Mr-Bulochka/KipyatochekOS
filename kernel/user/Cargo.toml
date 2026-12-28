@@ -1,0 +1,37 @@
+[package]
+name = "kos-user"
+version = "0.1.0"
+edition = "2021"
+description = "kOS ring 3 user programs (milestone 5)"
+
+[workspace]
+
+[lib]
+name = "kos_user"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hello"
+path = "src/bin/hello.rs"
+
+[[bin]]
+name = "echo"
+path = "src/bin/echo.rs"
+
+[[bin]]
+name = "counter"
+path = "src/bin/counter.rs"
+
+[[bin]]
+name = "bad"
+path = "src/bin/bad.rs"
+
+[[bin]]
+name = "spin"
+path = "src/bin/spin.rs"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
