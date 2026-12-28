@@ -80,6 +80,7 @@ ROOTS = [
     "libevdev", "evtest", "linuxconsoletools",
     # Классика для терминала (SDL-игра kos-snake лежит в rootfs-gfx/usr/bin).
     "nethack",
+    "sdl2_net",                    # сетевые функции SDL2 (Doom)
 ]
 
 
@@ -181,6 +182,11 @@ def resolve():
         if key in by_name:
             return best(by_name[key])
         if key in by_provide:
+            # Если провайдер явно запрошен в ROOTS (например, sdl2, а не
+            # sdl2-compat), выбираем именно его.
+            preferred = [p for p in by_provide[key] if p.name in ROOTS]
+            if preferred:
+                return best(preferred)
             return best(by_provide[key])
         return None
 
