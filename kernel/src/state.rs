@@ -68,7 +68,7 @@ pub fn init() {
         ("SHELL", "/bin/kos-sh"),
         ("PWD", "/"),
         ("OLDPWD", "/"),
-        ("VERSION", "0.4"),
+        ("VERSION", "0.5"),
     ];
     for (k, v) in defaults {
         let _ = set(k, v);

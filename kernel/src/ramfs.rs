@@ -770,6 +770,6 @@ pub fn init() {
     let _ = write_file("hello.txt", b"Hello from kOS ramfs!\n");
     let _ = write_file(
         "etc/motd",
-        b"Welcome to kOS kernel milestone 4!\nType 'help' for the command list.\n",
+        b"Welcome to kOS kernel milestone 5!\nType 'help' for the command list.\n",
     );
 }

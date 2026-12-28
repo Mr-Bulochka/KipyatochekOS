@@ -1,0 +1,39 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 5
+134 commands, ring 3 user programs, syscalls, pipes, network
+Type 'help' for commands.
+
+> run -b counter
+run: started counter as pid 3
+> counter: pid=3, counting 1..10
+counter: 1
+counter: 2
+counter: 3
+counter: 4
+counter: 5
+counter: 6
+counter: 7
+pcounter: 8
+scounter: 9
+
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  396      -
+1    idle     kernel ready    396      -
+2    demo     kernel ready    396      -
+3    counter  user   ready    45       0
+demo task counter: 396
+> counter: 10
+counter: done
+kill 3
+kill: 3: already stopped
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  508      -
+1    idle     kernel ready    508      -
+2    demo     kernel ready    508      -
+3    counter  user   stopped  55       0
+demo task counter: 508
+> 

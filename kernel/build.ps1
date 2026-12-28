@@ -41,6 +41,10 @@ if (-not (Test-Path $lld)) {
 
 $env:CARGO_TARGET_I686_UNKNOWN_NONE_LINKER = $lld
 
+Write-Host 'Building ring 3 user programs...' -ForegroundColor Cyan
+& (Join-Path $me 'user\build.ps1')
+if ($LASTEXITCODE -ne 0) { Write-Host 'User build failed.' -ForegroundColor Red; exit $LASTEXITCODE }
+
 Push-Location $me
 try {
     & $cargo +nightly build --release -Z build-std=core -Z json-target-spec

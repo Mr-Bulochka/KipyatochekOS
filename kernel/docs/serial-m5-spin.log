@@ -1,0 +1,28 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 5
+134 commands, ring 3 user programs, syscalls, pipes, network
+Type 'help' for commands.
+
+> run -b spin
+run: started spin as pid 3
+> spin: pid=3, busy loop in ring 3 (timer preemption keeps shell alive)
+ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  347      -
+1    idle     kernel ready    347      -
+2    demo     kernel ready    347      -
+3    spin     user   ready    8        0
+demo task counter: 347
+> kill 3
+killed pid 3
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  406      -
+1    idle     kernel ready    406      -
+2    demo     kernel ready    406      -
+3    spin     user   stopped  18       -9
+demo task counter: 406
+> 

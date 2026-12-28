@@ -1,0 +1,63 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 5
+134 commands, ring 3 user programs, syscalls, pipes, network
+Type 'help' for commands.
+
+> run
+usage: run [-b] <program>
+programs in /bin: hello, echo, counter, bad, spin
+> run /bin/hello
+hello: Hello from ring 3! pid=3
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run nope
+run: nope: no such program
+> ls /bin
+bad  counter  echo  hello  spin
+> run hello > /tmp/out.txt
+> cat /tmp/out.txt
+hello: Hello from ring 3! pid=4
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run hello
+hello: Hello from ring 3! pid=5
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run hello
+hello: Hello from ring 3! pid=6
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run hello
+hello: Hello from ring 3! pid=7
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run hello
+hello: Hello from ring 3! pid=3
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run hello
+hello: Hello from ring 3! pid=3
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  1429     -
+1    idle     kernel ready    1429     -
+2    demo     kernel ready    1429     -
+3    hello    user   stopped  1        0
+4    hello    user   stopped  1        0
+5    hello    user   stopped  1        0
+6    hello    user   stopped  1        0
+7    hello    user   stopped  1        0
+demo task counter: 1429
+> 

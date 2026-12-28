@@ -16,6 +16,7 @@ mod commands;
 mod console;
 mod cpuid;
 mod e1000;
+mod gdt;
 mod hash;
 mod interrupts;
 mod io;
@@ -34,6 +35,7 @@ mod serial;
 mod shell;
 mod state;
 mod textutil;
+mod user;
 mod vga;
 
 #[macro_export]
@@ -168,9 +170,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         info
     );
     memory::init(magic, info);
+    gdt::init();
     allocator::init();
     state::init();
     ramfs::init();
+    user::init();
     interrupts::init();
     sched::init();
     interrupts::enable();

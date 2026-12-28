@@ -98,6 +98,36 @@ pub fn paging_enabled() -> bool {
     unsafe { *core::ptr::addr_of!(PAGING_ON) }
 }
 
+/// Физический адрес (он же виртуальный в identity map) каталога страниц ядра.
+pub fn kernel_page_dir() -> u32 {
+    core::ptr::addr_of!(PAGE_DIR) as u32
+}
+
+/// Загружает CR3: переключает адресное пространство.
+pub fn switch_page_dir(phys: u32) {
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) phys,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Копирует в пользовательский каталог страниц записи ядра (0..64 МиБ).
+/// Они остаются supervisor-only (U/S = 0), поэтому ring 3 их не видит.
+pub fn copy_kernel_pdes(dst: &mut [u32; 1024]) {
+    unsafe {
+        let dir = &*core::ptr::addr_of!(PAGE_DIR);
+        for i in 0..PAGE_TABLES {
+            dst[i] = dir.0[i];
+        }
+        for i in PAGE_TABLES..1024 {
+            dst[i] = 0;
+        }
+    }
+}
+
 pub fn total_kb() -> u32 {
     unsafe { *core::ptr::addr_of!(TOTAL_KB) }
 }

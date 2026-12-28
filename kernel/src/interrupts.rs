@@ -61,10 +61,12 @@ isr_common:
     push %es
     push %fs
     push %gs
-    mov 48(%esp), %eax
-    mov 52(%esp), %edx
-    push %edx
-    push %eax
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    push %esp
     call exception_handler
 1:
     cli
@@ -107,9 +109,34 @@ irq_common:
     mov %ax, %es
     mov %ax, %fs
     mov %ax, %gs
-    mov 48(%esp), %eax
-    push %eax
+    push %esp
     call irq_handler
+    add $4, %esp
+    pop %gs
+    pop %fs
+    pop %es
+    pop %ds
+    popa
+    add $8, %esp
+    iret
+
+// Системный вызов int 0x80 (DPL 3). Кадр такой же, как у исключений/IRQ.
+.global syscall_entry
+syscall_entry:
+    pushl $0
+    pushl $0x80
+    pusha
+    push %ds
+    push %es
+    push %fs
+    push %gs
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    push %esp
+    call syscall_handler
     add $4, %esp
     pop %gs
     pop %fs
@@ -134,6 +161,31 @@ irq_table:
     .long irq_8, irq_9, irq_10, irq_11, irq_12, irq_13, irq_14, irq_15
 "#
 );
+
+/// Кадр, который общие заглушки кладут на стек перед вызовом Rust.
+/// Порядок полей совпадает с pusha + push ds/es/fs/gs + push vector/error.
+#[repr(C)]
+pub struct TrapFrame {
+    pub gs: u32,
+    pub fs: u32,
+    pub es: u32,
+    pub ds: u32,
+    pub edi: u32,
+    pub esi: u32,
+    pub ebp: u32,
+    pub esp_dummy: u32,
+    pub ebx: u32,
+    pub edx: u32,
+    pub ecx: u32,
+    pub eax: u32,
+    pub vector: u32,
+    pub error: u32,
+    pub eip: u32,
+    pub cs: u32,
+    pub eflags: u32,
+    pub user_esp: u32,
+    pub user_ss: u32,
+}
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -165,6 +217,17 @@ impl IdtEntry {
             offset_high: (addr >> 16) as u16,
         }
     }
+
+    /// Шлюз с DPL 3: разрешает вызов int 0x80 из ring 3.
+    fn new_user(addr: u32) -> Self {
+        Self {
+            offset_low: addr as u16,
+            selector: 0x08,
+            zero: 0,
+            type_attr: 0xEE,
+            offset_high: (addr >> 16) as u16,
+        }
+    }
 }
 
 #[repr(C, align(8))]
@@ -181,10 +244,11 @@ struct IdtDescriptor {
 extern "C" {
     static isr_table: [usize; 32];
     static irq_table: [usize; 16];
+    fn syscall_entry();
 }
 
-/// Настраивает IDT (исключения 0..31 и IRQ 32..47), перенастраивает PIC и PIT.
-/// Сами прерывания включает `enable()` после инициализации планировщика.
+/// Настраивает IDT (исключения 0..31, IRQ 32..47, syscall 0x80),
+/// перенастраивает PIC и PIT. Сами прерывания включает `enable()`.
 pub fn init() {
     unsafe {
         let table = &mut *core::ptr::addr_of_mut!(IDT);
@@ -194,6 +258,7 @@ pub fn init() {
         for i in 0..16 {
             table.0[32 + i] = IdtEntry::new(irq_table[i] as u32);
         }
+        table.0[0x80] = IdtEntry::new_user(syscall_entry as *const () as usize as u32);
         let desc = IdtDescriptor {
             limit: (core::mem::size_of::<Idt>() - 1) as u16,
             base: table.0.as_ptr() as u32,
@@ -234,7 +299,7 @@ pub fn restore(flags: u32) {
     }
 }
 
-fn exception_name(vector: u32) -> &'static str {
+pub fn exception_name(vector: u32) -> &'static str {
     match vector {
         0 => "divide error",
         1 => "debug",
@@ -262,12 +327,35 @@ fn exception_name(vector: u32) -> &'static str {
 }
 
 #[no_mangle]
-pub extern "C" fn exception_handler(vector: u32, error: u32) -> ! {
+pub extern "C" fn exception_handler(frame: *mut TrapFrame) -> ! {
+    let f = unsafe { &*frame };
+    let vector = f.vector;
+    let error = f.error;
+    let eip = f.eip;
+    let cs = f.cs;
+    let cr2 = if vector == 14 {
+        let v: u32;
+        unsafe {
+            core::arch::asm!("mov {}, cr2", out(reg) v, options(nomem, nostack, preserves_flags));
+        }
+        v
+    } else {
+        0
+    };
+
+    // Исключение в ring 3: завершаем только процесс, ядро продолжает работу.
+    if cs & 3 == 3 {
+        crate::user::handle_user_exception(vector, error, eip, cr2);
+    }
+
     kprintln!();
-    kprintln!("!!! CPU EXCEPTION {} ({}) error=0x{:x}", vector, exception_name(vector), error);
+    kprintln!(
+        "!!! CPU EXCEPTION {} ({}) error=0x{:x}",
+        vector,
+        exception_name(vector),
+        error
+    );
     if vector == 14 {
-        let cr2: u32;
-        unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
         kprintln!("faulting address (CR2): 0x{:x}", cr2);
     }
     kprintln!("System halted.");
@@ -276,12 +364,24 @@ pub extern "C" fn exception_handler(vector: u32, error: u32) -> ! {
 
 /// Общий обработчик аппаратных прерываний (векторы 32..47).
 #[no_mangle]
-pub extern "C" fn irq_handler(vector: u32) {
-    let irq = vector - 32;
+pub extern "C" fn irq_handler(frame: *mut TrapFrame) {
+    let f = unsafe { &*frame };
+    let irq = f.vector - 32;
     match irq {
         0 => pit::on_tick(),
         1 => keyboard::on_irq(),
         _ => {}
     }
+    // Вытеснение пользовательских задач по таймеру (квант 50 мс).
+    let preempt = irq == 0 && crate::sched::should_preempt();
     pic::send_eoi(irq as u8);
+    if preempt {
+        crate::sched::yield_now();
+    }
+}
+
+/// Обработчик системных вызовов int 0x80.
+#[no_mangle]
+pub extern "C" fn syscall_handler(frame: *mut TrapFrame) {
+    crate::user::syscall_dispatch(frame);
 }

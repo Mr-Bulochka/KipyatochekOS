@@ -1,0 +1,35 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 5
+134 commands, ring 3 user programs, syscalls, pipes, network
+Type 'help' for commands.
+
+> help run
+run - run a ring 3 user program (hello, echo, counter, bad, spin)
+category: system
+usage: run [-b] <program>
+> kill 2
+killed pid 2
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  602      -
+1    idle     kernel ready    602      -
+2    demo     kernel stopped  472      -
+demo task counter: 472
+> kill 0
+kill: 0: cannot kill shell
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 3 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000021
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> ping -c 2 10.0.2.2
+PING 10.0.2.2 (56 bytes of data)
+64 bytes from 10.0.2.2: icmp_seq=1 ttl=255 time=0 ms
+64 bytes from 10.0.2.2: icmp_seq=2 ttl=255 time=0 ms
+--- 10.0.2.2 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss
+> 
