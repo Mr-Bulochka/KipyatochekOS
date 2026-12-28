@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kOSb — kipyatochekOS Browser</title>
+<link rel="stylesheet" href="start.css">
+</head>
+<body>
+  <pre class="logo">
+ _  __    ___  ____  
+| |/ /   / _ \/ ___| 
+| ' /   | | | \___ \ 
+| . \   | |_| |___) |
+|_|\_\   \___/|____/ 
+  </pre>
+  <div class="tag">kipyatochekOS browser · Chromium-based</div>
+
+  <div class="search-wrap">
+    <form class="search" id="search-form" action="https://duckduckgo.com/" method="get" autocomplete="off">
+      <input id="q" name="q" type="text" placeholder="Поиск или адрес  →  Enter" autofocus spellcheck="false" aria-label="Поиск или адрес">
+      <button type="submit">GO</button>
+    </form>
+    <div class="engines" id="engines" role="group" aria-label="Поисковик">
+      <button type="button" class="engine" data-engine="ddg">DuckDuckGo</button>
+      <button type="button" class="engine" data-engine="google">Google</button>
+      <button type="button" class="engine" data-engine="yandex">Яндекс</button>
+      <button type="button" class="engine" data-engine="brave">Brave</button>
+      <button type="button" class="engine" data-engine="wiki">Википедия</button>
+    </div>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <form class="add-form" id="add-form" hidden autocomplete="off">
+    <input id="add-name" type="text" placeholder="Название" maxlength="40" aria-label="Название закладки">
+    <input id="add-url" type="text" placeholder="https://example.com" aria-label="Адрес закладки">
+    <button type="submit">Добавить</button>
+    <button type="button" class="secondary" id="add-cancel">Отмена</button>
+    <div class="add-error" id="add-error" role="alert"></div>
+  </form>
+
+  <div class="keys">
+    <kbd>/</kbd> поиск · <kbd>j</kbd>/<kbd>k</kbd> скролл · <kbd>f</kbd>/<kbd>F</kbd> ссылки · <kbd>T</kbd> вкладки · <kbd>R</kbd> читалка · <kbd>D</kbd> тёмная тема · <kbd>,</kbd> настройки · <kbd>?</kbd> справка
+  </div>
+
+  <div class="links">
+    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/history.html">История</a>
+    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/bookmarks.html">Закладки</a>
+    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/settings.html">Настройки</a>
+  </div>
+
+  <div class="status">
+    <b>kOS</b> — kOSb 0.3.0-alpha<br>
+    <span class="quote">«Всё ещё кипяток.»</span>
+  </div>
+
+<script src="shared.js"></script>
+<script src="start.js"></script>
+</body>
+</html>

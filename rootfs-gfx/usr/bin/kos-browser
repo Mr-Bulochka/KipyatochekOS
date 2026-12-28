@@ -24,7 +24,10 @@
 # замените secure на automatic или уберите три строки DoH.
 # ==============================================================================
 
-URL="${1:-file:///etc/kosb/start.html}"
+# Постоянный ID расширения задан полем "key" в /etc/kosb/extension/manifest.json.
+# Стартовая страница открывается как страница расширения — так ей доступны
+# настройки (chrome.storage) и закладки (chrome.bookmarks).
+URL="${1:-chrome-extension://elleenocadebamblnnbjpkknaabhpfee/start.html}"
 
 exec chromium \
     --no-sandbox \

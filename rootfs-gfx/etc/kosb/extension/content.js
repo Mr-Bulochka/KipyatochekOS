@@ -9,16 +9,22 @@
      /          — поиск по странице (Enter — далее, Shift+Enter — назад)
      n / N      — следующее / предыдущее совпадение
      o          — открыть адрес или поисковый запрос
-     yy         — скопировать URL страницы
+     yy / yt    — скопировать URL / заголовок страницы
      p / P      — открыть URL из буфера обмена (здесь / в новой вкладке)
      J / K      — следующая / предыдущая вкладка
      g0 / g$    — первая / последняя вкладка
+     1…9        — перейти к вкладке по номеру (9 — последняя)
+     T          — поиск по вкладкам (также Ctrl+Shift+A)
      t / x      — новая вкладка / закрыть текущую
      R          — режим читалки (упрощение страницы)
      D          — тёмная тема для сайта
      S          — включить / выключить щит на сайте
+     I          — режим «только текст» (скрыть картинки)
+     + / - / 0  — масштаб страницы больше / меньше / сброс
      H / L      — назад / вперёд по истории
      r          — обновить страницу
+     ,          — настройки kOSb (также Ctrl+,)
+     B          — счётчик заблокированного на странице
      ?          — справка и счётчик заблокированного
      Esc        — закрыть панель / отменить
 
@@ -34,6 +40,7 @@
   const host = location.hostname || 'local';
   const SHIELD_KEY = 'kosb:shield:' + host;
   const DARK_KEY = 'kosb:dark:' + host;
+  const TEXTONLY_KEY = 'kosb:textonly:' + host;
 
   // ---------- Селекторы рекламных блоков (должны совпадать с content.css) ----------
   const AD_SELECTORS = [
@@ -48,6 +55,11 @@
   const AD_SELECTOR = AD_SELECTORS.join(',');
 
   // ---------- Состояние ----------
+  let settings = { ...KOSB_DEFAULTS };
+  let siteShieldOverride = null; // null — действует глобальная настройка
+  let siteDarkOverride = null;
+  let textOnlyOn = false;
+
   let hintMode = false;
   let hintBuffer = '';
   let hintMap = {};
@@ -67,6 +79,12 @@
   let readerEl = null;
   let readerOpen = false;
 
+  let tabSearchEl = null;
+  let tabSearchInput = null;
+  let tabSearchList = null;
+  let tabSearchTabs = [];
+  let tabSearchIndex = 0;
+
   let darkOn = false;
   let shieldOn = true;
   let cosmeticCount = 0;
@@ -81,18 +99,6 @@
     if (!el) return false;
     const tag = el.tagName && el.tagName.toLowerCase();
     return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
-  }
-
-  function storageGet(keys, cb) {
-    if (!HAS_EXT || !chrome.storage || !chrome.storage.local) { cb({}); return; }
-    try {
-      chrome.storage.local.get(keys, (res) => cb(res || {}));
-    } catch (_) { cb({}); }
-  }
-
-  function storageSet(obj) {
-    if (!HAS_EXT || !chrome.storage || !chrome.storage.local) return;
-    try { chrome.storage.local.set(obj); } catch (_) {}
   }
 
   function sendToBackground(msg, cb) {
@@ -156,12 +162,12 @@
     }, 400);
   }
 
-  function applyShield(on, silent) {
-    shieldOn = on;
-    document.documentElement.classList.toggle('kosb-shield-off', !on);
-    storageSet({ [SHIELD_KEY]: on });
+  // Щит: глобальная настройка adblock + переопределение для сайта.
+  function applyShieldState(silent) {
+    shieldOn = settings.adblock && siteShieldOverride !== false;
+    document.documentElement.classList.toggle('kosb-shield-off', !shieldOn);
     reportCosmetic(true);
-    if (!silent) toast(on ? 'Щит включён для ' + host : 'Щит выключен для ' + host);
+    if (!silent) toast(shieldOn ? 'Щит включён для ' + host : 'Щит выключен для ' + host);
   }
 
   // ---------- Подсказки ссылок ----------
@@ -265,17 +271,26 @@
       if (parts.length >= 4 && parts[3] === 0) return null;
       return parts;
     };
-    for (const el of [document.body, document.documentElement]) {
-      if (!el) continue;
-      const rgb = parse(getComputedStyle(el).backgroundColor);
-      if (!rgb) continue;
-      const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
-      return lum < 0.4;
+    // Наш собственный класс kosb-dark меняет фон html на тёмный — временно
+    // снимаем его, чтобы не принять уже затемнённую нами страницу за тёмную.
+    const root = document.documentElement;
+    const hadDark = root.classList.contains('kosb-dark');
+    if (hadDark) root.classList.remove('kosb-dark');
+    try {
+      for (const el of [document.body, root]) {
+        if (!el) continue;
+        const rgb = parse(getComputedStyle(el).backgroundColor);
+        if (!rgb) continue;
+        const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+        return lum < 0.4;
+      }
+      return false;
+    } finally {
+      if (hadDark) root.classList.add('kosb-dark');
     }
-    return false;
   }
 
-  function applyDark(on, silent) {
+  function setDark(on, silent, persist) {
     darkOn = on;
     const alreadyDark = on && pageIsDark();
     document.documentElement.classList.toggle('kosb-dark', on && !alreadyDark);
@@ -285,12 +300,33 @@
       else if (alreadyDark) toast('Сайт уже тёмный — включён color-scheme: dark');
       else toast('Тёмная тема включена');
     }
-    storageSet({ [DARK_KEY]: on });
+    if (persist) kosbLocalSet({ [DARK_KEY]: on });
+  }
+
+  function applyDarkState(silent) {
+    const on = siteDarkOverride !== null ? siteDarkOverride : settings.darkSites;
+    setDark(on, silent, false);
+  }
+
+  // ---------- Режим «только текст» ----------
+  function applyTextOnly(on, silent) {
+    textOnlyOn = on;
+    document.documentElement.classList.toggle('kosb-text-only', on);
+    if (!silent) toast(on ? 'Только текст: картинки скрыты' : 'Картинки снова видны');
   }
 
   // ---------- Режим читалки ----------
   const READER_REMOVE = 'script, style, noscript, iframe, nav, aside, footer, header, form, button, svg, canvas, template, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [aria-hidden="true"]';
   const READER_KEEP_ATTR = new Set(['href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'datetime', 'cite', 'start']);
+
+  function readerFontPx() {
+    return Math.max(14, Math.round(settings.fontSize * 1.2));
+  }
+
+  function updateReaderFontSize() {
+    if (!readerEl) return;
+    readerEl.style.setProperty('--kosb-reader-font-size', readerFontPx() + 'px');
+  }
 
   function pickReaderRoot() {
     const candidates = [...document.querySelectorAll('article, main, [role="main"], .post-content, .article-content, .entry-content, .post-body, .article-body, #content, .content, .post, .article')];
@@ -339,6 +375,10 @@
   }
 
   function openReader() {
+    if (!settings.readerEnabled) {
+      toast('Читалка выключена в настройках');
+      return;
+    }
     if (readerOpen) return;
     const root = pickReaderRoot();
     const h1 = document.querySelector('h1');
@@ -355,6 +395,7 @@
 
     readerEl = document.createElement('div');
     readerEl.className = 'kosb-reader';
+    updateReaderFontSize();
 
     const page = document.createElement('div');
     page.className = 'kosb-reader-page';
@@ -443,8 +484,8 @@
   function scrollToMatch() {
     const range = findMatches[findIndex];
     if (!range) return;
-    const el = range.startContainer.parentElement;
-    if (el) el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+    const el = range.startContainer.parentElement || range.startContainer.parentNode;
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
   }
 
   function runFind(query, direction) {
@@ -565,20 +606,13 @@
   }
 
   // ---------- Командная строка (o) ----------
-  function looksLikeUrl(value) {
-    if (/\s/.test(value)) return false;
-    if (/^(https?:\/\/|file:\/\/|about:)/i.test(value)) return true;
-    if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(value)) return true;
-    if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(value)) return true;
-    return /^[^\s/:]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(value);
-  }
-
   function navigateTo(value) {
     const v = (value || '').trim();
     if (!v) return;
     if (/^(https?:\/\/|file:\/\/|about:)/i.test(v)) { location.href = v; return; }
-    if (looksLikeUrl(v)) { location.href = 'https://' + v; return; }
-    location.href = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
+    if (kosbLooksLikeUrl(v)) { location.href = 'https://' + v; return; }
+    const engine = KOSB_ENGINES[settings.engine] || KOSB_ENGINES.ddg;
+    location.href = engine.url + encodeURIComponent(v);
   }
 
   function openPrompt() {
@@ -609,6 +643,8 @@
         }
       });
     }
+    const engine = KOSB_ENGINES[settings.engine] || KOSB_ENGINES.ddg;
+    promptInput.placeholder = 'Адрес или поиск (' + engine.name + ')…';
     promptEl.style.display = 'flex';
     promptInput.value = '';
     promptInput.focus();
@@ -627,7 +663,7 @@
     navigator.clipboard.readText().then((text) => {
       const value = (text || '').trim();
       if (!value) { toast('Буфер обмена пуст'); return; }
-      if (!looksLikeUrl(value)) { toast('В буфере обмена не URL'); return; }
+      if (!kosbLooksLikeUrl(value)) { toast('В буфере обмена не URL'); return; }
       const url = /^(https?:\/\/|file:\/\/|about:)/i.test(value) ? value : 'https://' + value;
       if (newTab) window.open(url, '_blank', 'noopener');
       else location.href = url;
@@ -635,9 +671,199 @@
   }
 
   // ---------- Вкладки ----------
-  function sendTab(action) {
-    sendToBackground({ type: 'kosb-tab', action }, (res) => {
+  function sendTab(action, payload) {
+    sendToBackground({ type: 'kosb-tab', action, ...(payload || {}) }, (res) => {
       if (!res || !res.ok) toast('Команда вкладки недоступна');
+    });
+  }
+
+  function sendZoom(action) {
+    sendToBackground({ type: 'kosb-zoom', action }, (res) => {
+      if (res && res.ok) toast('Масштаб: ' + Math.round(res.zoom * 100) + '%');
+      else toast('Не удалось изменить масштаб');
+    });
+  }
+
+  function openSettings() {
+    sendToBackground({ type: 'kosb-open-page', page: 'settings' }, (res) => {
+      if (!res || !res.ok) toast('Не удалось открыть настройки');
+    });
+  }
+
+  function showBlockedStats() {
+    sendToBackground({ type: 'kosb-stats' }, (res) => {
+      if (res) {
+        toast('Заблокировано: ' + res.page + ' (сеть ' + res.network + ', блоков ' + res.cosmetic + ')');
+      } else {
+        toast('Скрыто блоков на странице: ' + cosmeticCount);
+      }
+    });
+  }
+
+  // ---------- Поиск по вкладкам (T / Ctrl+Shift+A) ----------
+  function openTabSearch() {
+    if (!tabSearchEl) {
+      tabSearchEl = document.createElement('div');
+      tabSearchEl.className = 'kosb-ui kosb-tabsearch';
+
+      const card = document.createElement('div');
+      card.className = 'kosb-tabsearch-card';
+
+      tabSearchInput = document.createElement('input');
+      tabSearchInput.type = 'text';
+      tabSearchInput.className = 'kosb-tabsearch-input';
+      tabSearchInput.placeholder = 'Поиск по вкладкам…';
+      tabSearchInput.setAttribute('aria-label', 'Поиск по вкладкам');
+      tabSearchInput.autocomplete = 'off';
+
+      tabSearchList = document.createElement('div');
+      tabSearchList.className = 'kosb-tabsearch-list';
+
+      const foot = document.createElement('div');
+      foot.className = 'kosb-tabsearch-foot';
+      foot.textContent = '↑/↓ — выбор · Enter — перейти · Esc — закрыть';
+
+      card.appendChild(tabSearchInput);
+      card.appendChild(tabSearchList);
+      card.appendChild(foot);
+      tabSearchEl.appendChild(card);
+      tabSearchEl.addEventListener('click', (e) => { if (e.target === tabSearchEl) closeTabSearch(); });
+      document.documentElement.appendChild(tabSearchEl);
+
+      tabSearchInput.addEventListener('input', () => {
+        tabSearchIndex = 0;
+        renderTabSearch();
+      });
+      tabSearchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeTabSearch();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          moveTabSelection(1);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          moveTabSelection(-1);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          activateTabSelection();
+        }
+      });
+    }
+
+    tabSearchEl.style.display = 'flex';
+    tabSearchInput.value = '';
+    tabSearchIndex = 0;
+    tabSearchTabs = [];
+    tabSearchList.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'kosb-tabsearch-empty';
+    loading.textContent = 'Загрузка вкладок…';
+    tabSearchList.appendChild(loading);
+    tabSearchInput.focus();
+
+    sendToBackground({ type: 'kosb-tabs' }, (res) => {
+      if (!tabSearchEl || tabSearchEl.style.display === 'none') return;
+      if (!res || !res.ok || !Array.isArray(res.tabs)) {
+        tabSearchList.textContent = '';
+        const err = document.createElement('div');
+        err.className = 'kosb-tabsearch-empty';
+        err.textContent = 'Не удалось получить список вкладок';
+        tabSearchList.appendChild(err);
+        return;
+      }
+      tabSearchTabs = res.tabs;
+      tabSearchIndex = 0;
+      renderTabSearch();
+    });
+  }
+
+  function closeTabSearch() {
+    if (tabSearchEl) tabSearchEl.style.display = 'none';
+    if (document.activeElement === tabSearchInput && tabSearchInput) tabSearchInput.blur();
+  }
+
+  function filteredTabs() {
+    const q = (tabSearchInput ? tabSearchInput.value : '').trim().toLowerCase();
+    if (!q) return tabSearchTabs;
+    return tabSearchTabs.filter((t) => {
+      const title = (t.title || '').toLowerCase();
+      const url = (t.url || '').toLowerCase();
+      return title.includes(q) || url.includes(q);
+    });
+  }
+
+  function renderTabSearch() {
+    if (!tabSearchList) return;
+    const list = filteredTabs();
+    if (tabSearchIndex >= list.length) tabSearchIndex = Math.max(0, list.length - 1);
+    tabSearchList.textContent = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'kosb-tabsearch-empty';
+      empty.textContent = 'Вкладки не найдены';
+      tabSearchList.appendChild(empty);
+      return;
+    }
+    list.forEach((tab, i) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'kosb-tabsearch-item' + (i === tabSearchIndex ? ' kosb-tabsearch-selected' : '');
+
+      const num = document.createElement('span');
+      num.className = 'kosb-tabsearch-num';
+      num.textContent = String(tab.index + 1);
+
+      const title = document.createElement('span');
+      title.className = 'kosb-tabsearch-title';
+      title.textContent = tab.title || tab.url || 'Без названия';
+
+      const url = document.createElement('span');
+      url.className = 'kosb-tabsearch-url';
+      url.textContent = tab.url || '';
+
+      item.appendChild(num);
+      item.appendChild(title);
+      item.appendChild(url);
+      if (tab.active) {
+        const active = document.createElement('span');
+        active.className = 'kosb-tabsearch-active';
+        active.textContent = 'текущая';
+        item.appendChild(active);
+      }
+      item.addEventListener('mouseenter', () => { tabSearchIndex = i; highlightTabSearch(); });
+      item.addEventListener('click', () => { tabSearchIndex = i; activateTabSelection(); });
+      tabSearchList.appendChild(item);
+    });
+    highlightTabSearch();
+  }
+
+  function highlightTabSearch() {
+    if (!tabSearchList) return;
+    const items = tabSearchList.querySelectorAll('.kosb-tabsearch-item');
+    items.forEach((el, i) => el.classList.toggle('kosb-tabsearch-selected', i === tabSearchIndex));
+    const selected = items[tabSearchIndex];
+    if (selected && selected.scrollIntoView) selected.scrollIntoView({ block: 'nearest' });
+  }
+
+  function moveTabSelection(delta) {
+    const list = filteredTabs();
+    if (!list.length) return;
+    tabSearchIndex = (tabSearchIndex + delta + list.length) % list.length;
+    highlightTabSearch();
+  }
+
+  function activateTabSelection() {
+    const list = filteredTabs();
+    const tab = list[tabSearchIndex];
+    if (!tab) return;
+    closeTabSearch();
+    sendToBackground({ type: 'kosb-tab', action: 'activate', tabId: tab.id }, (res) => {
+      if (!res || !res.ok) toast('Не удалось перейти к вкладке');
     });
   }
 
@@ -666,16 +892,22 @@
     ['/', 'поиск по странице (Enter — далее, Shift+Enter — назад)'],
     ['n / N', 'следующее / предыдущее совпадение'],
     ['o', 'открыть адрес или поисковый запрос'],
-    ['yy', 'скопировать URL страницы'],
+    ['yy / yt', 'скопировать URL / заголовок страницы'],
     ['p / P', 'открыть URL из буфера (здесь / в новой вкладке)'],
     ['J / K', 'следующая / предыдущая вкладка'],
     ['g0 / g$', 'первая / последняя вкладка'],
+    ['1…9', 'перейти к вкладке по номеру (9 — последняя)'],
+    ['T / Ctrl+Shift+A', 'поиск по вкладкам'],
     ['t / x', 'новая вкладка / закрыть текущую'],
     ['R', 'режим читалки'],
     ['D', 'тёмная тема для сайта'],
     ['S', 'включить / выключить щит на сайте'],
+    ['I', 'режим «только текст» (скрыть картинки)'],
+    ['+ / - / 0', 'масштаб страницы больше / меньше / сброс'],
     ['H / L', 'назад / вперёд по истории'],
     ['r', 'обновить страницу'],
+    [',', 'настройки kOSb'],
+    ['B', 'счётчик заблокированного на странице'],
     ['?', 'эта справка'],
     ['Esc', 'закрыть панель / отменить']
   ];
@@ -726,7 +958,7 @@
 
       const foot = document.createElement('div');
       foot.className = 'kosb-help-foot';
-      foot.textContent = 'Esc или ? — закрыть. Списки блокировки: rules/ads.json, rules/trackers.json; селекторы: content.css.';
+      foot.textContent = 'Esc или ? — закрыть. Настройки — клавиша , или кнопка расширения. Списки: rules/ads.json, rules/trackers.json.';
       card.appendChild(foot);
 
       helpEl.appendChild(card);
@@ -742,8 +974,41 @@
     if (helpEl) helpEl.style.display = 'none';
   }
 
+  // ---------- Применение настроек ----------
+  function applySettings(next) {
+    const prev = settings;
+    settings = next;
+    if (prev.adblock !== next.adblock) applyShieldState(true);
+    if (prev.darkSites !== next.darkSites) applyDarkState(true);
+    if (prev.fontSize !== next.fontSize) updateReaderFontSize();
+    if (!next.readerEnabled && readerOpen) closeReader();
+  }
+
   // ---------- Обработка клавиш ----------
   document.addEventListener('keydown', (e) => {
+    // Ctrl+Shift+A — поиск по вкладкам, Ctrl+, — настройки (работают и в полях ввода).
+    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.code === 'KeyA' || (e.key && e.key.toLowerCase() === 'a'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      openTabSearch();
+      return;
+    }
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.code === 'Comma' || e.key === ',')) {
+      e.preventDefault();
+      e.stopPropagation();
+      openSettings();
+      return;
+    }
+
+    // Открытый поиск по вкладкам перехватывает навигацию, даже если фокус не в поле.
+    // Если фокус в поле поиска, клавиши обрабатывает его собственный обработчик.
+    if (tabSearchEl && tabSearchEl.style.display !== 'none' && e.target !== tabSearchInput) {
+      if (e.key === 'Escape') { e.preventDefault(); closeTabSearch(); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveTabSelection(1); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); moveTabSelection(-1); return; }
+      if (e.key === 'Enter') { e.preventDefault(); activateTabSelection(); return; }
+    }
+
     if (isEditable(e.target)) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -774,10 +1039,18 @@
       if (key === '$') { e.preventDefault(); sendTab('last'); return; }
     }
 
-    // Вторая клавиша для yy
+    // Вторая клавиша для yy / yt
     if (pendingY) {
       pendingY = false;
       if (key === 'y') { e.preventDefault(); copyText(location.href, 'URL скопирован'); return; }
+      if (key === 't') { e.preventDefault(); copyText(document.title || location.href, 'Заголовок скопирован'); return; }
+    }
+
+    // Цифры 1–9: быстрый переход к вкладке (9 — последняя).
+    if (key >= '1' && key <= '9') {
+      e.preventDefault();
+      sendTab('number', { number: Number(key) });
+      return;
     }
 
     switch (key) {
@@ -817,9 +1090,38 @@
       case 'K': e.preventDefault(); sendTab('prev'); break;
       case 't': e.preventDefault(); sendTab('new'); break;
       case 'x': e.preventDefault(); sendTab('close'); break;
+      case 'T': e.preventDefault(); openTabSearch(); break;
       case 'R': e.preventDefault(); toggleReader(); break;
-      case 'D': e.preventDefault(); applyDark(!darkOn, false); break;
-      case 'S': e.preventDefault(); applyShield(!shieldOn, false); break;
+      case 'D': {
+        e.preventDefault();
+        const next = !darkOn;
+        siteDarkOverride = next;
+        setDark(next, false, true);
+        break;
+      }
+      case 'S': {
+        e.preventDefault();
+        if (!settings.adblock) { toast('Блокировка выключена в настройках'); break; }
+        const next = !shieldOn;
+        siteShieldOverride = next;
+        applyShieldState(false);
+        kosbLocalSet({ [SHIELD_KEY]: next });
+        break;
+      }
+      case 'I': {
+        e.preventDefault();
+        const next = !textOnlyOn;
+        applyTextOnly(next, false);
+        kosbLocalSet({ [TEXTONLY_KEY]: next });
+        break;
+      }
+      case '+':
+      case '=': e.preventDefault(); sendZoom('in'); break;
+      case '-':
+      case '_': e.preventDefault(); sendZoom('out'); break;
+      case '0': e.preventDefault(); sendZoom('reset'); break;
+      case 'B': e.preventDefault(); showBlockedStats(); break;
+      case ',': e.preventDefault(); openSettings(); break;
       case '?':
         e.preventDefault();
         if (helpEl && helpEl.style.display !== 'none') closeHelp();
@@ -847,14 +1149,53 @@
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 
-  // Восстанавливаем настройки сайта (щит и тёмная тема).
-  storageGet([SHIELD_KEY, DARK_KEY], (res) => {
-    if (res[SHIELD_KEY] === false) applyShield(false, true);
-    else reportCosmetic(true);
-    if (res[DARK_KEY] === true) applyDark(true, true);
-  });
+  // Реакция на изменения настроек и переопределений для сайта.
+  if (HAS_EXT && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (changes[KOSB_SETTINGS_KEY]) {
+        kosbSettingsGet().then(applySettings);
+      }
+      if (area === 'local') {
+        if (changes[SHIELD_KEY]) {
+          siteShieldOverride = typeof changes[SHIELD_KEY].newValue === 'boolean' ? changes[SHIELD_KEY].newValue : null;
+          applyShieldState(true);
+        }
+        if (changes[DARK_KEY]) {
+          siteDarkOverride = typeof changes[DARK_KEY].newValue === 'boolean' ? changes[DARK_KEY].newValue : null;
+          applyDarkState(true);
+        }
+        if (changes[TEXTONLY_KEY]) {
+          applyTextOnly(changes[TEXTONLY_KEY].newValue === true, true);
+        }
+      }
+    });
+  }
+
+  // Команда из background (например, Alt+Shift+T — поиск по вкладкам).
+  if (HAS_EXT && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (!msg || typeof msg.type !== 'string') return;
+      if (msg.type === 'kosb-open-tab-search') {
+        openTabSearch();
+        if (sendResponse) sendResponse({ ok: true });
+      }
+    });
+  }
+
+  // Восстанавливаем настройки и состояние сайта.
+  async function init() {
+    settings = await kosbSettingsGet();
+    const local = await kosbLocalGet([SHIELD_KEY, DARK_KEY, TEXTONLY_KEY]);
+    siteShieldOverride = typeof local[SHIELD_KEY] === 'boolean' ? local[SHIELD_KEY] : null;
+    siteDarkOverride = typeof local[DARK_KEY] === 'boolean' ? local[DARK_KEY] : null;
+    textOnlyOn = local[TEXTONLY_KEY] === true;
+    applyShieldState(true);
+    applyDarkState(true);
+    applyTextOnly(textOnlyOn, true);
+  }
+  init();
 
   // Пасхалка: открой консоль — увидишь это
-  console.log('%c kOSb Shield & Keyboard v2.0 ', 'background:#d98b5f;color:#140b07;font-weight:bold;');
-  console.log('j/k/d/u/gg/G/f/F/yy/H/L/r + / n N o p P J K g0 g$ t x R D S ?. Всё ещё кипяток.');
+  console.log('%c kOSb Shield & Keyboard v3.0 ', 'background:#d98b5f;color:#140b07;font-weight:bold;');
+  console.log('j/k/d/u/gg/G/f/F/yy/yt/H/L/r + / n N o p P J K g0 g$ 1-9 T R D S I +/-/0 B , ?. Всё ещё кипяток.');
 })();
