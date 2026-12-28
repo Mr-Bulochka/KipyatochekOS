@@ -2,8 +2,63 @@
 # ==============================================================================
 # kOS — настройки (TUI)
 # ==============================================================================
+# В самом низу меню спрятан «секретный раздел». Он открывается кодом
+# бессмертия из классического Doom (IDDQD, подойдёт и IDKFA). Внутри —
+# переключатель пасхалки: ярлык Doom в сайдбаре и запуск игры.
+# ==============================================================================
 
 export TERM=xterm-256color
+
+secret_section() {
+    clear
+    printf '\n  \033[1;38;2;239;177;133mСекретный раздел\033[0m\n\n'
+    printf '  Говорят, в 1993 году здесь открывали портал.\n'
+    printf '  Код портала (бессмертие из Doom, 5 букв): '
+    code=""
+    i=0
+    while [ "$i" -lt 5 ]; do
+        ch=$(/usr/bin/kos-readkey)
+        [ -z "$ch" ] && break
+        code="$code$ch"
+        i=$((i + 1))
+    done
+    code=$(printf '%s' "$code" | tr 'A-Z' 'a-z')
+    printf '\n\n'
+    case "$code" in
+        iddqd|idkfa) ;;
+        *)
+            printf '  Портал не открылся. Может, попробовать IDKFA?\n\n  Enter — назад'
+            read x
+            return
+            ;;
+    esac
+
+    while :; do
+        clear
+        printf '\n  \033[1;38;2;239;177;133mСекретный раздел\033[0m  портал открыт\n\n'
+        if /usr/bin/kos-doom-enabled; then
+            state="включён"
+            action="выключить"
+        else
+            state="выключен"
+            action="включить"
+        fi
+        printf '  Doom (1993): %s\n\n' "$state"
+        printf '  [1] %s Doom\n' "$action"
+        printf '  [q] назад\n\n  > '
+        key=$(/usr/bin/kos-readkey)
+        case "$key" in
+            1)
+                if /usr/bin/kos-doom-enabled; then
+                    /usr/bin/kos-doom-set off
+                else
+                    /usr/bin/kos-doom-set on
+                fi
+                ;;
+            q|"") return ;;
+        esac
+    done
+}
 
 while :; do
     clear
@@ -12,6 +67,7 @@ while :; do
     printf '  [2] пресеты\n'
     printf '  [3] система\n'
     printf '  [4] нижняя полоса\n'
+    printf '  [5] секретный раздел (не нажимать)\n'
     printf '  [q] назад\n\n  > '
     key=$(/usr/bin/kos-readkey)
     case "$key" in
@@ -19,6 +75,7 @@ while :; do
         2) /usr/bin/kos-presets ;;
         3) /usr/bin/kos-sysinfo ;;
         4) /usr/bin/kos-keybar-toggle ;;
+        5) secret_section ;;
         q) exit 0 ;;
     esac
 done

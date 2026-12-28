@@ -3,11 +3,14 @@
 # can send key chords at given times, then stops QEMU.
 #
 #   .\graphical-test.ps1 -ShotAt 60,90 -Keys '70:meta_l-b'
+#   .\graphical-test.ps1 -ShotAt 90 -Clicks '80:75:310'
 param(
     [int[]]$ShotAt = @(75),
     [string[]]$Keys = @(),
+    [string[]]$Clicks = @(),
     [string]$Name = "gfx",
     [string]$Initrd = "",
+    [string]$Share = "",
     [string]$AppendExtra = "",
     [string]$Mode = "alpha",
     [string]$Console = "ttyS0",
@@ -36,9 +39,14 @@ $qargs = @(
     '-display', 'none',
     '-vnc', '127.0.0.1:5',
     '-monitor', "tcp:127.0.0.1:$monPort,server,nowait",
+    '-qmp', 'tcp:127.0.0.1:4444,server,nowait',
     '-serial', "file:$log",
     '-accel', 'whpx'
 )
+if ($Share) {
+    # Папка хоста как отдельный FAT-диск (/dev/vdb) — для отладочных файлов.
+    $qargs += @('-drive', "file=fat:rw:$Share,format=raw,if=virtio")
+}
 
 $p = Start-Process -FilePath $qemu -ArgumentList $qargs -PassThru `
     -RedirectStandardError (Join-Path $me 'out\gfx-qemu.err')
@@ -50,6 +58,12 @@ foreach ($k in $Keys) {
     $parts = $k -split ':', 2
     if ($parts.Count -eq 2) {
         $events += [pscustomobject]@{ At = [int]$parts[0]; Kind = 'keys'; Value = $parts[1] }
+    }
+}
+foreach ($c in $Clicks) {
+    $parts = $c -split ':'
+    if ($parts.Count -eq 3) {
+        $events += [pscustomobject]@{ At = [int]$parts[0]; Kind = 'click'; X = [int]$parts[1]; Y = [int]$parts[2] }
     }
 }
 $events = $events | Sort-Object At
@@ -70,6 +84,9 @@ foreach ($e in $events) {
             & python -c "from PIL import Image; im=Image.open(r'$ppm'); im.save(r'$png'); print('$($e.At) s -> $Name-$shot.png', im.size)"
             Remove-Item $ppm -Force
         }
+    } elseif ($e.Kind -eq 'click') {
+        & python (Join-Path $me 'click.py') 4444 $e.X $e.Y | Out-Null
+        Write-Host "click $($e.X),$($e.Y) at $($e.At) s"
     } else {
         foreach ($key in ($e.Value -split ',')) {
             & python (Join-Path $me 'hmp.py') $monPort "sendkey $key" | Out-Null

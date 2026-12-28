@@ -39,6 +39,7 @@ ROOTS = [
     "font-terminus",               # консольный шрифт с кириллицей (TUI, загрузка)
     "seatd", "libinput", "udev",   # udev = eudev, нужен libinput/wlroots
     "capitaine-cursors",           # нормальный курсор мыши (в Alpine нет темы по умолчанию)
+    "sdl2", "sdl2_mixer", "sdl2_net",  # SDL2 для пасхалки Doom (doomgeneric)
 ]
 
 
@@ -140,6 +141,11 @@ def resolve():
         if key in by_name:
             return best(by_name[key])
         if key in by_provide:
+            # Если провайдер явно запрошен в ROOTS (например, sdl2, а не
+            # sdl2-compat), выбираем именно его.
+            preferred = [p for p in by_provide[key] if p.name in ROOTS]
+            if preferred:
+                return best(preferred)
             return best(by_provide[key])
         return None
 

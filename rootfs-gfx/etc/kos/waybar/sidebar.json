@@ -12,7 +12,8 @@
     "custom/side-files",
     "custom/side-web",
     "custom/side-settings",
-    "custom/side-trash"
+    "custom/side-trash",
+    "custom/side-doom"
   ],
 
   "custom/side-home": {
@@ -49,5 +50,13 @@
     "format": "\uF1F8   Корзина",
     "tooltip": false,
     "on-click": "swaymsg workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+  },
+
+  "custom/side-doom": {
+    "exec": "/usr/bin/kos-doom-side",
+    "return-type": "json",
+    "interval": 1,
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"7:doom\", exec /usr/bin/kos-doom"
   }
 }

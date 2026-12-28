@@ -16,6 +16,7 @@ set $ws3 3:web
 set $ws4 4:files
 set $ws5 5:music
 set $ws6 6:sys
+set $ws7 7:doom
 
 font pango:CaskaydiaCove NF 10
 
@@ -82,6 +83,8 @@ for_window [app_id="kos-cal"]    floating enable, border pixel 1
 for_window [app_id="kos-term"]   floating enable, border pixel 1
 for_window [app_id="kosb"]       border pixel 1
 for_window [app_id="foot"]       border pixel 1
+# Пасхалка Doom: окно SDL2 (app_id=doom) сразу разворачивается на весь экран.
+for_window [app_id="doom"]       fullscreen enable, border none
 
 # --- запуск -------------------------------------------------------------------
 # Верхняя панель, нижний док и левый сайдбар — три экземпляра Waybar.
@@ -138,6 +141,7 @@ bindsym $mod+3 workspace $ws3
 bindsym $mod+4 workspace $ws4
 bindsym $mod+5 workspace $ws5
 bindsym $mod+6 workspace $ws6
+bindsym $mod+7 workspace $ws7
 
 bindsym $mod+Shift+1 move container to workspace $ws1
 bindsym $mod+Shift+2 move container to workspace $ws2
@@ -145,6 +149,7 @@ bindsym $mod+Shift+3 move container to workspace $ws3
 bindsym $mod+Shift+4 move container to workspace $ws4
 bindsym $mod+Shift+5 move container to workspace $ws5
 bindsym $mod+Shift+6 move container to workspace $ws6
+bindsym $mod+Shift+7 move container to workspace $ws7
 
 # Звук/яркость — если железо умеет.
 bindsym XF86AudioRaiseVolume exec amixer set Master 5%+ 2>/dev/null

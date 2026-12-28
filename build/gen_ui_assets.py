@@ -148,7 +148,121 @@ def write_mark():
     print("mark-xpm ->", xpm)
 
 
+# --- Doomguy: пиксельная иконка для пасхалки Doom ---------------------------
+# Сетка 12x12. Символы: . прозрачный, # контур, a/A/s — акцент (основа/блик/
+# тень), c/C — кремовый (основа/тень), e — зрачок, W — белок и зубы.
+DOOMGUY = [
+    "...######...",
+    ".##AAAAAA##.",
+    ".#AAAaaAAA#.",
+    "#AAAaaaaaaA#",
+    "#AAaaaaaaaa#",
+    "#ssssssssss#",
+    "#s########s#",
+    "#sc##cc##cs#",
+    "#scWeccWecs#",
+    "#sccCCCCccs#",
+    "#sc#W#W#Wcs#",
+    "#sCCCCaCCCs#",
+]
+
+# Палитры трёх тем kOS: mint (по умолчанию), dark, alert.
+DOOM_THEMES = {
+    "mint": {
+        "#": (42, 29, 19), "a": (217, 139, 95), "A": (239, 177, 133),
+        "s": (168, 98, 60), "c": (234, 220, 203), "C": (201, 180, 156),
+        "e": (26, 17, 11), "W": (246, 236, 223),
+    },
+    "dark": {
+        "#": (20, 26, 36), "a": (138, 180, 255), "A": (184, 208, 255),
+        "s": (90, 127, 192), "c": (216, 216, 216), "C": (160, 168, 180),
+        "e": (10, 13, 18), "W": (245, 248, 255),
+    },
+    "alert": {
+        "#": (42, 29, 19), "a": (255, 85, 85), "A": (255, 136, 136),
+        "s": (176, 48, 48), "c": (234, 220, 203), "C": (201, 180, 156),
+        "e": (26, 17, 11), "W": (246, 236, 223),
+    },
+}
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % rgb
+
+
+def _doom_icon_markup(palette):
+    """Pango-разметка иконки Doomguy из полублоков (▀▄█) для Waybar.
+
+    Каждая ячейка текста — два пикселя по вертикали: верхний цвет задаёт
+    foreground, нижний — background. Прозрачные пиксели остаются прозрачными.
+    Размер шрифта не меняем: тогда ячейки почти квадратные и пиксели ровные.
+    """
+    rows = []
+    for y in range(0, len(DOOMGUY), 2):
+        top = DOOMGUY[y]
+        bottom = DOOMGUY[y + 1] if y + 1 < len(DOOMGUY) else "." * len(top)
+        parts = []
+        for x in range(len(top)):
+            t = palette.get(top[x])
+            b = palette.get(bottom[x])
+            if t is None and b is None:
+                parts.append(" ")
+            elif t is not None and b is not None:
+                if t == b:
+                    parts.append("<span foreground='%s'>█</span>" % _hex(t))
+                else:
+                    parts.append("<span foreground='%s' background='%s'>▀</span>"
+                                 % (_hex(t), _hex(b)))
+            elif t is not None:
+                parts.append("<span foreground='%s'>▀</span>" % _hex(t))
+            else:
+                parts.append("<span foreground='%s'>▄</span>" % _hex(b))
+        rows.append("".join(parts))
+    # Строки соединяем последовательностью \n (два символа): её понимает и
+    # JSON (kos-doom-side вставляет разметку в строку), и Pango после разбора.
+    return "\\n".join(rows)
+
+
+def write_doomguy():
+    """Иконка Doomguy: PNG-превью и скрипт kos-doom-icon для сайдбара."""
+    preview_dir = os.path.join(ROOT, "build", "out")
+    os.makedirs(preview_dir, exist_ok=True)
+    for theme, palette in DOOM_THEMES.items():
+        img = Image.new("RGBA", (len(DOOMGUY[0]), len(DOOMGUY)), (0, 0, 0, 0))
+        px = img.load()
+        for y, row in enumerate(DOOMGUY):
+            for x, ch in enumerate(row):
+                if ch == ".":
+                    continue
+                px[x, y] = palette[ch] + (255,)
+        img = img.resize((img.width * 16, img.height * 16), Image.NEAREST)
+        img.save(os.path.join(preview_dir, "doomguy-%s.png" % theme), "PNG")
+
+    # Скрипт для Waybar: печатает Pango-разметку иконки в цветах текущей темы.
+    # Сайдбар рисует её полублоками — без картинок и gdk-pixbuf.
+    script = os.path.join(ROOT, "rootfs-gfx", "usr", "bin", "kos-doom-icon")
+    lines = [
+        "#!/bin/sh",
+        "# kOS — пиксельная иконка Doomguy для сайдбара.",
+        "# Файл генерируется build/gen_ui_assets.py; цвета берутся из темы.",
+        "",
+        "theme=$(cat /run/kos/theme 2>/dev/null || echo mint)",
+        'case "$theme" in',
+    ]
+    for theme in ("dark", "alert"):
+        lines.append('    %s) printf \'%%s\' "%s" ;;'
+                     % (theme, _doom_icon_markup(DOOM_THEMES[theme])))
+    lines.append('    *) printf \'%%s\' "%s" ;;'
+                 % _doom_icon_markup(DOOM_THEMES["mint"]))
+    lines.append("esac")
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(script, 0o755)
+    print("doom-icon ->", script)
+
+
 if __name__ == "__main__":
     write_icons()
     write_logo()
     write_mark()
+    write_doomguy()
