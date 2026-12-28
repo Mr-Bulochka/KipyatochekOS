@@ -87,6 +87,19 @@ pub fn ls(args: &[&str]) -> i32 {
     let mut status = 0;
     for pi in 0..npaths {
         let path = paths[pi];
+        if crate::vfs::is_disk_path(path) {
+            if npaths > 1 {
+                if pi > 0 {
+                    oprintln!();
+                }
+                oprintln!("{}:", path);
+            }
+            let st = crate::cmd_disk::ls_disk(path, long, all);
+            if st != 0 {
+                status = st;
+            }
+            continue;
+        }
         let idx = match ramfs::resolve(path) {
             Some(i) => i,
             None => {
@@ -252,6 +265,26 @@ pub fn rm(args: &[&str]) -> i32 {
             continue;
         }
         any = true;
+        if crate::vfs::is_disk_path(a) {
+            if !crate::vfs::exists(a) {
+                if force {
+                    continue;
+                }
+                errln!("rm: {}: no such file", a);
+                status = 1;
+                continue;
+            }
+            if crate::vfs::is_dir(a) {
+                errln!("rm: {}: is a directory (directory removal is not supported on disk)", a);
+                status = 1;
+                continue;
+            }
+            if let Err(e) = crate::vfs::remove_file(a) {
+                errln!("rm: {}: {}", a, e);
+                status = 1;
+            }
+            continue;
+        }
         match ramfs::remove_path(a, recursive) {
             Ok(()) => {}
             Err(e) => {
@@ -289,6 +322,55 @@ pub fn cp(args: &[&str]) -> i32 {
     let dst = files[n - 1];
     let mut status = 0;
     for &src in &files[..n - 1] {
+        if crate::vfs::is_disk_path(src) || crate::vfs::is_disk_path(dst) {
+            if crate::vfs::is_dir(src) {
+                errln!("cp: {}: is a directory (directory copy to/from disk is not supported)", src);
+                status = 1;
+                continue;
+            }
+            let data = match crate::vfs::read_file(src) {
+                Some(d) => d,
+                None => {
+                    errln!("cp: {}: no such file", src);
+                    status = 1;
+                    continue;
+                }
+            };
+            let mut dst_buf = [0u8; 256];
+            let dst_path = if crate::vfs::is_dir(dst) {
+                let base = match src.rfind('/') {
+                    Some(pos) => &src[pos + 1..],
+                    None => src,
+                };
+                let mut len = 0usize;
+                for &b in dst.as_bytes() {
+                    if len < dst_buf.len() {
+                        dst_buf[len] = b;
+                        len += 1;
+                    }
+                }
+                if len > 0 && dst_buf[len - 1] != b'/' {
+                    if len < dst_buf.len() {
+                        dst_buf[len] = b'/';
+                        len += 1;
+                    }
+                }
+                for &b in base.as_bytes() {
+                    if len < dst_buf.len() {
+                        dst_buf[len] = b;
+                        len += 1;
+                    }
+                }
+                unsafe { core::str::from_utf8_unchecked(&dst_buf[..len]) }
+            } else {
+                dst
+            };
+            if let Err(e) = crate::vfs::write_file(dst_path, data) {
+                errln!("cp: {} -> {}: {}", src, dst_path, e);
+                status = 1;
+            }
+            continue;
+        }
         if let Err(e) = ramfs::copy(src, dst, recursive) {
             errln!("cp: {} -> {}: {}", src, dst, e);
             status = 1;
@@ -320,7 +402,7 @@ pub fn touch(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for &a in args {
-        if let Err(e) = ramfs::touch(a) {
+        if let Err(e) = crate::vfs::touch(a) {
             errln!("touch: {}: {}", a, e);
             status = 1;
         }
@@ -335,6 +417,13 @@ pub fn stat(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for &a in args {
+        if crate::vfs::is_disk_path(a) {
+            let st = crate::cmd_disk::stat_disk(a);
+            if st != 0 {
+                status = st;
+            }
+            continue;
+        }
         let idx = match ramfs::resolve(a) {
             Some(i) => i,
             None => {
@@ -565,6 +654,7 @@ pub fn df(_args: &[&str]) -> i32 {
         ramfs::dir_count(),
         ramfs::data_bytes()
     );
+    crate::cmd_disk::df_disk();
     0
 }
 
@@ -604,7 +694,17 @@ pub fn cat(args: &[&str]) -> i32 {
                 }
             }
         } else {
-            match ramfs::read_file(f) {
+            if crate::vfs::is_disk_path(f) && !crate::fat32::is_mounted() {
+                errln!("cat: {}: disk not mounted", f);
+                status = 1;
+                continue;
+            }
+            if crate::vfs::is_dir(f) {
+                errln!("cat: {}: is a directory", f);
+                status = 1;
+                continue;
+            }
+            match crate::vfs::read_file(f) {
                 Some(d) => d,
                 None => {
                     errln!("cat: {}: no such file", f);
@@ -702,7 +802,7 @@ pub fn head(args: &[&str]) -> i32 {
                 }
             }
         } else {
-            match ramfs::read_file(f) {
+            match crate::vfs::read_file(f) {
                 Some(d) => d,
                 None => {
                     errln!("head: {}: no such file", f);
@@ -770,7 +870,7 @@ pub fn tail(args: &[&str]) -> i32 {
                 }
             }
         } else {
-            match ramfs::read_file(f) {
+            match crate::vfs::read_file(f) {
                 Some(d) => d,
                 None => {
                     errln!("tail: {}: no such file", f);
@@ -861,7 +961,7 @@ pub fn wc(args: &[&str]) -> i32 {
                 }
             }
         } else {
-            match ramfs::read_file(f) {
+            match crate::vfs::read_file(f) {
                 Some(d) => d,
                 None => {
                     errln!("wc: {}: no such file", f);
@@ -937,7 +1037,7 @@ fn print_wc(
 pub fn more(args: &[&str]) -> i32 {
     let file = args.first().copied();
     let data = match file {
-        Some(f) => match ramfs::read_file(f) {
+        Some(f) => match crate::vfs::read_file(f) {
             Some(d) => d,
             None => {
                 errln!("more: {}: no such file", f);
@@ -1000,7 +1100,7 @@ pub fn write(args: &[&str]) -> i32 {
     let file = args[0];
     let (buf, len) = join_args(&args[1..]);
     let text = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-    match ramfs::write_file(file, text.as_bytes()) {
+    match crate::vfs::write_file(file, text.as_bytes()) {
         Ok(()) => {
             oprintln!("wrote {} bytes to {}", len, file);
             0
@@ -1020,7 +1120,7 @@ pub fn append(args: &[&str]) -> i32 {
     let file = args[0];
     let (buf, len) = join_args(&args[1..]);
     let text = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-    match ramfs::append_file(file, text.as_bytes()) {
+    match crate::vfs::append_file(file, text.as_bytes()) {
         Ok(()) => {
             oprintln!("appended {} bytes to {}", len, file);
             0
@@ -1039,19 +1139,16 @@ pub fn file(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for &a in args {
-        let idx = match ramfs::resolve(a) {
-            Some(i) => i,
-            None => {
-                oprintln!("{}: cannot open (no such file)", a);
-                status = 1;
-                continue;
-            }
-        };
-        if idx == ROOT || ramfs::get(idx).map(|e| e.is_dir).unwrap_or(false) {
+        if !crate::vfs::exists(a) {
+            oprintln!("{}: cannot open (no such file)", a);
+            status = 1;
+            continue;
+        }
+        if crate::vfs::is_dir(a) {
             oprintln!("{}: directory", a);
             continue;
         }
-        let data = ramfs::read_file(a).unwrap_or(&[]);
+        let data = crate::vfs::read_file(a).unwrap_or(&[]);
         if data.is_empty() {
             oprintln!("{}: empty", a);
             continue;
@@ -1188,14 +1285,14 @@ pub fn cmp(args: &[&str]) -> i32 {
         errln!("usage: cmp <file1> <file2>");
         return 2;
     }
-    let a = match ramfs::read_file(args[0]) {
+    let a = match crate::vfs::read_file_slot(args[0], 0) {
         Some(d) => d,
         None => {
             errln!("cmp: {}: no such file", args[0]);
             return 2;
         }
     };
-    let b = match ramfs::read_file(args[1]) {
+    let b = match crate::vfs::read_file_slot(args[1], 1) {
         Some(d) => d,
         None => {
             errln!("cmp: {}: no such file", args[1]);

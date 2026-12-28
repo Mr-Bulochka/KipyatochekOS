@@ -1,0 +1,20 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (2048 sectors, 1 MiB, LBA28)
+fat32: ide0 master: no boot signature
+fat32: no FAT32 filesystem found
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> disks
+ATA disks (PIO, LBA28):
+  ide0 master: QEMU HARDDISK (2048 sectors, 1 MiB, LBA28)
+  FAT32: not mounted (use 'mount /disk')
+> mount /disk
+mount: ide0 master: no boot signature
+> ls /disk
+ls: /disk: disk not mounted
+> 

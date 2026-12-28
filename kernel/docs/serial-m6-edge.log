@@ -1,0 +1,64 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSEDGE')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> mount /disk
+mounted fat32 on /disk: ide0 master (label 'KOSEDGE', 64 MiB, 128992 clusters x 512 B)
+> mount 0 /disk
+mounted fat32 on /disk: ide0 master (label 'KOSEDGE', 64 MiB, 128992 clusters x 512 B)
+> ls /disk/nope
+ls: /disk/nope: no such file or directory
+> cat /disk
+cat: /disk: is a directory
+> cat /disk/nope
+cat: /disk/nope: no such file
+> write /disk/docs/new.txt subdir write
+wrote 12 bytes to /disk/docs/new.txt
+> cat /disk/docs/new.txt
+subdir write
+> cp /disk/readme.txt /tmp/readme.txt
+> cat /tmp/readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> cp /disk/readme.txt /disk/readme2.txt
+> cmp /disk/readme.txt /disk/readme2.txt
+identical
+> head -n 2 /disk/readme.txt
+kOS FAT32 test disk
+===================
+> tail -n 1 /disk/readme.txt
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> wc /disk/readme.txt
+      4      24     150 /disk/readme.txt
+> grep FAT32 /disk/readme.txt
+kOS FAT32 test disk
+This file lives on the ATA disk (FAT32), not in ramfs.
+> file /disk/readme.txt
+/disk/readme.txt: ASCII text
+> stat /disk/readme.txt
+  File: /disk/readme.txt
+  Type: regular file
+  Size: 150 bytes
+  Blocks: 1
+  Cluster: 4
+  FAT32: ide0 master (label 'KOSEDGE')
+> test -f /disk/readme.txt && echo file-ok
+file-ok
+> test -d /disk/docs && echo dir-ok
+dir-ok
+> test -s /disk/readme.txt && echo size-ok
+size-ok
+> rm /disk/docs
+rm: /disk/docs: is a directory (directory removal is not supported on disk)
+> rm /disk/hello.txt
+> ls /disk
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  readme.txt  readme2.txt
+> 

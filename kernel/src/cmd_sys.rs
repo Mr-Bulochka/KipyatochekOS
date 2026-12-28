@@ -217,15 +217,15 @@ pub fn uname(args: &[&str]) -> i32 {
     let mut first = true;
     for &a in args {
         if a == "-a" {
-            oprintln!("kOS {} 0.5 i686 (Rust no_std, milestone 5)", state::get("HOSTNAME").unwrap_or("kos"));
+            oprintln!("kOS {} 0.6 i686 (Rust no_std, milestone 6)", state::get("HOSTNAME").unwrap_or("kos"));
             return 0;
         }
         let part = match a {
             "-s" | "-o" => "kOS",
             "-n" => state::get("HOSTNAME").unwrap_or("kos"),
-            "-r" => "0.5",
+            "-r" => "0.6",
             "-m" => "i686",
-            "-v" => "milestone 5",
+            "-v" => "milestone 6",
             _ => {
                 errln!("uname: unknown option {}", a);
                 return 2;
@@ -377,12 +377,13 @@ pub fn unset(args: &[&str]) -> i32 {
 }
 
 pub fn about(_args: &[&str]) -> i32 {
-    oprintln!("kOS experimental kernel, milestone 5");
+    oprintln!("kOS experimental kernel, milestone 6");
     oprintln!("Rust no_std, x86 32-bit protected mode, multiboot1");
     oprintln!("PIC 8259, PIT 100 Hz, IRQ1 keyboard, paging (identity 64 MiB)");
     oprintln!("Heap allocator (2 MiB), ramfs (64 entries, dirs), scheduler with ring 3 tasks");
     oprintln!("User mode: GDT/TSS, int 0x80 syscalls, ELF32 loader, per-process page dirs");
     oprintln!("Network: e1000 (polling), Ethernet, ARP, IPv4, ICMP ping");
+    oprintln!("Disk: ATA PIO (LBA28), FAT32 on /disk (read/write, LFN)");
     oprintln!("Shell: {} commands, quotes, pipes, > >> < redirection, aliases, env", commands::COMMANDS.len());
     0
 }
@@ -455,7 +456,7 @@ pub fn panic_cmd(_args: &[&str]) -> i32 {
 }
 
 pub fn version(_args: &[&str]) -> i32 {
-    oprintln!("kOS kernel 0.5 (milestone 5)");
+    oprintln!("kOS kernel 0.6 (milestone 6)");
     0
 }
 
@@ -467,7 +468,7 @@ pub fn motd(_args: &[&str]) -> i32 {
                 oprintln!();
             }
         }
-        None => oprintln!("Welcome to kOS kernel milestone 5!"),
+        None => oprintln!("Welcome to kOS kernel milestone 6!"),
     }
     0
 }
@@ -514,18 +515,9 @@ pub fn tty(_args: &[&str]) -> i32 {
     0
 }
 
-pub fn mount(_args: &[&str]) -> i32 {
-    oprintln!(
-        "ramfs on / type ramfs (rw, {} entries, {} KiB heap)",
-        ramfs::MAX_ENTRIES,
-        allocator::total_bytes() / 1024
-    );
-    0
-}
-
 pub fn sysinfo(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
-    oprintln!("kOS 0.5 (milestone 5)");
+    oprintln!("kOS 0.6 (milestone 6)");
     oprintln!("uptime: {}.{:02} s", ms / 1000, (ms % 1000) / 10);
     oprintln!(
         "RAM: {} MiB, heap: {} KiB used / {} KiB, ramfs: {} entries",
@@ -536,6 +528,16 @@ pub fn sysinfo(_args: &[&str]) -> i32 {
     );
     oprintln!("tasks: 3 (shell, idle, demo), commands: {}", commands::COMMANDS.len());
     oprintln!("network: {} (e1000, IP 10.0.2.15/24, gw 10.0.2.2)", if crate::net::is_initialized() { "up" } else { "down" });
+    if crate::fat32::is_mounted() {
+        let f = crate::fat32::fs();
+        oprintln!(
+            "disk: FAT32 on /disk ({} MiB, label '{}')",
+            f.volume_bytes() / (1024 * 1024),
+            f.label_str()
+        );
+    } else {
+        oprintln!("disk: no FAT32 mounted");
+    }
     0
 }
 

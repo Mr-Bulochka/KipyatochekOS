@@ -1,0 +1,25 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSLFN')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> rm /disk/a-very-long-file-name-for-lfn-test.txt
+> ls /disk
+MixedCase-Long-Name.txt  docs/  empty.txt  hello.txt  readme.txt
+> write /disk/a-very-long-file-name-for-lfn-test.txt back again
+wrote 10 bytes to /disk/a-very-long-file-name-for-lfn-test.txt
+> cat /disk/a-very-long-file-name-for-lfn-test.txt
+back again
+> ls -l /disk
+-         32  MixedCase-Long-Name.txt
+-         10  a-very-long-file-name-for-lfn-test.txt
+d          0  docs/
+-          0  empty.txt
+-         23  hello.txt
+-        150  readme.txt
+> 

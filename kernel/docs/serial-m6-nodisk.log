@@ -1,0 +1,26 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> disks
+no ATA disks found
+> mount
+ramfs on / type ramfs (rw, 64 entries, 2048 KiB heap)
+fat32: no disk attached
+> ls /disk
+ls: /disk: disk not mounted
+> cat /disk/readme.txt
+cat: /disk/readme.txt: disk not mounted
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K     43K   2003K    2%  /
+entries: 12/64 (files 8, dirs 4), file data: 44654 bytes
+> write /disk/x.txt hi
+write: /disk/x.txt: disk not mounted
+> 

@@ -1,0 +1,28 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (133120 sectors, 65 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSMBR')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> disks
+ATA disks (PIO, LBA28):
+  ide0 master: QEMU HARDDISK (133120 sectors, 65 MiB, LBA28)
+  FAT32 on /disk: ide0 master (label 'KOSMBR', 64 MiB)
+> ls /disk
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  hello.txt  readme.txt
+> cat /disk/readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K     43K   2003K    2%  /
+entries: 12/64 (files 8, dirs 4), file data: 44654 bytes
+fat32         64496K      3K  64492K    0%  /disk
+disk: 128992 clusters (128985 free, 512 B each), label 'KOSMBR', ide0 master
+> 

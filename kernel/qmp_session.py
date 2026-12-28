@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--port", type=int, default=45502)
     ap.add_argument("--no-shot", action="store_true")
     ap.add_argument("--no-net", action="store_true", help="do not attach the e1000 NIC")
+    ap.add_argument("--disk", default="", help="attach a raw FAT32 image as an IDE disk")
     args = ap.parse_args()
 
     os.makedirs(os.path.dirname(args.serial) or ".", exist_ok=True)
@@ -103,6 +104,8 @@ def main():
         qemu_args += ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
     else:
         qemu_args += ["-nic", "none"]
+    if args.disk:
+        qemu_args += ["-drive", f"file={args.disk},format=raw,if=ide"]
     proc = subprocess.Popen(qemu_args)
     try:
         time.sleep(args.boot_wait)

@@ -6,7 +6,9 @@ use core::arch::global_asm;
 use core::panic::PanicInfo;
 
 mod allocator;
+mod ata;
 mod calc;
+mod cmd_disk;
 mod cmd_fs;
 mod cmd_math;
 mod cmd_net;
@@ -16,6 +18,7 @@ mod commands;
 mod console;
 mod cpuid;
 mod e1000;
+mod fat32;
 mod gdt;
 mod hash;
 mod interrupts;
@@ -36,6 +39,7 @@ mod shell;
 mod state;
 mod textutil;
 mod user;
+mod vfs;
 mod vga;
 
 #[macro_export]
@@ -179,6 +183,8 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     sched::init();
     interrupts::enable();
     let net_ok = net::init();
+    ata::init();
+    fat32::init();
     kprintln!(
         "memory: {} MiB RAM, paging on, heap {} KiB, ramfs {} entries ({} files, {} dirs)",
         memory::total_mb(),

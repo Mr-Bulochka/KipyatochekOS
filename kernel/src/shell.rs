@@ -3,7 +3,6 @@
 
 use crate::commands;
 use crate::console;
-use crate::ramfs;
 use crate::state;
 use crate::{errln, keyboard, out, sched};
 use core::fmt::{self, Write};
@@ -62,8 +61,8 @@ pub fn run() -> ! {
 
 fn kprintln_banner() {
     crate::kprintln!();
-    crate::kprintln!("kOS experimental kernel (Rust) - milestone 5");
-    crate::kprintln!("{} commands, ring 3 user programs, syscalls, pipes, network", commands::COMMANDS.len());
+    crate::kprintln!("kOS experimental kernel (Rust) - milestone 6");
+    crate::kprintln!("{} commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk", commands::COMMANDS.len());
     crate::kprintln!("Type 'help' for commands.");
     crate::kprintln!();
 }
@@ -594,9 +593,9 @@ fn parse_simple(depth: usize, toks: &[Token]) -> Result<SimpleCmd, &'static str>
 
 fn write_redirect(path: &str, data: &[u8], append: bool) -> Result<(), &'static str> {
     if append {
-        ramfs::append_file(path, data)
+        crate::vfs::append_file(path, data)
     } else {
-        ramfs::write_file(path, data)
+        crate::vfs::write_file(path, data)
     }
 }
 
@@ -643,7 +642,7 @@ fn run_pipeline(depth: usize, toks: &[Token]) -> i32 {
             }
         };
         if let Some(f) = cmd.in_file {
-            match ramfs::read_file(f) {
+            match crate::vfs::read_file(f) {
                 Some(d) => out::set_stdin(d),
                 None => {
                     errln!("{}: no such file", f);

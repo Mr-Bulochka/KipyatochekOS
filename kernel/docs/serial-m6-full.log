@@ -1,0 +1,42 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSFULL')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> write /disk/g1.txt one
+wrote 3 bytes to /disk/g1.txt
+> write /disk/g2.txt two
+wrote 3 bytes to /disk/g2.txt
+> write /disk/g3.txt three
+wrote 5 bytes to /disk/g3.txt
+> write /disk/g4.txt four
+wrote 4 bytes to /disk/g4.txt
+> write /disk/g5.txt five
+wrote 4 bytes to /disk/g5.txt
+> write /disk/g6.txt six
+wrote 3 bytes to /disk/g6.txt
+> write /disk/g7.txt seven
+wrote 5 bytes to /disk/g7.txt
+> write /disk/g8.txt eight
+wrote 5 bytes to /disk/g8.txt
+> ls /disk
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  g1.txt  g2.txt  g3.txt  g4.txt  g5.txt  g6.txt  g7.txt  g8.txt  hello.txt  readme.txt
+> cat /disk/g8.txt
+eight
+> cat /disk/readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K     43K   2003K    2%  /
+entries: 12/64 (files 8, dirs 4), file data: 44654 bytes
+fat32         64496K      8K  64488K    0%  /disk
+disk: 128992 clusters (128976 free, 512 B each), label 'KOSFULL', ide0 master
+> 

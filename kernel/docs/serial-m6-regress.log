@@ -1,0 +1,40 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> ls
+bin/  etc/  hello.txt  home/  readme.txt  tmp/
+> cat /readme.txt
+kOS ramfs: files and directories live in the kernel heap.
+Use: ls, cd, cat, write, echo text > file, help.
+> run hello
+hello: Hello from ring 3! pid=3
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> ping -c 2 10.0.2.2
+PING 10.0.2.2 (56 bytes of data)
+64 bytes from 10.0.2.2: icmp_seq=1 ttl=255 time=0 ms
+64 bytes from 10.0.2.2: icmp_seq=2 ttl=255 time=0 ms
+--- 10.0.2.2 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K     43K   2003K    2%  /
+entries: 12/64 (files 8, dirs 4), file data: 44654 bytes
+fat32         64496K      5K  64491K    0%  /disk
+disk: 128992 clusters (128982 free, 512 B each), label 'KOSDISK', ide0 master
+> mount
+ramfs on / type ramfs (rw, 64 entries, 2048 KiB heap)
+fat32 on /disk type fat32 (rw, ide0 master, label 'KOSDISK', 64 MiB)
+> disks
+ATA disks (PIO, LBA28):
+  ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+  FAT32 on /disk: ide0 master (label 'KOSDISK', 64 MiB)
+> 

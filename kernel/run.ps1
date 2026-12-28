@@ -5,8 +5,12 @@
 #   .\run.ps1 -Headless            - no window: boot, screenshot to out\screen.png, serial log
 #   .\run.ps1 -Headless -Keys "help" - same, but type a command before the screenshot
 #   .\run.ps1 -NoNet              - start without the e1000 network card
+#   .\run.ps1 -Disk path.img      - attach a FAT32 image as an IDE disk (default out\disk.img)
+#   .\run.ps1 -NoDisk             - start without the IDE disk
 #
 # Network: QEMU user-mode network (10.0.2.0/24, gateway 10.0.2.2) + Intel e1000.
+# Disk: by default out\disk.img is created by mkdisk.py (if missing) and attached
+# as -drive file=...,format=raw,if=ide (primary master, ATA PIO).
 # QEMU path: D:\Tools\qemu\qemu-system-x86_64.exe (override with -Qemu)
 
 param(
@@ -17,7 +21,9 @@ param(
     [int]$QmpPort = 45455,
     [string]$Qemu = 'D:\Tools\qemu\qemu-system-x86_64.exe',
     [switch]$NoBuild,
-    [switch]$NoNet
+    [switch]$NoNet,
+    [string]$Disk = '',
+    [switch]$NoDisk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +53,15 @@ if (-not $NoNet) {
     $common += @('-netdev', 'user,id=n0', '-device', 'e1000,netdev=n0')
 } else {
     $common += @('-nic', 'none')
+}
+if (-not $NoDisk) {
+    if (-not $Disk) { $Disk = Join-Path $outDir 'disk.img' }
+    if (-not (Test-Path $Disk)) {
+        Write-Host "Disk image not found, creating with mkdisk.py: $Disk" -ForegroundColor Yellow
+        & python (Join-Path $me 'mkdisk.py') $Disk
+        if ($LASTEXITCODE -ne 0) { Write-Host 'mkdisk.py failed.' -ForegroundColor Red; exit 1 }
+    }
+    $common += @('-drive', "file=$Disk,format=raw,if=ide")
 }
 
 if ($Headless) {

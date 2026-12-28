@@ -1,5 +1,6 @@
 // Таблица всех команд shell и диспетчер вызова.
 
+use crate::cmd_disk;
 use crate::cmd_fs;
 use crate::cmd_math;
 use crate::cmd_net;
@@ -41,7 +42,7 @@ pub static COMMANDS: &[CmdInfo] = &[
     cmd!("tree", "tree [path]", "show directory tree", "files"),
     cmd!("find", "find [path] [-name pattern]", "find files by glob pattern", "files"),
     cmd!("du", "du [-h] [path]", "show disk usage of files", "files"),
-    cmd!("df", "df", "show ramfs and heap usage", "files"),
+    cmd!("df", "df", "show ramfs, heap and disk usage", "files"),
     cmd!("cat", "cat [-n] [file]...", "print files or stdin", "files"),
     cmd!("head", "head [-n N] [file]...", "print first N lines (10)", "files"),
     cmd!("tail", "tail [-n N] [file]...", "print last N lines (10)", "files"),
@@ -131,7 +132,8 @@ pub static COMMANDS: &[CmdInfo] = &[
     cmd!("hostname", "hostname [name]", "show or set hostname", "system"),
     cmd!("id", "id", "print uid/gid", "system"),
     cmd!("tty", "tty", "print console name", "system"),
-    cmd!("mount", "mount", "show mounted filesystems", "system"),
+    cmd!("disks", "disks", "list ATA disks and sizes", "system"),
+    cmd!("mount", "mount [drive] [/disk]", "show or mount filesystems (ramfs, FAT32)", "system"),
     cmd!("sysinfo", "sysinfo", "system summary", "system"),
     cmd!("history", "history [-c]", "show or clear command history", "system"),
     cmd!("alias", "alias [name=value]...", "show or set aliases", "system"),
@@ -306,7 +308,8 @@ pub fn run(name: &str, args: &[&str]) -> i32 {
         "hostname" => cmd_sys::hostname(args),
         "id" => cmd_sys::id(args),
         "tty" => cmd_sys::tty(args),
-        "mount" => cmd_sys::mount(args),
+        "disks" => cmd_disk::disks(args),
+        "mount" => cmd_disk::mount(args),
         "sysinfo" => cmd_sys::sysinfo(args),
         "history" => cmd_sys::history(args),
         "alias" => cmd_sys::alias(args),

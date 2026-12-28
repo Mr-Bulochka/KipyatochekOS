@@ -2,7 +2,6 @@
 
 use crate::calc;
 use crate::pit;
-use crate::ramfs;
 use crate::rng;
 use crate::textutil::{self, Lines};
 use crate::{errln, oprint, oprintln, out};
@@ -154,18 +153,12 @@ pub fn false_cmd(_args: &[&str]) -> i32 {
 
 fn test_unary(op: &str, arg: &str) -> bool {
     match op {
-        "-e" => ramfs::resolve(arg).is_some(),
-        "-f" => match ramfs::resolve(arg) {
-            Some(i) => i != ramfs::ROOT && ramfs::get(i).map(|e| !e.is_dir).unwrap_or(false),
-            None => false,
-        },
-        "-d" => match ramfs::resolve(arg) {
-            Some(i) => i == ramfs::ROOT || ramfs::get(i).map(|e| e.is_dir).unwrap_or(false),
-            None => false,
-        },
+        "-e" => crate::vfs::exists(arg),
+        "-f" => crate::vfs::is_file(arg),
+        "-d" => crate::vfs::is_dir(arg),
         "-z" => arg.is_empty(),
         "-n" => !arg.is_empty(),
-        "-s" => ramfs::read_file(arg).map(|d| !d.is_empty()).unwrap_or(false),
+        "-s" => crate::vfs::size(arg).map(|n| n > 0).unwrap_or(false),
         _ => false,
     }
 }

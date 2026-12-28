@@ -1,0 +1,43 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 12 entries (8 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 6
+135 commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> write /disk/new.txt hello from kOS
+wrote 14 bytes to /disk/new.txt
+> append /disk/new.txt and more
+appended 8 bytes to /disk/new.txt
+> cat /disk/new.txt
+hello from kOSand more
+> cp /hello.txt /disk/copied.txt
+> cat /disk/copied.txt
+Hello from kOS ramfs!
+> touch /disk/touched.txt
+> rm /disk/empty.txt
+> echo redirected > /disk/redir.txt
+> cat /disk/redir.txt
+redirected
+> ls -l /disk
+-         32  MixedCase-Long-Name.txt
+-         28  a-very-long-file-name-for-lfn-test.txt
+-         22  copied.txt
+d          0  docs/
+-         23  hello.txt
+-         22  new.txt
+-        150  readme.txt
+-         11  redir.txt
+-          0  touched.txt
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K     43K   2003K    2%  /
+entries: 12/64 (files 8, dirs 4), file data: 44654 bytes
+fat32         64496K      5K  64491K    0%  /disk
+disk: 128992 clusters (128982 free, 512 B each), label 'KOSDISK', ide0 master
+> md5sum /disk/readme.txt
+f32e2d56e0c554e241d8e8546f93dda8  /disk/readme.txt
+> 

@@ -2,7 +2,6 @@
 // base64, md5sum/sha1sum/sha256sum/crc32, strings и другие.
 
 use crate::hash;
-use crate::ramfs;
 use crate::textutil::{self, Lines};
 use crate::{errln, oprint, oprintln, out};
 
@@ -448,7 +447,7 @@ pub fn grep(args: &[&str]) -> i32 {
             let data = if f == "-" {
                 out::stdin()
             } else {
-                ramfs::read_file(f)
+                crate::vfs::read_file(f)
             };
             match data {
                 Some(d) => {
@@ -1013,9 +1012,9 @@ pub fn tee(args: &[&str]) -> i32 {
         }
     };
     let res = if append {
-        ramfs::append_file(f, data)
+        crate::vfs::append_file(f, data)
     } else {
-        ramfs::write_file(f, data)
+        crate::vfs::write_file(f, data)
     };
     let mut status = 0;
     if let Err(e) = res {
@@ -1272,7 +1271,7 @@ fn hash_files(name: &str, args: &[&str], kind: u8) -> i32 {
                 }
             }
         } else {
-            match ramfs::read_file(f) {
+            match crate::vfs::read_file(f) {
                 Some(d) => d,
                 None => {
                     errln!("{}: {}: no such file", name, f);

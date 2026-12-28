@@ -1,7 +1,6 @@
 // Общие утилиты для текстовых команд: строки, числа, шаблоны, буферы ввода.
 
 use crate::out;
-use crate::ramfs;
 
 const INPUT_CAP: usize = 64 * 1024;
 static mut INPUT_BUF: [u8; INPUT_CAP] = [0; INPUT_CAP];
@@ -209,7 +208,7 @@ pub fn load_input(files: &[&str]) -> Result<&'static [u8], &'static str> {
         if files[0] == "-" {
             return out::stdin().ok_or("no input on stdin");
         }
-        return ramfs::read_file(files[0]).ok_or("no such file");
+        return crate::vfs::read_file(files[0]).ok_or("no such file");
     }
     unsafe {
         let buf = &mut *core::ptr::addr_of_mut!(INPUT_BUF);
@@ -218,7 +217,7 @@ pub fn load_input(files: &[&str]) -> Result<&'static [u8], &'static str> {
             let data = if *f == "-" {
                 out::stdin().ok_or("no input on stdin")?
             } else {
-                ramfs::read_file(f).ok_or("no such file")?
+                crate::vfs::read_file(f).ok_or("no such file")?
             };
             if len > 0 && buf[len - 1] != b'\n' && !data.is_empty() {
                 if len >= INPUT_CAP {

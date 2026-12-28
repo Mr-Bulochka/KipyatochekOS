@@ -1,4 +1,4 @@
-# kOS kernel — экспериментальное ядро на Rust (milestone 5)
+# kOS kernel — экспериментальное ядро на Rust (milestone 6)
 
 Это отдельная экспериментальная ветка «своё ядро kOS на Rust». Она живёт в папке `kernel/`
 и никак не связана с альфой в `rootfs/`, `build/` и `kosb/` — те файлы не менялись.
@@ -16,8 +16,13 @@
   GDT с сегментами ring 3 и TSS, `int 0x80`, отдельное адресное пространство
   (свой каталог страниц) у каждого процесса, загрузчик ELF32, программы
   `hello`, `echo`, `counter`, `bad`, `spin` в `/bin` (ramfs), команда `run`,
-  вытеснение пользовательских задач по таймеру, `ps`/`kill` для процессов
-  (всего **134 команды**).
+  вытеснение пользовательских задач по таймеру, `ps`/`kill` для процессов.
+- Milestone 6 — работа с диском: драйвер **ATA PIO** (primary/secondary master/slave,
+  LBA28, чтение и запись секторов 512 байт, IDENTIFY), файловая система **FAT32**
+  (BPB, FAT, корневой каталог, подкаталоги, длинные имена LFN, чтение и запись файлов,
+  удаление файлов, подсчёт свободного места), автоматическое монтирование на `/disk`,
+  команды `disks`, `mount`, `ls`/`cat`/`df`/`write`/`cp`/`append`/`touch`/`rm` для `/disk`
+  (всего **135 команд**).
 
 ## Что работает
 
@@ -65,6 +70,42 @@
   ждёт ответ до 1 с, печатает `bytes from ... icmp_seq=... ttl=... time=... ms`
   и статистику. Время измеряется по PIT 100 Гц, поэтому шаг 10 мс
   (у QEMU обычно `0 ms` или `10 ms`).
+
+### Диск и FAT32 (milestone 6)
+- **Драйвер ATA PIO** (`src/ata.rs`): опрос портов `0x1F0`/`0x170` (primary/secondary),
+  master и slave. При загрузке каждому устройству отправляется `IDENTIFY` (`0xEC`):
+  определяются модель, число секторов LBA28, наличие диска; ATAPI/CD-ROM и пустые
+  слоты пропускаются. Чтение — команда `0x20`, запись — `0x30` + `FLUSH CACHE` (`0xE7`),
+  по одному сектору 512 байт. Прерывания ATA не используются, всё на опросе статуса.
+- **FAT32** (`src/fat32.rs`): читается BPB (сектор 0) или MBR-раздел с типом
+  FAT32 (`0x0B`/`0x0C`), проверяются размер сектора, кластеров, reserved, число FAT,
+  размер FAT32, корневой кластер. Поддерживаются обе копии FAT (запись идёт в обе),
+  FSInfo (если там достоверное число свободных кластеров), цепочки кластеров,
+  каталоги и подкаталоги, короткие имена 8.3 с NT-флагами регистра и длинные имена
+  **LFN** (UTF-16 → UTF-8, включая кириллицу и суррогатные пары).
+- **Чтение**: `ls /disk`, `ls -l /disk`, `ls /disk/docs`, `cat /disk/readme.txt`,
+  а также `head`, `tail`, `wc`, `more`/`less`, `grep`, `sort`, `uniq`, `cut`, `tr`,
+  `rev`, `tac`, `nl`, `hexdump`/`od`/`xxd`, `base64`, `md5sum`, `sha1sum`, `sha256sum`,
+  `crc32`, `strings`, `upper`, `lower`, `rot13`, `fold`, `sed`, `file`, `stat`, `cmp`,
+  `test -e/-f/-d/-s` — все они читают файлы с `/disk` через общий слой `src/vfs.rs`.
+- **Запись**: `write /disk/file.txt текст`, `append`, `touch`, `cp` (ramfs ↔ диск,
+  диск ↔ диск), перенаправления `echo текст > /disk/file.txt` и `>>`, `tee`,
+  удаление файлов `rm /disk/file.txt`. При записи выделяются свободные кластеры,
+  обновляются обе копии FAT и запись каталога; при перезаписи старые кластеры
+  освобождаются. Если в каталоге кончились свободные слоты, добавляется новый
+  кластер каталога. Длинные имена при создании файлов пишутся как LFN + короткий
+  алиас `~N`. После записи FSInfo помечается как «неизвестно», чтобы `df` пересчитал
+  свободные кластеры по FAT.
+- **Монтирование**: при загрузке первый найденный FAT32 автоматически монтируется
+  в `/disk`; `mount` показывает ramfs и FAT32, `mount /disk` или `mount 0 /disk`
+  монтирует/перемонтирует вручную. `disks` показывает все ATA-диски (модель, сектора,
+  размер) и статус FAT32. `df` показывает ramfs, кучу и FAT32 (размер, занято,
+  свободно, процент, число свободных кластеров).
+- **Образ диска**: `kernel/mkdisk.py` создаёт FAT32-образ 64 МБ без внешних утилит
+  и кладёт в него `readme.txt`, `hello.txt`, `empty.txt`, длинные имена
+  `a-very-long-file-name-for-lfn-test.txt`, `MixedCase-Long-Name.txt` и подкаталог
+  `docs/notes.txt`. `run.ps1` по умолчанию создаёт `out\disk.img` (если его нет)
+  и подключает его как `-drive file=...,format=raw,if=ide` (primary master).
 
 ### Файлы (ramfs)
 - In-memory ФС: до **64 записей** (файлы + каталоги), имена до 63 символов,
@@ -170,30 +211,33 @@
 - Ошибки команд печатаются на консоль и не попадают в пайп/редирект.
 - Встроенная справка: `help`, `help <команда>`, `man <команда>`.
 
-## Полный список команд (134)
+## Полный список команд (135)
 
 ### Файлы и ramfs (31)
+Команды `ls`, `cat`, `head`, `tail`, `wc`, `more`/`less`, `write`, `append`, `file`,
+`stat`, `cp`, `touch`, `rm`, `cmp`, `df`, `test` и текстовые фильтры понимают пути
+`/disk/...` (FAT32); остальные команды файлов работают только с ramfs.
 - `ls [-l] [-a] [path]...` — список файлов и каталогов; `-l` подробно (тип, размер), `-a` с `.` и `..`.
 - `cd [dir]` — сменить каталог; без аргумента — в `/`; `cd -` — в предыдущий.
 - `pwd` — показать текущий каталог.
 - `mkdir [-p] <dir>...` — создать каталоги; `-p` создаёт промежуточные.
 - `rmdir <dir>...` — удалить пустые каталоги.
-- `rm [-r] [-f] <path>...` — удалить файлы/каталоги; `-r` рекурсивно, `-f` игнорировать отсутствующие.
-- `cp [-r] <src>... <dst>` — копировать файлы/каталоги; `-r` для каталогов.
-- `mv <src>... <dst>` — переместить/переименовать; если `dst` — каталог, переместить внутрь.
-- `touch <file>...` — создать пустой файл, если его нет (время не хранится).
+- `rm [-r] [-f] <path>...` — удалить файлы/каталоги; `-r` рекурсивно, `-f` игнорировать отсутствующие; на `/disk` удаляет только файлы.
+- `cp [-r] <src>... <dst>` — копировать файлы/каталоги; `-r` для каталогов; файлы можно копировать между ramfs и `/disk`.
+- `mv <src>... <dst>` — переместить/переименовать; если `dst` — каталог, переместить внутрь (только ramfs).
+- `touch <file>...` — создать пустой файл, если его нет (время не хранится; работает и на `/disk`).
 - `stat <path>...` — тип, размер, блоки, inode, родительский каталог.
 - `tree [path]` — дерево каталогов ASCII.
 - `find [path] [-name pattern]` — поиск по glob `*` и `?`.
 - `du [-h] [path]` — размеры файлов и каталогов; `-h` в B/K/M.
-- `df` — занятость ramfs и кучи.
+- `df` — занятость ramfs, кучи и FAT32 (`/disk`).
 - `cat [-n] [file]...` — вывести файлы или stdin; `-n` нумерует строки.
 - `head [-n N] [file]...` — первые N строк (по умолчанию 10).
 - `tail [-n N] [file]...` — последние N строк (по умолчанию 10).
 - `wc [-l] [-w] [-c] [file]...` — строки, слова, байты.
 - `more [file]`, `less [file]` — постраничный вывод по 20 строк; Enter/Space — дальше, `q` — выход; в пайпе выводит всё.
-- `write <file> <text>` — создать/перезаписать файл текстом (без перевода строки).
-- `append <file> <text>` — дописать текст в конец файла.
+- `write <file> <text>` — создать/перезаписать файл текстом (без перевода строки; работает и на `/disk`).
+- `append <file> <text>` — дописать текст в конец файла (работает и на `/disk`).
 - `file <path>...` — определить тип: `directory`, `empty`, `ASCII text`, `UTF-8 text`, `data`.
 - `basename <path> [suffix]` — имя файла без пути.
 - `dirname <path>` — путь без последнего компонента.
@@ -259,7 +303,9 @@
 - `cpuid`, `lscpu` — вендор, модель, бренд и флаги CPU.
 - `date` — дата и время CMOS RTC (UTC).
 - `uname [-a] [-s] [-n] [-r] [-m]` — информация о системе.
-- `whoami`, `id`, `tty`, `mount`, `sysinfo` — пользователь, uid/gid, консоль, ФС, сводка.
+- `whoami`, `id`, `tty`, `sysinfo` — пользователь, uid/gid, консоль, сводка.
+- `disks` — список ATA-дисков (модель, сектора, размер) и статус FAT32.
+- `mount [drive] [/disk]` — показать ФС (`ramfs`, `fat32`) или смонтировать FAT32 в `/disk`.
 - `hostname [name]` — показать или задать имя хоста.
 - `history [-c]` — последние 16 команд или очистка истории.
 - `alias [name=value]...`, `unalias <name>... | -a` — алиасы.
@@ -321,13 +367,40 @@
 - Остановленные пользовательские процессы остаются в таблице (до 5 слотов)
   и видны в `ps`; при нехватке слотов самый старый остановленный слот
   переиспользуется.
-- Нет дисков, настоящей ФС на диске, мыши.
+- Нет мыши.
 - Нет Caps Lock, русской раскладки, стрелок и функциональных клавиш.
 - Нет SMP и полноценного ACPI (только порт выключения QEMU).
 - `beep` в headless-режиме QEMU не слышно (звук не выводится), но команда
   реально программирует канал 2 PIT и порт `0x61` и корректно завершается.
 - `color` меняет только VGA; serial-вывод не перекрашивается.
 - `date` только читает RTC в UTC; установки времени нет.
+
+### Диск и FAT32
+- ATA PIO работает опросом, без прерываний и DMA; поддерживаются только
+  primary/secondary master/slave, LBA28 (до 128 ГиБ), сектора 512 байт.
+  ATAPI/CD-ROM, LBA48, NCQ, AHCI, virtio-blk и USB-диски не поддерживаются.
+- Поддерживается только FAT32 (не FAT12/FAT16/exFAT/NTFS/ext2); одновременно
+  монтируется один том в `/disk`. Образ может быть без таблицы разделов
+  (BPB в секторе 0) или с MBR-разделом типа `0x0B`/`0x0C`; создание/изменение
+  разделов не поддерживается.
+- На `/disk` можно читать и записывать файлы, создавать/перезаписывать,
+  дописывать, удалять файлы, создавать файлы в существующих подкаталогах.
+  Не поддерживаются: `mkdir`/`rmdir`/`mv` на диске, удаление каталогов,
+  рекурсивное копирование `cp -r` с диском, изменение прав/времени.
+- `cd` в `/disk` не поддерживается: используйте абсолютные пути `/disk/...`
+  (`ls /disk`, `cat /disk/readme.txt`). `tree`, `find`, `du`, `realpath`,
+  `pushd`/`popd` работают только с ramfs.
+- Команды, читающие файл целиком (`cat`, `cp` с диска, `grep`, `md5sum` и т.п.),
+  используют статический буфер 1 МиБ: файлы больше 1 МиБ прочитать нельзя.
+  `cp` с ramfs на диск может писать файлы до 1 МиБ (ограничение `mkfile`).
+- `ls` показывает до 128 записей каталога (статический буфер); поиск файла
+  по имени при этом работает по всему каталогу.
+- Нет кэша и отложенной записи: каждый сектор пишется сразу и сбрасывается
+  `FLUSH CACHE`; после записи FSInfo помечается «неизвестно», поэтому `df`
+  может пересчитывать свободные кластеры по FAT (на больших дисках это заметно).
+- Нет проверки целостности (fsck), журнала, восстановления после сбоя;
+  при ошибке записи возможны потерянные кластеры.
+- `mount` поддерживает только точку монтирования `/disk`; `umount` нет.
 
 ### Сеть
 - Поддерживается только Intel e1000 (82540EM/82545EM/82574L и близкие);
@@ -453,15 +526,30 @@ cd kernel
 
 # Запуск без сетевой карты
 .\run.ps1 -NoNet
+
+# Диск FAT32: по умолчанию run.ps1 сам создаёт out\disk.img через mkdisk.py
+# и подключает его как -drive file=...,format=raw,if=ide (primary master)
+.\run.ps1 -Headless -Keys "ls /disk"
+.\run.ps1 -Headless -Keys "cat /disk/readme.txt"
+
+# Свой образ FAT32 (создать: python mkdisk.py out\disk.img 64 KOSDISK)
+.\run.ps1 -Disk D:\path\to\disk.img
+
+# Запуск без диска
+.\run.ps1 -NoDisk
 ```
 
 По умолчанию `run.ps1` добавляет к QEMU сеть user-mode и карту e1000:
 `-netdev user,id=n0 -device e1000,netdev=n0`. Флаг `-NoNet` вместо этого
 передаёт `-nic none` (полезно, чтобы проверить поведение без карты).
+Для диска `run.ps1` по умолчанию использует `out\disk.img`: если файла нет,
+он создаётся скриптом `mkdisk.py` (64 МБ, FAT32, метка `KOSDISK`, с тестовыми
+файлами), затем передаётся `-drive file=...,format=raw,if=ide`. Флаг `-NoDisk`
+отключает диск, `-Disk <путь>` задаёт свой образ.
 
 Параметры: `-Memory` (по умолчанию 512), `-Seconds` (ожидание перед скриншотом),
 `-QmpPort` (порт QMP для скриншота), `-NoBuild` (не собирать, если бинарника нет),
-`-NoNet` (не подключать сеть).
+`-NoNet` (не подключать сеть), `-Disk <путь>` (образ FAT32), `-NoDisk` (без диска).
 
 Скриншот делается через QMP (`qmp_shot.py`, только стандартная библиотека Python):
 `send-key` для ввода текста и `screendump` в PNG.
@@ -483,18 +571,84 @@ python qmp_session.py --cmds "run echo|hello world|ps" --shot out\screen.png
 
 # фоновый бесконечный цикл + вытеснение по таймеру + kill
 python qmp_session.py --cmds "run -b spin|ps|kill 3|ps" --shot out\screen.png
+
+# диск FAT32: чтение, запись, проверка после перезагрузки
+python mkdisk.py out\disk.img 64 KOSDISK
+python qmp_session.py --disk out\disk.img --no-net --cmds "disks|mount|ls -l /disk|cat /disk/readme.txt|df" --shot out\screen.png
+python qmp_session.py --disk out\disk.img --no-net --cmds "write /disk/new.txt hello|cat /disk/new.txt|cp /hello.txt /disk/copied.txt|ls -l /disk" --shot out\screen.png
+python qmp_session.py --disk out\disk.img --no-net --cmds "cat /disk/new.txt|cat /disk/copied.txt" --shot out\screen.png
+
+# без диска: команды должны аккуратно сообщать об ошибке
+python qmp_session.py --no-net --cmds "disks|mount|ls /disk" --shot out\screen.png
 ```
 
 Он сам запускает QEMU без окна, вводит команды через QMP, сохраняет
 serial-лог (`out\serial.log`) и скриншот, затем закрывает QEMU.
 По умолчанию ожидание загрузки — 3 секунды (`--boot-wait`).
 `qmp_session.py` тоже подключает e1000 и сеть user-mode по умолчанию;
-флаг `--no-net` отключает сеть (`-nic none`). Для команд `ping` скрипт
-автоматически ждёт дольше (3.5 с), чтобы успели прийти все ответы.
+флаг `--no-net` отключает сеть (`-nic none`), `--disk <путь>` подключает
+FAT32-образ как IDE-диск (`-drive file=...,format=raw,if=ide`). Для команд
+`ping` скрипт автоматически ждёт дольше (3.5 с), чтобы успели прийти все ответы.
 
 ## Доказательства, что оно работает
 
 В папке `docs/` лежат реальные результаты запуска в QEMU.
+
+### Milestone 6 (диск ATA PIO и FAT32)
+- `docs/screen-m6-disk.png`, `docs/serial-m6-disk.log` — чтение с диска:
+  в логе загрузки `ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)`
+  и `fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B,
+  label 'KOSDISK')`; `disks` и `mount` показывают диск и том; `ls -l /disk`
+  выводит `readme.txt`, `hello.txt`, `empty.txt`, `docs/`, длинные имена
+  `a-very-long-file-name-for-lfn-test.txt` и `MixedCase-Long-Name.txt`;
+  `ls /disk/docs` — `notes.txt`; `cat /disk/readme.txt`,
+  `cat /disk/docs/notes.txt`, `cat /disk/a-very-long-file-name-for-lfn-test.txt`,
+  `cat /disk/MixedCase-Long-Name.txt` печатают содержимое; `df` показывает
+  `fat32 64496K ... /disk` и `128992 clusters (128985 free, 512 B each)`.
+- `docs/screen-m6-write.png`, `docs/serial-m6-write.log` — запись на диск:
+  `write /disk/new.txt hello from kOS` (14 байт), `append /disk/new.txt and more`
+  (8 байт), `cat /disk/new.txt` → `hello from kOSand more`,
+  `cp /hello.txt /disk/copied.txt` → `Hello from kOS ramfs!`,
+  `touch /disk/touched.txt`, `rm /disk/empty.txt`,
+  `echo redirected > /disk/redir.txt` → `cat` печатает `redirected`,
+  `ls -l /disk` показывает новые файлы, `df` — 128982 свободных кластера,
+  `md5sum /disk/readme.txt` = `f32e2d56e0c554e241d8e8546f93dda8`
+  (совпадает с md5 файла на хосте).
+- `docs/screen-m6-persist.png`, `docs/serial-m6-persist.log` — повторный запуск
+  QEMU с тем же `out\disk.img`: после перезагрузки `ls -l /disk` всё ещё показывает
+  `new.txt`, `copied.txt`, `redir.txt`, `touched.txt`; `cat /disk/new.txt` →
+  `hello from kOSand more`, `cat /disk/copied.txt` → `Hello from kOS ramfs!`,
+  `cat /disk/redir.txt` → `redirected`. Это доказывает, что запись реально
+  попадает на диск, а не только в кэш.
+- `docs/screen-m6-edge.png`, `docs/serial-m6-edge.log` — крайние случаи:
+  `mount /disk` и `mount 0 /disk`, ошибки `ls /disk/nope`, `cat /disk`
+  (`is a directory`), `cat /disk/nope`; запись в подкаталог
+  `write /disk/docs/new.txt subdir write`; `cp /disk/readme.txt /tmp/readme.txt`
+  (диск → ramfs) и `cp /disk/readme.txt /disk/readme2.txt` (диск → диск);
+  `cmp` → `identical`; `head`, `tail`, `wc`, `grep`, `file`, `stat`, `test -f/-d/-s`;
+  `rm /disk/docs` (отказ: удаление каталогов на диске не поддерживается);
+  `rm /disk/hello.txt` (удаление файла).
+- `docs/serial-m6-full.log` — заполнение корневого каталога: после 8 новых
+  файлов (`g1.txt`..`g8.txt`) каталог перешёл на новый кластер, `ls /disk`
+  и `cat /disk/g8.txt` работают, `df` показывает 128976 свободных кластеров.
+- `docs/serial-m6-lfn.log` — удаление и повторное создание файла с длинным
+  именем: `rm /disk/a-very-long-file-name-for-lfn-test.txt`, затем
+  `write /disk/a-very-long-file-name-for-lfn-test.txt back again` и
+  `cat` → `back again`; LFN-записи корректно переиспользуются.
+- `docs/serial-m6-mbr.log` — FAT32 внутри MBR-раздела (тип `0x0C`, начало LBA 2048):
+  том смонтирован, `ls /disk`, `cat /disk/readme.txt`, `df` работают.
+- `docs/serial-m6-notfat.log` — диск без FAT32 (1 МиБ нулей):
+  `ata: ide0 master: QEMU HARDDISK (2048 sectors, 1 MiB, LBA28)`,
+  `fat32: ide0 master: no boot signature`, `fat32: no FAT32 filesystem found`;
+  `mount /disk` и `ls /disk` аккуратно печатают ошибку.
+- `docs/screen-m6-nodisk.png`, `docs/serial-m6-nodisk.log` — запуск без диска:
+  `ata: no ATA drives found`, `fat32: no disk attached`; `disks`, `mount`,
+  `ls /disk`, `cat /disk/readme.txt`, `df`, `write /disk/x.txt hi` не падают
+  и сообщают `disk not mounted` / `no disk attached`.
+- `docs/screen-m6-regress.png`, `docs/serial-m6-regress.log` — регрессия:
+  ramfs (`ls`, `cat /readme.txt`), ring 3 (`run hello`), сеть
+  (`ping -c 2 10.0.2.2` — 2 из 2 ответов), `df`, `mount`, `disks` вместе
+  с подключённым диском.
 
 ### Milestone 5 (ring 3, системные вызовы, пользовательские программы)
 - `docs/screen-m5-hello.png`, `docs/serial-m5-hello.log` — `run hello`, `ps`:
@@ -622,6 +776,10 @@ Get-Content out\serial.log
 - `src/net.rs` — Ethernet, ARP, IPv4, ICMP echo, `ping`, статическая адресация.
 - `src/cmd_net.rs` — команды `ifconfig`/`ip`, `arp`, `ping`, `netstat`.
 - `src/allocator.rs` — аллокатор кучи 2 МиБ со связным списком свободных блоков.
+- `src/ata.rs` — драйвер ATA PIO (LBA28): IDENTIFY, чтение/запись секторов 512 байт.
+- `src/fat32.rs` — FAT32: BPB/MBR, FAT, каталоги, LFN, чтение/запись/удаление файлов, `df`.
+- `src/vfs.rs` — слой путей: `/disk/...` → FAT32, остальное → ramfs; буферы чтения.
+- `src/cmd_disk.rs` — команды `disks`, `mount`, `ls`/`stat`/`df` для `/disk`.
 - `src/ramfs.rs` — in-memory ФС: файлы, каталоги, пути, копирование, перемещение.
 - `src/sched.rs` — планировщик задач ядра и ring 3, переключение контекста (asm),
   смена CR3/TSS, вытеснение по таймеру, `wait_pid`, `kill`, `ps`.
@@ -636,8 +794,8 @@ Get-Content out\serial.log
 - `src/hash.rs` — MD5, SHA-1, SHA-256, CRC-32.
 - `src/calc.rs` — разбор и вычисление арифметических выражений.
 - `src/rng.rs` — генератор псевдослучайных чисел (xorshift64*).
-- `src/commands.rs` — таблица всех 134 команд, справка и диспетчер.
-- `src/cmd_fs.rs` — команды файлов и ramfs.
+- `src/commands.rs` — таблица всех 135 команд, справка и диспетчер.
+- `src/cmd_fs.rs` — команды файлов (ramfs и пути `/disk` через `vfs`).
 - `src/cmd_text.rs` — текстовые команды.
 - `src/cmd_math.rs` — математика и утилиты.
 - `src/cmd_sys.rs` — системные команды и развлечения.
@@ -645,7 +803,10 @@ Get-Content out\serial.log
 - `user/` — исходники пользовательских программ ring 3:
   `Cargo.toml`, `.cargo/config.toml`, `user.ld`, `build.ps1`, `src/lib.rs`
   (обёртки syscall'ов), `src/bin/{hello,echo,counter,bad,spin}.rs`.
-- `build.ps1`, `run.ps1`, `qmp_shot.py`, `qmp_session.py` — сборка, запуск в QEMU, скриншоты и сессии команд.
+- `build.ps1`, `run.ps1`, `qmp_shot.py`, `qmp_session.py` — сборка, запуск в QEMU,
+  скриншоты и сессии команд; `run.ps1` подключает `out\disk.img` как IDE-диск,
+  `qmp_session.py --disk <образ>` делает то же для headless-сессий.
+- `mkdisk.py` — создание тестового FAT32-образа с файлами и LFN без внешних утилит.
 - `docs/` — скриншоты и serial-логи как доказательство работы.
 
 ## Что дальше
@@ -655,7 +816,8 @@ Get-Content out\serial.log
 - Больше syscall'ов (`stat`, `lseek`, `pipe`, `dup`, `unlink`, `chdir`, `time`),
   read-only/exec-only страницы кода, demand paging и copy-on-write.
 - Отображение всей доступной RAM и более честный аллокатор (например, buddy/slab).
-- Файловая система на диске (ATA/ramdisk) вместо ramfs.
+- Диск: `mkdir`/`rmdir`/`mv` на FAT32, `cd /disk`, кэш и DMA для ATA, LBA48,
+  несколько томов, загрузка ядра с FAT32, другие ФС (ext2) и fsck.
 - Caps Lock, русская раскладка, стрелки, функциональные клавиши.
 - ACPI-таблицы, перезагрузка/выключение без привязки к портам QEMU, SMP.
 - Расширение shell: glob-раскрытие, `2>`, `$(...)`, фоновые задачи, стрелки истории.
