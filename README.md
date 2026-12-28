@@ -393,6 +393,13 @@ kos daynight apply                  # применить настройки се
 волны. Пользовательские цвета влияют на Waybar, Sway, foot, `kos-dash`,
 `kos-sys`, `kos-menu`, `kos-fetch` и остальные виджеты.
 
+## Документация
+
+- [docs/customization.md](docs/customization.md) — как настроить kOS под себя:
+  тема и цвета, обои, горячие клавиши, меню, игры, установка на диск.
+- [docs/architecture.md](docs/architecture.md) — как устроена система: цепочка
+  загрузки, что где лежит, как собираются образы.
+
 ## Как это устроено
 
 Основа — ядро Linux от Alpine (`vmlinuz-virt`) и часть пакетов оттуда же:
