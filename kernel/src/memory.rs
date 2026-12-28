@@ -16,6 +16,17 @@ struct PageTable([u32; 1024]);
 static mut PAGE_DIR: PageDirectory = PageDirectory([0; 1024]);
 static mut PAGE_TABLES_DATA: [PageTable; PAGE_TABLES] = [PageTable([0; 1024]); PAGE_TABLES];
 
+// Отдельная таблица страниц для MMIO-устройств (BAR PCI).
+// Виртуальный адрес 0xE0000000 не пересекается с identity map 0..64 МиБ.
+const MMIO_VIRT_BASE: u32 = 0xE000_0000;
+const MMIO_PDE_INDEX: usize = (MMIO_VIRT_BASE >> 22) as usize;
+const MMIO_MAX_PAGES: usize = 64; // до 256 КиБ MMIO
+
+#[repr(C, align(4096))]
+struct MmioPageTable([u32; 1024]);
+
+static mut MMIO_PT: MmioPageTable = MmioPageTable([0; 1024]);
+
 static mut TOTAL_KB: u32 = 0;
 static mut PAGING_ON: bool = false;
 
@@ -55,6 +66,32 @@ pub fn init(magic: u32, info: u32) {
         core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
         PAGING_ON = true;
     }
+}
+
+/// Отображает физический диапазон MMIO (BAR устройства) по адресу 0xE0000000.
+/// Страницы помечаются как uncached (PCD/PWT). Возвращает виртуальный адрес
+/// или 0, если размер слишком велик.
+pub fn map_mmio(phys: u32, size: u32) -> u32 {
+    let pages = ((size as usize) + PAGE_SIZE - 1) / PAGE_SIZE;
+    if pages == 0 || pages > MMIO_MAX_PAGES {
+        return 0;
+    }
+    let phys_base = phys & !0xFFF;
+    unsafe {
+        let pt = &mut *core::ptr::addr_of_mut!(MMIO_PT);
+        for i in 0..pages {
+            let page_phys = phys_base.wrapping_add((i as u32) * PAGE_SIZE as u32);
+            // present + writable + PWT + PCD (MMIO нельзя кэшировать)
+            pt.0[i] = page_phys | 0x1B;
+        }
+        let dir = &mut *core::ptr::addr_of_mut!(PAGE_DIR);
+        dir.0[MMIO_PDE_INDEX] = (pt.0.as_ptr() as u32) | 0x03;
+        for i in 0..pages {
+            let va = MMIO_VIRT_BASE + (i as u32) * PAGE_SIZE as u32;
+            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+        }
+    }
+    MMIO_VIRT_BASE + (phys & 0xFFF)
 }
 
 pub fn paging_enabled() -> bool {

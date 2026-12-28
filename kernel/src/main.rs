@@ -9,17 +9,21 @@ mod allocator;
 mod calc;
 mod cmd_fs;
 mod cmd_math;
+mod cmd_net;
 mod cmd_sys;
 mod cmd_text;
 mod commands;
 mod console;
 mod cpuid;
+mod e1000;
 mod hash;
 mod interrupts;
 mod io;
 mod keyboard;
 mod memory;
+mod net;
 mod out;
+mod pci;
 mod pic;
 mod pit;
 mod ramfs;
@@ -170,6 +174,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     interrupts::init();
     sched::init();
     interrupts::enable();
+    let net_ok = net::init();
     kprintln!(
         "memory: {} MiB RAM, paging on, heap {} KiB, ramfs {} entries ({} files, {} dirs)",
         memory::total_mb(),
@@ -178,6 +183,21 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ramfs::file_count(),
         ramfs::dir_count()
     );
+    if net_ok {
+        let mac = net::mac();
+        kprintln!(
+            "net: e1000 {} MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, IP 10.0.2.15/24 gw 10.0.2.2",
+            if net::link_up() { "link up" } else { "link down" },
+            mac[0],
+            mac[1],
+            mac[2],
+            mac[3],
+            mac[4],
+            mac[5]
+        );
+    } else {
+        kprintln!("net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)");
+    }
     shell::run()
 }
 

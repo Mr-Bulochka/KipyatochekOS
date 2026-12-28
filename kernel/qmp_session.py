@@ -84,6 +84,7 @@ def main():
     ap.add_argument("--wait", type=float, default=0.5)
     ap.add_argument("--port", type=int, default=45502)
     ap.add_argument("--no-shot", action="store_true")
+    ap.add_argument("--no-net", action="store_true", help="do not attach the e1000 NIC")
     args = ap.parse_args()
 
     os.makedirs(os.path.dirname(args.serial) or ".", exist_ok=True)
@@ -98,6 +99,10 @@ def main():
         "-serial", "file:" + args.serial,
         "-qmp", f"tcp:127.0.0.1:{args.port},server,nowait",
     ]
+    if not args.no_net:
+        qemu_args += ["-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+    else:
+        qemu_args += ["-nic", "none"]
     proc = subprocess.Popen(qemu_args)
     try:
         time.sleep(args.boot_wait)
@@ -117,6 +122,8 @@ def main():
             wait = args.wait
             if command.strip().startswith("sleep"):
                 wait = max(wait, 1.2)
+            if command.strip().startswith("ping"):
+                wait = max(wait, 3.5)
             time.sleep(wait)
 
         time.sleep(0.4)
