@@ -85,6 +85,8 @@ for_window [app_id="kos-cal"]    floating enable, border pixel 1
 for_window [app_id="kos-term"]   floating enable, border pixel 1
 for_window [app_id="kosb"]       border pixel 1
 for_window [app_id="foot"]       border pixel 1
+# «Косынка» — игра на весь экран (app_id задаёт SDL_VIDEO_WAYLAND_WMCLASS).
+for_window [app_id="kos-solitaire"] fullscreen enable, border none
 
 # --- запуск -------------------------------------------------------------------
 # Верхняя панель, нижний док и левый сайдбар — три экземпляра Waybar.

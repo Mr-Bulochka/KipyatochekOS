@@ -24,7 +24,7 @@
   "custom/dock-files": {
     "format": "\uF07B",
     "tooltip": "Файлы",
-    "on-click": "swaymsg workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec foot -e /usr/bin/kos-files"
   },
 
   "custom/dock-web": {
@@ -42,7 +42,7 @@
   "custom/dock-settings": {
     "format": "\uF013",
     "tooltip": "Настройки",
-    "on-click": "swaymsg workspace \"6:sys\", exec foot -e /usr/bin/kos-settings"
+    "on-click": "swaymsg -- workspace \"6:sys\", exec foot -e /usr/bin/kos-settings"
   },
 
   "custom/dock-power": {

@@ -132,6 +132,9 @@ if [ -n "$PERSIST" ]; then
     mount --bind /persist/presets /etc/kos/presets 2>/dev/null
     [ -f /persist/theme ] || echo mint > /persist/theme
     ln -sf /persist/theme /run/kos/theme
+    # Пасхалка «Косынка»: включение ярлыка в сайдбаре живёт на диске.
+    [ -f /persist/solitaire ] || echo off > /persist/solitaire
+    ln -sf /persist/solitaire /run/kos/solitaire
     # Конфиг СУПЕР-пресета тоже переживает перезагрузку.
     [ -f /persist/superpreset.conf ] && ln -sf /persist/superpreset.conf /etc/kos/superpreset.conf
     # Счётчик загрузок — живое доказательство, что диск пишется.
@@ -143,6 +146,7 @@ if [ -n "$PERSIST" ]; then
     echo "kOS: persistence on $PERSIST, boot #$n" > /dev/console
 else
     echo mint > /run/kos/theme
+    echo off > /run/kos/solitaire
     echo "kOS: no persistence disk, running live" > /dev/console
 fi
 

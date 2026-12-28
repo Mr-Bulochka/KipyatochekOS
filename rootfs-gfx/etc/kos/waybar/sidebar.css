@@ -15,6 +15,7 @@ window#waybar {
 #custom-side-files,
 #custom-side-web,
 #custom-side-settings,
+#custom-side-solitaire,
 #custom-side-trash {
     padding: 8px 12px;
     margin: 2px 8px;
@@ -36,6 +37,7 @@ window#waybar {
 #custom-side-files:hover,
 #custom-side-web:hover,
 #custom-side-settings:hover,
+#custom-side-solitaire:hover,
 #custom-side-trash:hover {
     color: #efb185;
     background: #1a110b;

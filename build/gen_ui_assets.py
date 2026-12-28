@@ -148,7 +148,73 @@ def write_mark():
     print("mark-xpm ->", xpm)
 
 
+SOLITAIRE_ICON = [
+    ".####.",
+    "#.##.#",
+    "#.##.#",
+    ".####.",
+]
+
+
+def _halfblocks(rows):
+    """Пиксельная картинка (высота кратна 2) -> строки из полублоков ▀▄█."""
+    out = []
+    for y in range(0, len(rows), 2):
+        line = []
+        for x in range(len(rows[0])):
+            top = rows[y][x] == "#"
+            bot = (y + 1 < len(rows)) and rows[y + 1][x] == "#"
+            line.append("█" if top and bot else "▀" if top else "▄" if bot else " ")
+        out.append("".join(line))
+    return out
+
+
+def write_solitaire_icon():
+    """Пиксельная иконка «Косынки» для сайдбара и скрипт kos-side-solitaire."""
+    lines = _halfblocks(SOLITAIRE_ICON)
+    path = os.path.join(ROOT, "rootfs-gfx", "usr", "bin", "kos-side-solitaire")
+    script = """#!/bin/sh
+# kOS — ярлык «Косынка» в сайдбаре. Виден, только когда пасхалка включена.
+# Иконка — пиксельная карта с бубновым ромбом; строки ниже генерирует
+# build/gen_ui_assets.py. Цвет берётся из текущей темы.
+state=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
+[ "$state" = "on" ] || exit 0
+theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
+case "$theme" in
+    dark)  color="#8ab4ff" ;;
+    alert) color="#ff5555" ;;
+    *)     color="#d98b5f" ;;
+esac
+printf '<span font_size="9216" foreground="%s">__ICON_TOP__</span> Косынка\\n<span font_size="9216" foreground="%s">__ICON_BOTTOM__</span>' \\
+    "$color" "$color"
+"""
+    script = script.replace("__ICON_TOP__", lines[0]).replace("__ICON_BOTTOM__", lines[1])
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(script)
+    os.chmod(path, 0o755)
+    print("solitaire-icon ->", path)
+
+    # Превью для проверки (в git не попадает).
+    cell = 16
+    w = len(SOLITAIRE_ICON[0]) * cell
+    h = len(SOLITAIRE_ICON) * cell
+    img = Image.new("RGBA", (w + 32, h + 32), (13, 9, 6, 255))
+    d = ImageDraw.Draw(img)
+    for y, row in enumerate(SOLITAIRE_ICON):
+        for x, ch in enumerate(row):
+            if ch == "#":
+                d.rectangle(
+                    [16 + x * cell, 16 + y * cell,
+                     16 + (x + 1) * cell - 1, 16 + (y + 1) * cell - 1],
+                    fill=(217, 139, 95, 255),
+                )
+    preview = os.path.join(ROOT, "build", "out", "solitaire-icon.png")
+    os.makedirs(os.path.dirname(preview), exist_ok=True)
+    img.save(preview, "PNG")
+
+
 if __name__ == "__main__":
     write_icons()
     write_logo()
     write_mark()
+    write_solitaire_icon()

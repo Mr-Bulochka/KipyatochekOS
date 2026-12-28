@@ -1,0 +1,23 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — переключатель пасхалки «Косынка»
+# ==============================================================================
+# Включает/выключает ярлык в сайдбаре и сохраняет выбор в /persist.
+# ==============================================================================
+
+cur=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
+if [ "$cur" = "on" ]; then
+    new=off
+else
+    new=on
+fi
+echo "$new" > /run/kos/solitaire 2>/dev/null
+if [ -d /persist ] && [ -w /persist ]; then
+    echo "$new" > /persist/solitaire 2>/dev/null
+    sync
+fi
+if [ "$new" = "on" ]; then
+    echo "Косынка: вкл"
+else
+    echo "Косынка: выкл"
+fi
