@@ -13,10 +13,9 @@
 export TERM=xterm-256color
 printf '\033[?25l\033[?7l'
 
-ACC=$(printf '\033[38;2;217;139;95m')
-CREAM=$(printf '\033[38;2;246;236;223m')
-MUTE=$(printf '\033[38;2;166;146;126m')
-DIM=$(printf '\033[38;2;95;76;62m')
+# Цвета берём из /run/kos/theme.env (см. kos-theme-env), чтобы чашка, имя и
+# подпись «Кипяточек» менялись вместе со всей системой.
+. /usr/bin/kos-theme-env
 ITAL=$(printf '\033[3m')
 RST=$(printf '\033[0m')
 
@@ -58,6 +57,13 @@ center_line() {
 sleep 6
 
 while :; do
+    # Перечитываем тему на каждом кадре: демон мог сменить день на ночь.
+    . /usr/bin/kos-theme-env
+    ACC=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
+    CREAM=$(printf '\033[38;2;%sm' "$KOS_TEXT_BRIGHT_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+
     # Синхронизированное обновление: очистка и кадр появляются атомарно.
     printf '\033[?2026h\033[2J\033[H'
 
@@ -98,5 +104,5 @@ while :; do
     printf '%s\n' "$RST"
 
     printf '\033[?2026l'
-    sleep 30
+    sleep 5
 done

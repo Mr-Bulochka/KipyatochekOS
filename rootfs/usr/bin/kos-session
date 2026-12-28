@@ -55,6 +55,30 @@ if command -v seatd >/dev/null 2>&1; then
 fi
 export LIBSEAT_BACKEND=seatd
 
+# Тема «день/ночь»: до старта Sway готовим /run/kos/theme.env, цвета Sway,
+# CSS Waybar и конфиги foot. Если рендер не удался — берём статические
+# дневные конфиги, чтобы рабочий стол всё равно поднялся.
+if [ -x /usr/bin/kos-daynight ]; then
+    /usr/bin/kos-daynight --render >/dev/console 2>&1 || true
+fi
+if [ ! -f /run/kos/foot/dash.ini ]; then
+    mkdir -p /run/kos/foot
+    cp /etc/xdg/foot/*.ini /run/kos/foot/ 2>/dev/null
+fi
+if [ ! -f /run/kos/waybar/style.css ]; then
+    mkdir -p /run/kos/waybar
+    cp /etc/kos/waybar/* /run/kos/waybar/ 2>/dev/null
+fi
+if [ ! -f /run/kos/sway-colors.conf ]; then
+    mkdir -p /run/kos
+    cat > /run/kos/sway-colors.conf <<'EOF'
+client.focused          #3a2819 #080503 #f1e8dd #e0a97a #3a2819
+client.focused_inactive #1a110b #080503 #a6927e #1a110b #1a110b
+client.unfocused        #130d08 #080503 #a6927e #130d08 #130d08
+client.urgent           #d37e60 #080503 #f1e8dd #d37e60 #d37e60
+EOF
+fi
+
 # Лог в консоль — если что-то падает, это видно в serial/консоли.
 if ! sway --config /etc/kos/sway/config -d >/dev/console 2>&1; then
     # Запасной вариант 1: встроенный seat.

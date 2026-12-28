@@ -1,0 +1,1102 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — тема «день/ночь»: демон и CLI.
+# ==============================================================================
+# Демон раз в 20 секунд смотрит на местное время (часовой пояс из
+# /persist/kos-theme.conf), плавно интерполирует палитру между дневной и
+# ночной, пишет /run/kos/theme.env, перегенерирует CSS Waybar, цвета Sway и
+# конфиги foot, меняет обои (24 заранее собранных кадра) и перезагружает
+# Waybar/Sway/foot. При mode=off/day/night время не учитывается.
+#
+# CLI (используется экраном настроек и терминалом):
+#   kos daynight status
+#   kos daynight mode auto|day|night|off
+#   kos daynight timezone Asia/Yekaterinburg|+05:00
+#   kos daynight set <ключ> <значение>
+#   kos daynight get <ключ>
+#   kos daynight list
+#   kos daynight reset [ключ]
+#   kos daynight hour 0..23|auto
+#   kos daynight apply
+#   kos daynight config
+#
+# Служебные режимы:
+#   kos-daynight --render   только подготовить /run/kos/* (перед стартом Sway)
+#   kos-daynight --apply    пересчитать и применить всё сейчас
+#   kos-daynight run        цикл демона (запускается из Sway)
+# ==============================================================================
+
+DEFAULT_CONF="${KOS_THEME_DEFAULT:-/etc/kos/theme.conf}"
+RUN_DIR="${KOS_THEME_RUN:-/run/kos}"
+THEME_ENV="$RUN_DIR/theme.env"
+SWAY_COLORS="$RUN_DIR/sway-colors.conf"
+WAYBAR_DIR="$RUN_DIR/waybar"
+FOOT_DIR="$RUN_DIR/foot"
+WALLPAPER_DIR="${KOS_THEME_WALLPAPER_DIR:-/etc/kos/wallpapers}"
+WAYBAR_TEMPLATES="${KOS_THEME_WAYBAR_TEMPLATES:-/etc/kos/templates/waybar}"
+FOOT_TEMPLATES="${KOS_THEME_FOOT_TEMPLATES:-/etc/xdg/foot}"
+PIDFILE="$RUN_DIR/kos-daynight.pid"
+LOG="$RUN_DIR/kos-daynight.log"
+RUNTIME_CONF="$RUN_DIR/theme-runtime.conf"
+SIGFILE="$RUN_DIR/theme-applied.sig"
+
+# Пользовательский конфиг: /persist/kos-theme.conf, если диск подключён,
+# иначе временный /run/kos/kos-theme.conf (настройки не переживут перезагрузку).
+if [ -n "$KOS_THEME_USER" ]; then
+    USER_CONF="$KOS_THEME_USER"
+elif [ -f /persist/kos-theme.conf ]; then
+    USER_CONF=/persist/kos-theme.conf
+elif mountpoint -q /persist 2>/dev/null; then
+    USER_CONF=/persist/kos-theme.conf
+else
+    USER_CONF="$RUN_DIR/kos-theme.conf"
+fi
+
+# ANSI-палитра foot: 0..7 regular, 8..15 bright. День — тёплая, ночь —
+# пастельно-голубая с тёплым акцентом.
+D_ANSI0=#0d0906; D_ANSI1=#d97b5a; D_ANSI2=#a8b06a; D_ANSI3=#d9b36b
+D_ANSI4=#b08a7a; D_ANSI5=#c98a8a; D_ANSI6=#b0a07a; D_ANSI7=#eadccb
+D_ANSI8=#6a5848; D_ANSI9=#e89a7a; D_ANSI10=#c8c98a; D_ANSI11=#e8c984
+D_ANSI12=#c8a898; D_ANSI13=#d8a8a8; D_ANSI14=#c8b890; D_ANSI15=#fff6ea
+N_ANSI0=#0a1018; N_ANSI1=#d98a8a; N_ANSI2=#9fc4b0; N_ANSI3=#e8c9a8
+N_ANSI4=#8fb3d9; N_ANSI5=#c4a8d9; N_ANSI6=#8fc4d9; N_ANSI7=#dbe7f5
+N_ANSI8=#5d6a7b; N_ANSI9=#e8a8a8; N_ANSI10=#b8d9c8; N_ANSI11=#f0d9b8
+N_ANSI12=#a8c8e8; N_ANSI13=#d8b8e8; N_ANSI14=#a8d8e8; N_ANSI15=#f0f6fc
+
+# ------------------------------------------------------------------------------
+# Цветовая арифметика (целые 0..255, t в 0..1000).
+# ------------------------------------------------------------------------------
+hexval() {
+    case "$1" in
+        0) HV=0 ;; 1) HV=1 ;; 2) HV=2 ;; 3) HV=3 ;; 4) HV=4 ;;
+        5) HV=5 ;; 6) HV=6 ;; 7) HV=7 ;; 8) HV=8 ;; 9) HV=9 ;;
+        a|A) HV=10 ;; b|B) HV=11 ;; c|C) HV=12 ;; d|D) HV=13 ;;
+        e|E) HV=14 ;; f|F) HV=15 ;; *) HV=0 ;;
+    esac
+}
+
+hex2dec2() {
+    hexval "${1%?}"; hi=$HV
+    hexval "${1#?}"; lo=$HV
+    HD=$((hi * 16 + lo))
+}
+
+hex2rgb() {
+    hx=${1#\#}
+    hex2dec2 "${hx%????}"; HR=$HD
+    rest=${hx#??}
+    hex2dec2 "${rest%??}"; HG=$HD
+    hex2dec2 "${rest#??}"; HB=$HD
+}
+
+hexdigit() { # $1 0..15 -> HDIG (без subshell — важно для скорости)
+    case "$1" in
+        0) HDIG=0 ;; 1) HDIG=1 ;; 2) HDIG=2 ;; 3) HDIG=3 ;;
+        4) HDIG=4 ;; 5) HDIG=5 ;; 6) HDIG=6 ;; 7) HDIG=7 ;;
+        8) HDIG=8 ;; 9) HDIG=9 ;; 10) HDIG=a ;; 11) HDIG=b ;;
+        12) HDIG=c ;; 13) HDIG=d ;; 14) HDIG=e ;; *) HDIG=f ;;
+    esac
+}
+
+rgb2hex() { # $1 $2 $3 -> HEX
+    hexdigit $(( $1 / 16 )); h1=$HDIG
+    hexdigit $(( $1 % 16 )); h2=$HDIG
+    hexdigit $(( $2 / 16 )); h3=$HDIG
+    hexdigit $(( $2 % 16 )); h4=$HDIG
+    hexdigit $(( $3 / 16 )); h5=$HDIG
+    hexdigit $(( $3 % 16 )); h6=$HDIG
+    HEX="#$h1$h2$h3$h4$h5$h6"
+}
+
+mix_hex() { # $1 $2 hex, $3 t 0..1000 -> MIX_HEX
+    hex2rgb "$1"; r1=$HR; g1=$HG; b1=$HB
+    hex2rgb "$2"; r2=$HR; g2=$HG; b2=$HB
+    MIX_R=$(( (r1 * (1000 - $3) + r2 * $3) / 1000 ))
+    MIX_G=$(( (g1 * (1000 - $3) + g2 * $3) / 1000 ))
+    MIX_B=$(( (b1 * (1000 - $3) + b2 * $3) / 1000 ))
+    rgb2hex "$MIX_R" "$MIX_G" "$MIX_B"
+    MIX_HEX=$HEX
+}
+
+scale_hex() { # $1 hex, $2 percent 0..100 -> SCALE_HEX
+    hex2rgb "$1"
+    rgb2hex $((HR * $2 / 100)) $((HG * $2 / 100)) $((HB * $2 / 100))
+    SCALE_HEX=$HEX
+}
+
+lighten_hex() { # $1 hex, $2 percent 0..100 -> LIGHT_HEX
+    hex2rgb "$1"
+    rgb2hex \
+        $((HR + (255 - HR) * $2 / 100)) \
+        $((HG + (255 - HG) * $2 / 100)) \
+        $((HB + (255 - HB) * $2 / 100))
+    LIGHT_HEX=$HEX
+}
+
+smooth1000() { # $1 t 0..1000 -> SMOOTH (плавная кривая 0..1000)
+    t=$1
+    [ "$t" -lt 0 ] && t=0
+    [ "$t" -gt 1000 ] && t=1000
+    SMOOTH=$(( (t * t / 10) * (3000 - 2 * t) / 100000 ))
+}
+
+# ------------------------------------------------------------------------------
+# Конфигурация.
+# ------------------------------------------------------------------------------
+set_defaults() {
+    mode=auto
+    timezone=Asia/Yekaterinburg
+    hour_override=""
+    day_bg=#0d0906
+    day_panel=#1a110b
+    day_border=#3a2819
+    day_accent=#e0a97a
+    day_text=#eadccb
+    day_muted=#a6927e
+    night_bg=#0a1018
+    night_panel=#121c2a
+    night_border=#263a52
+    night_accent=#e8c9a8
+    night_text=#dbe7f5
+    night_muted=#8fa3bd
+    sun_morning=#e8b56a
+    sun_evening=#e07a45
+    moon=#dbe7f5
+}
+
+normalize_hex() { # $1 value, $2 fallback -> NORM_HEX
+    v=$1
+    case "$v" in \#*) nh=${v#\#};; *) nh=$v;; esac
+    case "$nh" in
+        ''|*[!0-9a-fA-F]*) NORM_HEX=$2; return 0 ;;
+    esac
+    if [ ${#nh} -eq 6 ]; then
+        case "$nh" in
+            *[A-F]*) nh=$(printf '%s' "$nh" | tr 'A-F' 'a-f') ;;
+        esac
+        NORM_HEX="#$nh"
+    else
+        NORM_HEX=$2
+    fi
+}
+
+strip0() { # $1 число -> STRIP0 (без ведущих нулей)
+    v=$1
+    while [ -n "$v" ] && [ "${v#0}" != "$v" ]; do
+        v=${v#0}
+    done
+    [ -z "$v" ] && v=0
+    STRIP0=$v
+}
+
+read_conf_file() {
+    f=$1
+    [ -f "$f" ] || return 0
+    # Один awk на файл: убирает CR, комментарии и пробелы, отдаёт key=value.
+    while IFS='=' read -r ck cv; do
+        case "$ck" in
+            mode) mode=$cv ;;
+            timezone) timezone=$cv ;;
+            hour) hour_override=$cv ;;
+            day_bg|day_panel|day_border|day_accent|day_text|day_muted|\
+            night_bg|night_panel|night_border|night_accent|night_text|night_muted|\
+            sun_morning|sun_evening|moon)
+                eval "$ck=\$cv"
+                ;;
+        esac
+    done <<EOF
+$(awk '
+    { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    /^#/ || /^$/ { next }
+    {
+        i = index($0, "=")
+        if (i == 0) next
+        k = substr($0, 1, i - 1)
+        v = substr($0, i + 1)
+        gsub(/^[ \t]+|[ \t]+$/, "", k)
+        gsub(/^[ \t]+|[ \t]+$/, "", v)
+        print k "=" v
+    }' "$f" 2>/dev/null)
+EOF
+}
+
+load_config() {
+    set_defaults
+    read_conf_file "$DEFAULT_CONF"
+    [ "$USER_CONF" != "$DEFAULT_CONF" ] && read_conf_file "$USER_CONF"
+
+    # Параметры ядра — удобно для скриншотов в QEMU:
+    # kos.theme.hour=19 kos.theme.mode=auto kos.theme.tz=+05:00
+    if [ -r /proc/cmdline ]; then
+        for a in $(cat /proc/cmdline 2>/dev/null); do
+            case "$a" in
+                kos.theme.hour=*) hour_override=${a#kos.theme.hour=} ;;
+                kos.theme.mode=*) mode=${a#kos.theme.mode=} ;;
+                kos.theme.tz=*) timezone=${a#kos.theme.tz=} ;;
+            esac
+        done
+    fi
+    [ -n "$KOS_THEME_MODE" ] && mode=$KOS_THEME_MODE
+    [ -n "$KOS_THEME_HOUR" ] && hour_override=$KOS_THEME_HOUR
+    [ -n "$KOS_THEME_TZ" ] && timezone=$KOS_THEME_TZ
+
+    # Правки, сделанные через CLI уже после загрузки, важнее параметров
+    # ядра kos.theme.* (иначе kos daynight hour 19 не сработает в тестовом
+    # запуске с kos.theme.hour=9).
+    [ -f "$RUNTIME_CONF" ] && read_conf_file "$RUNTIME_CONF"
+
+    case "$mode" in auto|day|night|off) ;; *) mode=auto ;; esac
+
+    case "$hour_override" in
+        ''|auto) hour_override="" ;;
+        *[!0-9]*) hour_override="" ;;
+        *)
+            strip0 "$hour_override"; hour_override=$STRIP0
+            [ "$hour_override" -gt 23 ] && hour_override=""
+            ;;
+    esac
+
+    normalize_hex "$day_bg" "#0d0906"; day_bg=$NORM_HEX
+    normalize_hex "$day_panel" "#1a110b"; day_panel=$NORM_HEX
+    normalize_hex "$day_border" "#3a2819"; day_border=$NORM_HEX
+    normalize_hex "$day_accent" "#e0a97a"; day_accent=$NORM_HEX
+    normalize_hex "$day_text" "#eadccb"; day_text=$NORM_HEX
+    normalize_hex "$day_muted" "#a6927e"; day_muted=$NORM_HEX
+    normalize_hex "$night_bg" "#0a1018"; night_bg=$NORM_HEX
+    normalize_hex "$night_panel" "#121c2a"; night_panel=$NORM_HEX
+    normalize_hex "$night_border" "#263a52"; night_border=$NORM_HEX
+    normalize_hex "$night_accent" "#e8c9a8"; night_accent=$NORM_HEX
+    normalize_hex "$night_text" "#dbe7f5"; night_text=$NORM_HEX
+    normalize_hex "$night_muted" "#8fa3bd"; night_muted=$NORM_HEX
+    normalize_hex "$sun_morning" "#e8b56a"; sun_morning=$NORM_HEX
+    normalize_hex "$sun_evening" "#e07a45"; sun_evening=$NORM_HEX
+    normalize_hex "$moon" "#dbe7f5"; moon=$NORM_HEX
+}
+
+conf_stamp() {
+    s=""
+    for f in "$DEFAULT_CONF" "$USER_CONF" "$RUNTIME_CONF"; do
+        if [ -f "$f" ]; then
+            m=$(stat -c '%Y:%s' "$f" 2>/dev/null) || m="?"
+            s="$s$f:$m|"
+        else
+            s="$s$f:-|"
+        fi
+    done
+    CONF_STAMP=$s
+}
+
+maybe_load_config() {
+    conf_stamp
+    if [ "$CONF_STAMP" != "$LAST_CONF_STAMP" ]; then
+        load_config
+        LAST_CONF_STAMP=$CONF_STAMP
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Время и фаза суток.
+# ------------------------------------------------------------------------------
+compute_time() {
+    if [ -n "$hour_override" ]; then
+        HOUR=$hour_override
+        MIN=0
+    else
+        case "$timezone" in
+            ''|local)
+                set -- $(date '+%H %M' 2>/dev/null)
+                ;;
+            +*|-*)
+                off=$timezone
+                sign=${off%"${off#?}"}
+                rest=${off#?}
+                oh=${rest%%:*}
+                om=${rest#*:}
+                [ "$om" = "$rest" ] && om=0
+                strip0 "$oh"; oh=$STRIP0
+                strip0 "$om"; om=$STRIP0
+                offmin=$((oh * 60 + om))
+                [ "$sign" = "-" ] && offmin=$((-offmin))
+                epoch=$(date -u '+%s' 2>/dev/null)
+                [ -z "$epoch" ] && epoch=0
+                local_s=$(( (epoch + offmin * 60) % 86400 ))
+                [ "$local_s" -lt 0 ] && local_s=$((local_s + 86400))
+                set -- $((local_s / 3600)) $(( (local_s % 3600) / 60 ))
+                ;;
+            *)
+                out=$(TZ="$timezone" date '+%H %M' 2>/dev/null)
+                [ -n "$out" ] || out=$(date '+%H %M' 2>/dev/null)
+                set -- $out
+                ;;
+        esac
+        HOUR=${1:-0}
+        MIN=${2:-0}
+        strip0 "$HOUR"; HOUR=$STRIP0
+        strip0 "$MIN"; MIN=$STRIP0
+    fi
+    HM=$((HOUR * 60 + MIN))
+}
+
+compute_night() {
+    if [ "$mode" = "day" ] || [ "$mode" = "off" ]; then
+        NIGHT=0
+        PHASE=day
+        WALL_HOUR=12
+        return
+    fi
+    if [ "$mode" = "night" ]; then
+        NIGHT=1000
+        PHASE=night
+        WALL_HOUR=23
+        return
+    fi
+
+    # auto: 00–05 ночь, 05–06 рассвет, 06–17 день, 17–21 закат, 21–24 ночь.
+    WALL_HOUR=$HOUR
+    if [ "$HM" -lt 300 ]; then
+        NIGHT=1000
+    elif [ "$HM" -lt 360 ]; then
+        t=$(( (HM - 300) * 1000 / 60 ))
+        smooth1000 "$t"
+        NIGHT=$((1000 - SMOOTH))
+    elif [ "$HM" -lt 1020 ]; then
+        NIGHT=0
+    elif [ "$HM" -lt 1260 ]; then
+        t=$(( (HM - 1020) * 1000 / 240 ))
+        smooth1000 "$t"
+        NIGHT=$SMOOTH
+    else
+        NIGHT=1000
+    fi
+
+    if [ "$HM" -ge 360 ] && [ "$HM" -lt 720 ]; then
+        PHASE=morning
+    elif [ "$HM" -ge 720 ] && [ "$HM" -lt 1020 ]; then
+        PHASE=day
+    elif [ "$HM" -ge 1020 ] && [ "$HM" -lt 1260 ]; then
+        PHASE=evening
+    else
+        PHASE=night
+    fi
+}
+
+compute_sun_color() {
+    if [ "$mode" = "day" ] || [ "$mode" = "off" ]; then
+        SUN_HEX=$sun_morning
+        return
+    fi
+    if [ "$mode" = "night" ]; then
+        SUN_HEX=$sun_evening
+        return
+    fi
+    if [ "$HM" -le 300 ] || [ "$HM" -ge 1260 ]; then
+        SUN_HEX=$sun_evening
+    elif [ "$HM" -lt 420 ]; then
+        t=$(( (HM - 300) * 1000 / 120 ))
+        smooth1000 "$t"
+        mix_hex "$sun_evening" "$sun_morning" "$SMOOTH"
+        SUN_HEX=$MIX_HEX
+    elif [ "$HM" -le 1020 ]; then
+        SUN_HEX=$sun_morning
+    else
+        t=$(( (HM - 1020) * 1000 / 240 ))
+        smooth1000 "$t"
+        mix_hex "$sun_morning" "$sun_evening" "$SMOOTH"
+        SUN_HEX=$MIX_HEX
+    fi
+}
+
+compute_palette() {
+    mix_hex "$day_bg" "$night_bg" "$NIGHT"; BG=$MIX_HEX
+    mix_hex "$day_panel" "$night_panel" "$NIGHT"; PANEL=$MIX_HEX
+    mix_hex "$day_border" "$night_border" "$NIGHT"; BORDER=$MIX_HEX
+    mix_hex "$day_accent" "$night_accent" "$NIGHT"; ACCENT=$MIX_HEX
+    mix_hex "$day_text" "$night_text" "$NIGHT"; TEXT=$MIX_HEX
+    mix_hex "$day_muted" "$night_muted" "$NIGHT"; MUTED=$MIX_HEX
+
+    scale_hex "$BG" 62; BG_DEEP=$SCALE_HEX
+    mix_hex "$BG" "$PANEL" 500; PANEL_ALT=$MIX_HEX
+    mix_hex "$BG" "$MUTED" 550; DIM=$MIX_HEX
+    lighten_hex "$ACCENT" 22; ACCENT2=$LIGHT_HEX
+    lighten_hex "$TEXT" 35; TEXT_BRIGHT=$LIGHT_HEX
+    mix_hex "$BORDER" "$ACCENT" 180; BORDER_HI=$MIX_HEX
+    mix_hex "$ACCENT" "#c95a4a" 550; URGENT=$MIX_HEX
+
+    compute_sun_color
+    MOON=$moon
+
+    # Дневные/ночные вспомогательные цвета для двух тем foot.
+    mix_hex "$day_bg" "$day_muted" 550; DAY_DIM=$MIX_HEX
+    mix_hex "$night_bg" "$night_muted" 550; NIGHT_DIM=$MIX_HEX
+    lighten_hex "$day_text" 35; DAY_TEXT_BRIGHT=$LIGHT_HEX
+    lighten_hex "$night_text" 35; NIGHT_TEXT_BRIGHT=$LIGHT_HEX
+
+    # Текущая ANSI-палитра: интерполяция дневной и ночной таблиц.
+    i=0
+    while [ "$i" -lt 16 ]; do
+        eval "d=\$D_ANSI$i"; eval "n=\$N_ANSI$i"
+        mix_hex "$d" "$n" "$NIGHT"
+        eval "C_ANSI$i=\$MIX_HEX"
+        i=$((i + 1))
+    done
+    C_ANSI0=$BG
+    C_ANSI7=$TEXT
+    C_ANSI8=$DIM
+    C_ANSI15=$TEXT_BRIGHT
+}
+
+compute_all() {
+    compute_time
+    compute_night
+    # Квантуем ночную долю шагом 2%: закат обновляется примерно раз в 5 минут,
+    # а не каждые 20 секунд — Waybar и Sway не дёргаются зря.
+    NIGHT_Q=$(( (NIGHT + 10) / 20 * 20 ))
+    [ "$NIGHT_Q" -gt 1000 ] && NIGHT_Q=1000
+    NIGHT=$NIGHT_Q
+    compute_palette
+
+    WALLPAPER="$WALLPAPER_DIR/wallpaper-$(printf '%02d' "$WALL_HOUR").png"
+    [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
+
+    # Подпись палитры: не включает час и обои, чтобы днём не перезагружать
+    # Waybar/Sway каждый час. Обои сравниваются отдельно.
+    SIG="$mode|$timezone|$hour_override|$NIGHT|$PHASE|$day_bg$day_panel$day_border$day_accent$day_text$day_muted|$night_bg$night_panel$night_border$night_accent$night_text$night_muted|$sun_morning$sun_evening$moon"
+}
+
+# ------------------------------------------------------------------------------
+# Генерация файлов темы.
+# ------------------------------------------------------------------------------
+emit_color() { # $1 имя, $2 hex
+    hex2rgb "$2"
+    printf 'KOS_%s=%s\nKOS_%s_RGB="%d;%d;%d"\n' "$1" "$2" "$1" "$HR" "$HG" "$HB"
+}
+
+write_theme_env() {
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    tmp="$THEME_ENV.tmp.$$"
+    {
+        echo "# kOS — текущая тема. Сгенерировано kos-daynight; не редактировать."
+        echo "# Настройки: $USER_CONF (по умолчанию $DEFAULT_CONF)"
+        echo "KOS_MODE=$mode"
+        echo "KOS_PHASE=$PHASE"
+        echo "KOS_HOUR=$HOUR"
+        echo "KOS_MIN=$MIN"
+        echo "KOS_NIGHT=$NIGHT"
+        echo "KOS_TIMEZONE=$timezone"
+        echo "KOS_WALLPAPER=$WALLPAPER"
+        emit_color BG "$BG"
+        emit_color BG_DEEP "$BG_DEEP"
+        emit_color PANEL "$PANEL"
+        emit_color PANEL_ALT "$PANEL_ALT"
+        emit_color BORDER "$BORDER"
+        emit_color BORDER_HI "$BORDER_HI"
+        emit_color ACCENT "$ACCENT"
+        emit_color ACCENT2 "$ACCENT2"
+        emit_color TEXT "$TEXT"
+        emit_color TEXT_BRIGHT "$TEXT_BRIGHT"
+        emit_color MUTED "$MUTED"
+        emit_color DIM "$DIM"
+        emit_color URGENT "$URGENT"
+        emit_color SUN "$SUN_HEX"
+        emit_color MOON "$MOON"
+        i=0
+        while [ "$i" -lt 16 ]; do
+            eval "c=\$C_ANSI$i"
+            hex2rgb "$c"
+            printf 'KOS_ANSI%d=%s\nKOS_ANSI%d_RGB="%d;%d;%d"\n' "$i" "$c" "$i" "$HR" "$HG" "$HB"
+            i=$((i + 1))
+        done
+    } > "$tmp"
+    mv "$tmp" "$THEME_ENV"
+}
+
+write_sway_colors() {
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    tmp="$SWAY_COLORS.tmp.$$"
+    {
+        echo "# kOS — цвета рамок Sway. Сгенерировано kos-daynight."
+        echo "client.focused          $BORDER $BG_DEEP $TEXT_BRIGHT $ACCENT $BORDER"
+        echo "client.focused_inactive $PANEL $BG_DEEP $MUTED $PANEL $PANEL"
+        echo "client.unfocused        $PANEL_ALT $BG_DEEP $MUTED $PANEL_ALT $PANEL_ALT"
+        echo "client.urgent           $URGENT $BG_DEEP $TEXT_BRIGHT $URGENT $URGENT"
+    } > "$tmp"
+    mv "$tmp" "$SWAY_COLORS"
+}
+
+render_waybar() {
+    mkdir -p "$WAYBAR_DIR" 2>/dev/null
+    for name in config style.css bottom.json bottom.css sidebar.json sidebar.css; do
+        src="$WAYBAR_TEMPLATES/$name"
+        [ -f "$src" ] || continue
+        tmp="$WAYBAR_DIR/$name.tmp.$$"
+        sed \
+            -e "s|@BG@|$BG|g" \
+            -e "s|@BG_DEEP@|$BG_DEEP|g" \
+            -e "s|@PANEL@|$PANEL|g" \
+            -e "s|@PANEL_ALT@|$PANEL_ALT|g" \
+            -e "s|@BORDER@|$BORDER|g" \
+            -e "s|@BORDER_HI@|$BORDER_HI|g" \
+            -e "s|@ACCENT@|$ACCENT|g" \
+            -e "s|@ACCENT2@|$ACCENT2|g" \
+            -e "s|@TEXT@|$TEXT|g" \
+            -e "s|@TEXT_BRIGHT@|$TEXT_BRIGHT|g" \
+            -e "s|@MUTED@|$MUTED|g" \
+            -e "s|@DIM@|$DIM|g" \
+            -e "s|@URGENT@|$URGENT|g" \
+            "$src" > "$tmp" && mv "$tmp" "$WAYBAR_DIR/$name"
+    done
+}
+
+foot_alpha() { # $1 файл -> FOOT_ALPHA
+    FOOT_ALPHA=1.0
+    [ -f "$1" ] || return 0
+    a=$(awk '/^\[colors/{f=1;next} /^\[/{f=0} f && /^alpha=/{sub(/^alpha=/,""); print; exit}' "$1" 2>/dev/null)
+    [ -n "$a" ] && FOOT_ALPHA=$a
+}
+
+foot_colors_section() { # $1 секция $2 bg $3 text $4 accent $5 dim $6 text_bright $7 префикс $8 alpha
+    sec=$1; fbg=$2; ffg=$3; facc=$4; fdim=$5; fbright=$6; pfx=$7; falpha=$8
+    echo "[$sec]"
+    echo "alpha=$falpha"
+    echo "background=${fbg#\#}"
+    echo "foreground=${ffg#\#}"
+    echo "cursor=${facc#\#} ${fbg#\#}"
+    echo "selection-foreground=${fbg#\#}"
+    echo "selection-background=${facc#\#}"
+    echo "regular0=${fbg#\#}"
+    i=1
+    while [ "$i" -le 6 ]; do
+        eval "c=\${${pfx}_ANSI$i}"
+        echo "regular$i=${c#\#}"
+        i=$((i + 1))
+    done
+    echo "regular7=${ffg#\#}"
+    echo "bright0=${fdim#\#}"
+    i=1
+    while [ "$i" -le 6 ]; do
+        eval "c=\${${pfx}_ANSI$((i + 8))}"
+        echo "bright$i=${c#\#}"
+        i=$((i + 1))
+    done
+    echo "bright7=${fbright#\#}"
+}
+
+render_foot_one() { # $1 имя конфига (foot/dash/panel/bar/menu)
+    name=$1
+    src="$FOOT_TEMPLATES/$name.ini"
+    [ -f "$src" ] || return 0
+    dst="$FOOT_DIR/$name.ini"
+    tmp="$dst.tmp.$$"
+    # Всё до секции цветов ([colors...]) берём из шаблона.
+    awk '/^\[colors/{exit} {print}' "$src" > "$tmp"
+    foot_alpha "$src"
+    if [ "$name" = "foot" ]; then
+        # Пользовательский терминал: два слота foot — день и ночь.
+        # SIGUSR1 включает [colors-dark] (день), SIGUSR2 — [colors-light] (ночь).
+        if [ "$NIGHT" -ge 500 ]; then
+            awk -v ins="initial-color-theme=light" '
+                { print }
+                /^\[main\]/ && !done { print ins; done=1 }
+            ' "$tmp" > "$tmp.2" && mv "$tmp.2" "$tmp"
+        fi
+        foot_colors_section colors-dark "$day_bg" "$day_text" "$day_accent" "$DAY_DIM" "$DAY_TEXT_BRIGHT" D "$FOOT_ALPHA" >> "$tmp"
+        echo "" >> "$tmp"
+        foot_colors_section colors-light "$night_bg" "$night_text" "$night_accent" "$NIGHT_DIM" "$NIGHT_TEXT_BRIGHT" N "$FOOT_ALPHA" >> "$tmp"
+    else
+        # Виджеты: обе секции одинаковые — текущая плавная палитра.
+        foot_colors_section colors-dark "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA" >> "$tmp"
+        echo "" >> "$tmp"
+        foot_colors_section colors-light "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA" >> "$tmp"
+    fi
+    mv "$tmp" "$dst"
+}
+
+render_foot() {
+    mkdir -p "$FOOT_DIR" 2>/dev/null
+    for name in foot dash panel bar menu; do
+        render_foot_one "$name"
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Применение: обои и перезагрузка интерфейса.
+# ------------------------------------------------------------------------------
+set_wallpaper() {
+    [ -n "$KOS_THEME_NO_WALLPAPER" ] && return 0
+    [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
+    pids=$(pidof wbg 2>/dev/null)
+    [ -n "$pids" ] && kill $pids 2>/dev/null
+    if command -v wbg >/dev/null 2>&1; then
+        setsid wbg -s "$WALLPAPER" >/dev/null 2>&1 &
+    elif command -v swaybg >/dev/null 2>&1; then
+        setsid swaybg -i "$WALLPAPER" -m fill >/dev/null 2>&1 &
+    fi
+}
+
+reload_waybar() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    pids=$(pidof waybar 2>/dev/null)
+    if [ -n "$pids" ]; then
+        # Каждый экземпляр запущен через dbus-run-session (свой сеансовый
+        # D-Bus), поэтому SIGUSR2 перезагружает CSS/JSON на месте, не роняя
+        # остальные панели. После перезагрузки arrange_widgets возвращает
+        # плавающим виджетам их координаты.
+        kill -USR2 $pids 2>/dev/null
+        sleep 0.6
+        count=$(pidof waybar 2>/dev/null | wc -w)
+        [ "$count" -ge 3 ] && return 0
+        # Если экземпляр всё же упал (например, запущен без своего D-Bus) —
+        # перезапускаем все три панели.
+        kill $(pidof waybar 2>/dev/null) 2>/dev/null
+        sleep 0.4
+    fi
+    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/config" -s "$WAYBAR_DIR/style.css" >/dev/null 2>&1 &
+    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/bottom.json" -s "$WAYBAR_DIR/bottom.css" >/dev/null 2>&1 &
+    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/sidebar.json" -s "$WAYBAR_DIR/sidebar.css" >/dev/null 2>&1 &
+}
+
+reload_sway() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    if command -v swaymsg >/dev/null 2>&1; then
+        swaymsg reload >/dev/null 2>&1
+    fi
+}
+
+reload_foot() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    pids=$(pidof foot 2>/dev/null)
+    [ -z "$pids" ] && return 0
+    if [ "$NIGHT" -ge 500 ]; then
+        kill -USR2 $pids 2>/dev/null
+    else
+        kill -USR1 $pids 2>/dev/null
+    fi
+}
+
+arrange_widgets() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    [ -x /usr/bin/kos-arrange-once ] || return 0
+    # Waybar при перезагрузке CSS заново резервирует полосы, и Sway
+    # пересчитывает рабочую область — возвращаем виджетам их координаты.
+    sleep 0.5
+    KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+}
+
+log_apply() {
+    msg="$(date '+%H:%M:%S') theme: mode=$mode phase=$PHASE hour=$HOUR night=$NIGHT wallpaper=$(basename "$WALLPAPER")"
+    echo "$msg" >> "$LOG" 2>/dev/null
+    [ -w /dev/ttyS0 ] && echo "kOS $msg" > /dev/ttyS0 2>/dev/null
+}
+
+render_only() {
+    load_config
+    compute_all
+    write_theme_env
+    write_sway_colors
+    render_waybar
+    render_foot
+}
+
+apply_all() {
+    load_config
+    compute_all
+    write_theme_env
+    write_sway_colors
+    render_waybar
+    render_foot
+    set_wallpaper
+    reload_waybar
+    reload_sway
+    reload_foot
+    arrange_widgets
+    printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null
+    log_apply
+}
+
+run_daemon() {
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    if [ -f "$PIDFILE" ]; then
+        old=$(cat "$PIDFILE" 2>/dev/null)
+        if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+            echo "kos-daynight: уже запущен (pid $old)" >&2
+            exit 0
+        fi
+    fi
+    echo $$ > "$PIDFILE"
+    : > "$LOG" 2>/dev/null
+    trap 'rm -f "$PIDFILE"; exit 0' TERM INT
+
+    LAST_CONF_STAMP=""
+    last_sig=""
+    last_wall=""
+    first=1
+    while :; do
+        maybe_load_config
+        compute_all
+        if [ -f "$SIGFILE" ]; then
+            applied_sig=$(cat "$SIGFILE" 2>/dev/null)
+            [ "$applied_sig" = "$SIG" ] && last_sig=$SIG
+        fi
+        if [ "$SIG" != "$last_sig" ]; then
+            write_theme_env
+            write_sway_colors
+            render_waybar
+            render_foot
+            # На первом проходе Sway ещё выполняет exec из своего конфига:
+            # swaymsg reload заставил бы его пропустить waybar/foot/wbg.
+            if [ "$first" = "0" ]; then
+                reload_waybar
+                reload_sway
+                reload_foot
+                arrange_widgets
+            fi
+            last_sig=$SIG
+            printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null
+            log_apply
+        elif [ "$WALLPAPER" != "$last_wall" ]; then
+            # Сменился только час (обои) — палитра та же, перезагрузка не нужна.
+            write_theme_env
+        fi
+        if [ "$WALLPAPER" != "$last_wall" ]; then
+            set_wallpaper
+            last_wall=$WALLPAPER
+        fi
+        first=0
+        sleep 20
+    done
+}
+
+# ------------------------------------------------------------------------------
+# CLI.
+# ------------------------------------------------------------------------------
+valid_mode() {
+    case "$1" in auto|day|night|off) return 0 ;; *) return 1 ;; esac
+}
+
+valid_timezone() {
+    tz=$1
+    case "$tz" in
+        ''|local|UTC) return 0 ;;
+        +[0-9][0-9]:[0-9][0-9]|-[0-9][0-9]:[0-9][0-9]) return 0 ;;
+        +[0-9][0-9][0-9][0-9]|-[0-9][0-9][0-9][0-9]) return 0 ;;
+        [A-Za-z]*)
+            case "$tz" in *[!A-Za-z0-9_+/-]*) return 1 ;; esac
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+valid_hour() {
+    case "$1" in ''|auto) return 0 ;; esac
+    case "$1" in *[!0-9]*) return 1 ;; esac
+    strip0 "$1"; vh=$STRIP0
+    [ "$vh" -ge 0 ] && [ "$vh" -le 23 ]
+}
+
+cmdline_has_key() { # $1 ключ (mode|timezone|hour)
+    [ -r /proc/cmdline ] || return 1
+    grep -q "kos\.theme\.$1=" /proc/cmdline 2>/dev/null
+}
+
+runtime_set() { # $1 ключ, $2 значение — только если ключ задан в cmdline
+    cmdline_has_key "$1" || return 0
+    f=$RUNTIME_CONF
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    tmp="$f.tmp.$$"
+    if [ -f "$f" ]; then
+        grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+    else
+        : > "$tmp"
+    fi
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    mv "$tmp" "$f"
+}
+
+runtime_unset() { # $1 ключ
+    f=$RUNTIME_CONF
+    [ -f "$f" ] || return 0
+    tmp="$f.tmp.$$"
+    grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+    mv "$tmp" "$f"
+}
+
+conf_set() { # $1 ключ, $2 значение
+    f=$USER_CONF
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    tmp="$f.tmp.$$"
+    if [ -f "$f" ]; then
+        grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+    else
+        {
+            echo "# kOS — пользовательская тема «день/ночь»."
+            echo "# Меняйте через: kos daynight set <ключ> <значение>"
+        } > "$tmp"
+    fi
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    mv "$tmp" "$f"
+    sync 2>/dev/null || true
+    runtime_set "$1" "$2"
+}
+
+conf_unset() { # $1 ключ
+    f=$USER_CONF
+    [ -f "$f" ] || return 0
+    tmp="$f.tmp.$$"
+    grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+    mv "$tmp" "$f"
+    sync 2>/dev/null || true
+    runtime_unset "$1"
+}
+
+conf_reset_all() {
+    f=$USER_CONF
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    tmp="$f.tmp.$$"
+    {
+        echo "# kOS — пользовательская тема «день/ночь»."
+        echo "# Значения по умолчанию — в /etc/kos/theme.conf."
+    } > "$tmp"
+    mv "$tmp" "$f"
+    sync 2>/dev/null || true
+    rm -f "$RUNTIME_CONF"
+}
+
+is_color_key() {
+    case "$1" in
+        day_bg|day_panel|day_border|day_accent|day_text|day_muted|\
+        night_bg|night_panel|night_border|night_accent|night_text|night_muted|\
+        sun_morning|sun_evening|moon) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+get_key_value() { # $1 ключ -> KEY_VALUE
+    case "$1" in
+        mode) KEY_VALUE=$mode ;;
+        timezone) KEY_VALUE=$timezone ;;
+        hour) KEY_VALUE=${hour_override:-auto} ;;
+        day_bg) KEY_VALUE=$day_bg ;;
+        day_panel) KEY_VALUE=$day_panel ;;
+        day_border) KEY_VALUE=$day_border ;;
+        day_accent) KEY_VALUE=$day_accent ;;
+        day_text) KEY_VALUE=$day_text ;;
+        day_muted) KEY_VALUE=$day_muted ;;
+        night_bg) KEY_VALUE=$night_bg ;;
+        night_panel) KEY_VALUE=$night_panel ;;
+        night_border) KEY_VALUE=$night_border ;;
+        night_accent) KEY_VALUE=$night_accent ;;
+        night_text) KEY_VALUE=$night_text ;;
+        night_muted) KEY_VALUE=$night_muted ;;
+        sun_morning) KEY_VALUE=$sun_morning ;;
+        sun_evening) KEY_VALUE=$sun_evening ;;
+        moon) KEY_VALUE=$moon ;;
+        *) KEY_VALUE="" ;;
+    esac
+}
+
+cmd_status() {
+    load_config
+    compute_all
+    echo "kOS — тема «день/ночь»"
+    echo "  Режим:        $mode"
+    echo "  Часовой пояс: $timezone (сейчас $(printf '%02d:%02d' "$HOUR" "$MIN"))"
+    echo "  Фаза:         $PHASE (ночь ${NIGHT}‰)"
+    echo "  Обои:         $WALLPAPER"
+    echo "  Конфиг:       $USER_CONF"
+    echo "  По умолчанию: $DEFAULT_CONF"
+    echo "  Палитра:      bg $BG  panel $PANEL  border $BORDER"
+    echo "                accent $ACCENT  text $TEXT  muted $MUTED"
+    echo "  Светила:      солнце $SUN_HEX  луна $MOON"
+    [ -n "$hour_override" ] && echo "  Подмена часа: $hour_override (тест/скриншоты)"
+}
+
+cmd_list() {
+    load_config
+    for k in mode timezone hour day_bg day_panel day_border day_accent day_text day_muted \
+             night_bg night_panel night_border night_accent night_text night_muted \
+             sun_morning sun_evening moon; do
+        get_key_value "$k"
+        printf '%s=%s\n' "$k" "$KEY_VALUE"
+    done
+}
+
+cmd_set() {
+    skey=$1
+    sval=$2
+    if [ -z "$skey" ] || [ -z "$sval" ]; then
+        echo "Использование: kos daynight set <ключ> <значение>" >&2
+        exit 2
+    fi
+    case "$skey" in
+        mode)
+            valid_mode "$sval" || { echo "Режим должен быть auto|day|night|off" >&2; exit 2; }
+            conf_set mode "$sval"
+            ;;
+        timezone)
+            valid_timezone "$sval" || { echo "Часовой пояс: Asia/Yekaterinburg или +05:00" >&2; exit 2; }
+            conf_set timezone "$sval"
+            ;;
+        hour)
+            valid_hour "$sval" || { echo "Час: 0..23 или auto" >&2; exit 2; }
+            if [ -z "$sval" ] || [ "$sval" = "auto" ]; then
+                conf_unset hour
+            else
+                strip0 "$sval"; hh=$STRIP0
+                conf_set hour "$hh"
+            fi
+            ;;
+        *)
+            if is_color_key "$skey"; then
+                normalize_hex "$sval" ""
+                if [ -z "$NORM_HEX" ]; then
+                    echo "Цвет должен быть в формате #rrggbb" >&2
+                    exit 2
+                fi
+                conf_set "$skey" "$NORM_HEX"
+            else
+                echo "Неизвестный ключ: $skey" >&2
+                echo "Ключи: mode, timezone, hour, day_*, night_*, sun_morning, sun_evening, moon" >&2
+                exit 2
+            fi
+            ;;
+    esac
+    apply_all
+    echo "Сохранено: $skey=$sval"
+    echo "Тема применена: режим $mode, фаза $PHASE, обои $(basename "$WALLPAPER")"
+}
+
+cmd_get() {
+    key=$1
+    [ -z "$key" ] && { echo "Использование: kos daynight get <ключ>" >&2; exit 2; }
+    load_config
+    get_key_value "$key"
+    if [ -z "$KEY_VALUE" ] && ! is_color_key "$key" && [ "$key" != "mode" ] && [ "$key" != "timezone" ] && [ "$key" != "hour" ]; then
+        echo "Неизвестный ключ: $key" >&2
+        exit 2
+    fi
+    echo "$KEY_VALUE"
+}
+
+cmd_reset() {
+    if [ -n "$1" ]; then
+        conf_unset "$1"
+        echo "Сброшено: $1"
+    else
+        conf_reset_all
+        echo "Сброшены все пользовательские настройки темы"
+    fi
+    apply_all
+}
+
+cmd_hour() {
+    if [ -z "$1" ]; then
+        load_config
+        echo "${hour_override:-auto}"
+        return
+    fi
+    if [ "$1" = "auto" ] || [ "$1" = "off" ]; then
+        conf_unset hour
+        apply_all
+        echo "Подмена часа выключена (auto)"
+        return
+    fi
+    valid_hour "$1" || { echo "Час: 0..23 или auto" >&2; exit 2; }
+    strip0 "$1"; hh=$STRIP0
+    conf_set hour "$hh"
+    apply_all
+    echo "Подмена часа: $hh (тест/скриншоты; сброс: kos daynight hour auto)"
+}
+
+cmd_config() {
+    echo "user=$USER_CONF"
+    echo "default=$DEFAULT_CONF"
+    echo "run=$RUN_DIR"
+    echo "wallpapers=$WALLPAPER_DIR"
+}
+
+usage() {
+    cat <<'EOF'
+kOS — тема «день/ночь»
+
+  kos daynight status                 текущее состояние и цвета
+  kos daynight mode [auto|day|night|off]
+  kos daynight timezone [Asia/Yekaterinburg|+05:00]
+  kos daynight set <ключ> <значение>  изменить цвет/режим/пояс
+  kos daynight get <ключ>             показать значение
+  kos daynight list                   все ключи и значения (key=value)
+  kos daynight reset [ключ]           сбросить пользовательские настройки
+  kos daynight hour [0..23|auto]      подмена часа для теста/скриншотов
+  kos daynight apply                  пересчитать и применить сейчас
+  kos daynight config                 пути конфигов
+
+Ключи цветов: day_bg, day_panel, day_border, day_accent, day_text, day_muted,
+night_bg, night_panel, night_border, night_accent, night_text, night_muted,
+sun_morning, sun_evening, moon (формат #rrggbb).
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# Точка входа.
+# ------------------------------------------------------------------------------
+case "$1" in
+    --render|render)
+        render_only
+        ;;
+    --apply|apply)
+        apply_all
+        ;;
+    run|daemon|"")
+        run_daemon
+        ;;
+    status)
+        cmd_status
+        ;;
+    mode)
+        if [ -z "$2" ]; then
+            load_config
+            echo "$mode"
+        else
+            valid_mode "$2" || { echo "Режим должен быть auto|day|night|off" >&2; exit 2; }
+            conf_set mode "$2"
+            apply_all
+            echo "Режим: $2"
+        fi
+        ;;
+    timezone|tz)
+        if [ -z "$2" ]; then
+            load_config
+            echo "$timezone"
+        else
+            valid_timezone "$2" || { echo "Часовой пояс: Asia/Yekaterinburg или +05:00" >&2; exit 2; }
+            conf_set timezone "$2"
+            apply_all
+            echo "Часовой пояс: $2"
+        fi
+        ;;
+    set)
+        cmd_set "$2" "$3"
+        ;;
+    get)
+        cmd_get "$2"
+        ;;
+    list)
+        cmd_list
+        ;;
+    reset)
+        cmd_reset "$2"
+        ;;
+    hour)
+        cmd_hour "$2"
+        ;;
+    config)
+        cmd_config
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        echo "kos-daynight: неизвестная команда '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

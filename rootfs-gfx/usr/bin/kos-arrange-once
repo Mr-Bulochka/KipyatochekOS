@@ -55,32 +55,45 @@ CAL_Y=100
 CAL_W=340
 CAL_H=300
 
-move() { swaymsg "[app_id=\"$1\"] move absolute position $2 $3" >/dev/null 2>&1; }
-size() { swaymsg "[app_id=\"$1\"] resize set $2 $3" >/dev/null 2>&1; }
-
-move kos-dash "$DASH_X" "$DASH_Y"
-size kos-dash "$DASH_W" "$DASH_H"
-
-move kos-fetch "$FETCH_X" "$FETCH_Y"
-size kos-fetch "$FETCH_W" "$FETCH_H"
-
-move kos-sys "$SYS_X" "$SYS_Y"
-size kos-sys "$SYS_W" "$SYS_H"
-
-move kos-menu "$MENU_X" "$MENU_Y"
-size kos-menu "$MENU_W" "$MENU_H"
-
-move kos-games "$MENU_X" "$MENU_Y"
-size kos-games "$MENU_W" "$MENU_H"
+# Виджеты живут на 1:home, а move absolute position переносит плавающее
+# окно на активный стол. Поэтому одним вызовом swaymsg переключаемся на
+# 1:home, раскладываем и возвращаемся обратно: Sway применяет всю цепочку
+# одной транзакцией, без промежуточного кадра.
+CUR_WS=$(swaymsg -t get_workspaces -r 2>/dev/null | awk '
+    /^    "name":/ { gsub(/.*"name": "/, ""); gsub(/".*/, ""); name=$0 }
+    /^    "focused": true/ { print name; exit }
+')
+[ -z "$CUR_WS" ] && CUR_WS="1:home"
 
 # Окно игры kOS Snake (800x600) — по центру экрана.
 SNAKE_X=$(( (W - 800) / 2 ))
 SNAKE_Y=$(( (H - 600) / 2 ))
-move kos-snake "$SNAKE_X" "$SNAKE_Y"
 
-move kos-cal "$CAL_X" "$CAL_Y"
-size kos-cal "$CAL_W" "$CAL_H"
+CMD=""
+if [ "$CUR_WS" != "1:home" ]; then
+    CMD="workspace 1:home; "
+fi
+CMD="${CMD}[app_id=\"kos-dash\"] move absolute position $DASH_X $DASH_Y; "
+CMD="${CMD}[app_id=\"kos-dash\"] resize set $DASH_W $DASH_H; "
+CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "
+CMD="${CMD}[app_id=\"kos-fetch\"] resize set $FETCH_W $FETCH_H; "
+CMD="${CMD}[app_id=\"kos-sys\"] move absolute position $SYS_X $SYS_Y; "
+CMD="${CMD}[app_id=\"kos-sys\"] resize set $SYS_W $SYS_H; "
+CMD="${CMD}[app_id=\"kos-menu\"] move absolute position $MENU_X $MENU_Y; "
+CMD="${CMD}[app_id=\"kos-menu\"] resize set $MENU_W $MENU_H; "
+CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y; "
+CMD="${CMD}[app_id=\"kos-games\"] resize set $MENU_W $MENU_H; "
+CMD="${CMD}[app_id=\"kos-snake\"] move absolute position $SNAKE_X $SNAKE_Y; "
+CMD="${CMD}[app_id=\"kos-cal\"] move absolute position $CAL_X $CAL_Y; "
+CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H"
+if [ "$CUR_WS" != "1:home" ]; then
+    CMD="$CMD; workspace \"$CUR_WS\""
+fi
+swaymsg "$CMD" >/dev/null 2>&1
 
 # Свести курсор с сайдбара в пустую зону: иначе на старте подсвечивается
 # пункт под неподвижным указателем (выглядит как лишний выбранный пункт).
-swaymsg seat - cursor set $((W - 120)) $((H - 150)) >/dev/null 2>&1
+# При перекладывании после смены темы курсор не трогаем.
+if [ -z "$KOS_ARRANGE_KEEP_CURSOR" ]; then
+    swaymsg seat - cursor set $((W - 120)) $((H - 150)) >/dev/null 2>&1
+fi

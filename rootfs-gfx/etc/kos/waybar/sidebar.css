@@ -14,6 +14,7 @@ window#waybar {
 #custom-side-term,
 #custom-side-files,
 #custom-side-web,
+#custom-side-games,
 #custom-side-settings,
 #custom-side-solitaire,
 #custom-side-trash,
@@ -34,7 +35,7 @@ window#waybar {
 }
 
 #custom-side-home {
-    color: #e8c9a8;
+    color: #f1e8dd;
     background: transparent;
     border-left: 3px solid #e0a97a;
     border-radius: 0;
@@ -44,10 +45,11 @@ window#waybar {
 #custom-side-term:hover,
 #custom-side-files:hover,
 #custom-side-web:hover,
+#custom-side-games:hover,
 #custom-side-settings:hover,
 #custom-side-solitaire:hover,
 #custom-side-trash:hover,
 #custom-side-doom:hover {
-    color: #efb185;
+    color: #e7bc97;
     background-color: #1a110b;
 }

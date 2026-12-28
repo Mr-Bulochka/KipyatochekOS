@@ -16,8 +16,9 @@ if (-not (Test-Path $list)) {
     if ($LASTEXITCODE -ne 0) { throw "apkfetch failed" }
 }
 
-Write-Host "[kOS] wallpaper + kOSb assets..." -ForegroundColor Cyan
+Write-Host "[kOS] wallpaper + theme assets..." -ForegroundColor Cyan
 python (Join-Path $me 'gen_wallpaper.py') | Out-Null
+python (Join-Path $me 'gen_theme_assets.py') | Out-Null
 python (Join-Path $me 'gen_cup.py') | Out-Null
 
 # Число пакетов для системной панели и fetch: apk-база в live-системе не

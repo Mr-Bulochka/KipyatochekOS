@@ -8,7 +8,11 @@ BOTTOM_PAT='foot .*-a kos-bottom'
 if pgrep -f "$BOTTOM_PAT" >/dev/null 2>&1; then
     pkill -f "$BOTTOM_PAT" 2>/dev/null
 else
-    setsid foot -a kos-bottom -e /usr/bin/kos-bottom >/dev/null 2>&1 &
+    if [ -x /usr/bin/kos-term ]; then
+        setsid /usr/bin/kos-term -a kos-bottom -e /usr/bin/kos-bottom >/dev/null 2>&1 &
+    else
+        setsid foot -a kos-bottom -e /usr/bin/kos-bottom >/dev/null 2>&1 &
+    fi
     sleep 0.5
     /usr/bin/kos-arrange
 fi

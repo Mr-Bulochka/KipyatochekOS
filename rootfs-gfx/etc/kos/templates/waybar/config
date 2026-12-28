@@ -1,0 +1,46 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 32,
+  "spacing": 0,
+  "modules-left": ["custom/logo", "custom/termbox"],
+  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power"],
+
+  "custom/logo": {
+    "format": "<span foreground='@TEXT_BRIGHT@' weight='bold'>kOS</span>",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"1:home\""
+  },
+
+  "custom/termbox": {
+    "format": "&gt;_",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
+  },
+
+  "custom/ip": {
+    "exec": "/usr/bin/kos-ip",
+    "interval": 10,
+    "format": "\uF1EB",
+    "tooltip": true
+  },
+
+  "custom/volume": {
+    "format": "\uF028",
+    "tooltip": "Звук",
+    "on-click": "amixer set Master toggle"
+  },
+
+  "custom/clock": {
+    "exec": "/usr/bin/kos-clock",
+    "interval": 20,
+    "format": "{}",
+    "tooltip": false
+  },
+
+  "custom/power": {
+    "format": "<span foreground='@ACCENT@'>●</span>",
+    "tooltip": "Выход",
+    "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
+  }
+}

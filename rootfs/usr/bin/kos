@@ -31,7 +31,14 @@ kOS — команды
   kos whoami                  кто ты в системе
   kos info                    информация о kOS
   kos files [path]            список файлов
-  kos theme [mint|dark|alert] сменить/показать тему
+  kos theme [mint|dark|alert] сменить/показать старую тему
+  kos daynight status         тема «день/ночь»: режим, фаза, цвета
+  kos daynight mode auto|day|night|off
+  kos daynight timezone Asia/Yekaterinburg|+05:00
+  kos daynight set <ключ> <значение>  свой цвет/режим/пояс
+  kos daynight list           все ключи и значения
+  kos daynight reset [ключ]   сбросить пользовательские настройки
+  kos daynight hour 0..23|auto  подмена часа для теста
   kos preset list             список пресетов
   kos preset apply <name>     применить пресет
   kos preset super            применить СУПЕР-пресет
@@ -56,6 +63,10 @@ EOF
         echo "Ядро: $(uname -r)"
         echo "Хост: $(hostname)"
         echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
+        if [ -f /run/kos/theme.env ]; then
+            . /run/kos/theme.env
+            echo "День/ночь: $KOS_MODE, фаза $KOS_PHASE (ночь ${KOS_NIGHT}‰)"
+        fi
         echo "Диск: $(mount 2>/dev/null | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live')"
         ;;
     files)
@@ -68,13 +79,39 @@ EOF
                 sync
                 echo "Тема: $1"
                 ;;
+            auto|day|night|off)
+                if [ -x /usr/bin/kos-daynight ]; then
+                    /usr/bin/kos-daynight mode "$1"
+                else
+                    echo "kos-daynight недоступен в этой сборке"
+                fi
+                ;;
+            set|get|list|status|reset|timezone|hour)
+                if [ -x /usr/bin/kos-daynight ]; then
+                    sub="$1"; shift
+                    /usr/bin/kos-daynight "$sub" "$@"
+                else
+                    echo "kos-daynight недоступен в этой сборке"
+                fi
+                ;;
             "")
                 echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
+                if [ -x /usr/bin/kos-daynight ]; then
+                    /usr/bin/kos-daynight status
+                fi
                 ;;
             *)
-                echo "kos theme mint|dark|alert"
+                echo "kos theme mint|dark|alert|auto|day|night|off"
+                echo "kos theme set <ключ> <значение>  (подробнее: kos daynight help)"
                 ;;
         esac
+        ;;
+    daynight)
+        if [ -x /usr/bin/kos-daynight ]; then
+            exec /usr/bin/kos-daynight "$@"
+        else
+            echo "kos-daynight недоступен в этой сборке"
+        fi
         ;;
     preset)
         case "$1" in

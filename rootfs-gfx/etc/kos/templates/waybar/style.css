@@ -1,0 +1,53 @@
+/* kOS — верхняя панель: знак kOS, терминал в рамке, тихие иконки. */
+* {
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 13px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: @BG@;
+    color: @TEXT@;
+    border-bottom: 1px solid @BORDER@;
+}
+
+#custom-logo {
+    padding: 0 10px 0 16px;
+    font-size: 16px;
+    color: @TEXT_BRIGHT@;
+}
+
+#custom-termbox {
+    color: @ACCENT@;
+    background: @PANEL@;
+    border: 1px solid @BORDER@;
+    border-radius: 6px;
+    padding: 1px 9px;
+    margin: 5px 0 5px 2px;
+    font-size: 13px;
+}
+
+#custom-termbox:hover {
+    color: @ACCENT2@;
+    border-color: @BORDER_HI@;
+}
+
+#custom-ip,
+#custom-volume,
+#custom-clock,
+#custom-power {
+    color: @MUTED@;
+    padding: 0 12px;
+}
+
+#custom-power {
+    color: @ACCENT@;
+    padding-right: 16px;
+}
+
+#custom-ip:hover,
+#custom-volume:hover,
+#custom-clock:hover,
+#custom-power:hover {
+    color: @ACCENT2@;
+}

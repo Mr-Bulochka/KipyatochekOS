@@ -7,8 +7,11 @@
 //
 // Это порт rootfs-gfx/usr/bin/kos-fetch с shell на Rust: тот же вывод,
 // те же ANSI-цвета и то же поведение (включая exec /bin/sh в конце).
+// Цвета читаются из /run/kos/theme.env (демон kos-daynight), поэтому fetch
+// меняется вместе с темой «день/ночь».
 // ==============================================================================
 
+use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
@@ -16,13 +19,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-const MINT: &str = "\x1b[38;2;217;139;95m";
-const MINT2: &str = "\x1b[1;38;2;239;177;133m";
-const CREAM: &str = "\x1b[38;2;234;220;203m";
-const MUTE: &str = "\x1b[38;2;166;146;126m";
-const DIM: &str = "\x1b[38;2;95;76;62m";
 const RST: &str = "\x1b[0m";
-
 const TERM: &str = "xterm-256color";
 
 #[repr(C)]
@@ -134,10 +131,65 @@ fn sway_version() -> String {
     }
 }
 
-fn push_row(right: &mut Vec<String>, label: &str, value: &str) {
+// ------------------------------------------------------------------------------
+// Тема: читаем /run/kos/theme.env, который пишет демон kos-daynight.
+// ------------------------------------------------------------------------------
+struct Palette {
+    mint: String,
+    mint2: String,
+    cream: String,
+    mute: String,
+    dim: String,
+    bg_deep: String,
+    panel: String,
+    phase: String,
+}
+
+fn env_value(text: &str, key: &str) -> Option<String> {
+    let needle = format!("{}=", key);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(&needle) {
+            let value = rest.trim().trim_matches('"').trim_matches('\'');
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn rgb_or(text: &str, key: &str, fallback: &str) -> String {
+    env_value(text, key).unwrap_or_else(|| fallback.to_string())
+}
+
+impl Palette {
+    fn load() -> Palette {
+        let path = env::var("KOS_THEME_ENV").unwrap_or_else(|_| "/run/kos/theme.env".to_string());
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let accent = rgb_or(&text, "KOS_ACCENT_RGB", "224;169;122");
+        let accent2 = rgb_or(&text, "KOS_ACCENT2_RGB", "231;188;151");
+        let text_rgb = rgb_or(&text, "KOS_TEXT_RGB", "234;220;203");
+        let muted = rgb_or(&text, "KOS_MUTED_RGB", "166;146;126");
+        let dim = rgb_or(&text, "KOS_DIM_RGB", "97;84;72");
+        let bg_deep = rgb_or(&text, "KOS_BG_DEEP_RGB", "8;5;3");
+        let panel = rgb_or(&text, "KOS_PANEL_RGB", "26;17;11");
+        let phase = env_value(&text, "KOS_PHASE").unwrap_or_else(|| "day".to_string());
+        Palette {
+            mint: format!("\x1b[38;2;{}m", accent),
+            mint2: format!("\x1b[1;38;2;{}m", accent2),
+            cream: format!("\x1b[38;2;{}m", text_rgb),
+            mute: format!("\x1b[38;2;{}m", muted),
+            dim: format!("\x1b[38;2;{}m", dim),
+            bg_deep: format!("\x1b[48;2;{}m", bg_deep),
+            panel: format!("\x1b[48;2;{}m", panel),
+            phase,
+        }
+    }
+}
+
+fn push_row(right: &mut Vec<String>, label: &str, value: &str, pal: &Palette) {
     right.push(format!(
         " {}{:<11}{} {}{}{}",
-        MINT, label, RST, CREAM, value, RST
+        pal.mint, label, RST, pal.cream, value, RST
     ));
 }
 
@@ -146,6 +198,7 @@ fn main() {
     thread::sleep(Duration::from_secs(2));
 
     let (rows, cols) = terminal_size();
+    let pal = Palette::load();
 
     let kernel = kernel_release();
     let uptime = uptime();
@@ -160,40 +213,45 @@ fn main() {
     // атрибутов внутри вкладки сбросил бы фон, поэтому фон задаём явно и не
     // сбрасываем до конца строки.
     out.push_str("\x1b[?25l\x1b[?7l");
-    out.push_str("\x1b[48;2;8;5;3m\x1b[2K\x1b[H");
-    out.push_str(&format!("  {}>_", MINT));
+    out.push_str(&format!("{}\x1b[2J\x1b[H", pal.bg_deep));
+    out.push_str(&format!("  {}>_", pal.mint));
     out.push_str(&format!(
-        "\x1b[48;2;26;17;11m  {}kOS@desktop: ~  {}\u{00d7} ",
-        CREAM, MUTE
+        "{}  {}kOS@desktop: ~  {}\u{00d7} ",
+        pal.panel, pal.cream, pal.mute
     ));
-    out.push_str("\x1b[48;2;8;5;3m +");
+    out.push_str(&format!("{} +", pal.bg_deep));
     if cols >= 44 {
         out.push_str(&format!(
             "\x1b[{}G{}\u{2014}  \u{25a1}  \u{2715}{}",
             cols - 11,
-            MUTE,
+            pal.mute,
             RST
         ));
     }
     out.push('\n');
-    out.push_str(&format!("\x1b[48;2;8;5;3m\x1b[2K\n{}", RST));
+    out.push_str(&format!("{}\x1b[2K\n{}", pal.bg_deep, RST));
 
     // --- значения -------------------------------------------------------------
     let mut right: Vec<String> = Vec::new();
-    right.push(format!(" {}{}{}", MINT2, "kOS@desktop", RST));
-    right.push(format!(" {}------------{}", DIM, RST));
+    right.push(format!(" {}{}{}", pal.mint2, "kOS@desktop", RST));
+    right.push(format!(" {}------------{}", pal.dim, RST));
 
-    push_row(&mut right, "OS:", "KipyatochekOS 0.1.0a");
-    push_row(&mut right, "Kernel:", &kernel);
-    push_row(&mut right, "Uptime:", &uptime);
-    push_row(&mut right, "Packages:", &format!("{} (apk)", packages));
-    push_row(&mut right, "Shell:", "ash");
-    push_row(&mut right, "Resolution:", &format!("{}x{}", w, h));
-    push_row(&mut right, "DE:", "Sway");
-    push_row(&mut right, "WM:", &format!("Sway {}", sway_ver));
-    push_row(&mut right, "Theme:", "kOS coffee");
-    push_row(&mut right, "Icons:", "Nerd Font");
-    push_row(&mut right, "Font:", "CaskaydiaCove NF 11");
+    push_row(&mut right, "OS:", "KipyatochekOS 0.1.0a", &pal);
+    push_row(&mut right, "Kernel:", &kernel, &pal);
+    push_row(&mut right, "Uptime:", &uptime, &pal);
+    push_row(&mut right, "Packages:", &format!("{} (apk)", packages), &pal);
+    push_row(&mut right, "Shell:", "ash", &pal);
+    push_row(&mut right, "Resolution:", &format!("{}x{}", w, h), &pal);
+    push_row(&mut right, "DE:", "Sway", &pal);
+    push_row(&mut right, "WM:", &format!("Sway {}", sway_ver), &pal);
+    push_row(
+        &mut right,
+        "Theme:",
+        &format!("kOS ({})", pal.phase),
+        &pal,
+    );
+    push_row(&mut right, "Icons:", "Nerd Font", &pal);
+    push_row(&mut right, "Font:", "CaskaydiaCove NF 11", &pal);
 
     // --- две колонки: чашка слева, fetch справа -------------------------------
     let cup_raw = fs::read_to_string("/etc/kos/ascii/cup-mini.txt").unwrap_or_default();
@@ -214,7 +272,7 @@ fn main() {
         let rl = right.get(i).map(String::as_str).unwrap_or("");
         // Блок чашки (сдвиг 5 + арт 11 = 16 колонок) печатаем в поле 21:
         // 5 + 11 + 5 — арт визуально по центру поля.
-        out.push_str(&format!("{}{:<21}{}  {}\n", MINT, cell, RST, rl));
+        out.push_str(&format!("{}{:<21}{}  {}\n", pal.mint, cell, RST, rl));
     }
 
     // Подтянуть приглашение к низу окна.

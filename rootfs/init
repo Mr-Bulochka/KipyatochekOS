@@ -135,6 +135,11 @@ if [ -n "$PERSIST" ]; then
     # Пасхалка «Косынка»: включение ярлыка в сайдбаре живёт на диске.
     [ -f /persist/solitaire ] || echo off > /persist/solitaire
     ln -sf /persist/solitaire /run/kos/solitaire
+    # Пользовательский конфиг темы «день/ночь»: при первом запуске копируем
+    # значения по умолчанию, дальше пользователь меняет его через kos daynight.
+    if [ -f /etc/kos/theme.conf ] && [ ! -f /persist/kos-theme.conf ]; then
+        cp /etc/kos/theme.conf /persist/kos-theme.conf 2>/dev/null
+    fi
     # Конфиг СУПЕР-пресета тоже переживает перезагрузку.
     [ -f /persist/superpreset.conf ] && ln -sf /persist/superpreset.conf /etc/kos/superpreset.conf
     # Счётчик загрузок — живое доказательство, что диск пишется.

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+# ==============================================================================
+# kOS — модель темы «день/ночь» для сборки (обои и статические CSS).
+# ==============================================================================
+# В образе нет Python, поэтому рантайм-демон kos-daynight повторяет те же
+# формулы на shell. Этот файл — источник правды для генераторов на этапе
+# сборки: build/gen_wallpaper.py и build/gen_theme_assets.py.
+#
+# Ключевые точки суток:
+#   00:00–05:00  ночь (лунная палитра, луна в небе)
+#   05:00–06:00  рассвет (плавный переход ночь -> день, солнце встаёт)
+#   06:00–17:00  утро и день (тёплая кофейная палитра, солнце высоко)
+#   17:00–21:00  вечер (солнце садится, палитра плавно уходит в холодную)
+#   21:00–24:00  ночь
+# ==============================================================================
+
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DEFAULT_CONF = os.path.join(ROOT, "rootfs-gfx", "etc", "kos", "theme.conf")
+
+# Значения по умолчанию совпадают с rootfs-gfx/etc/kos/theme.conf.
+DEFAULTS = {
+    "mode": "auto",
+    "timezone": "Asia/Yekaterinburg",
+    "day_bg": "#0d0906",
+    "day_panel": "#1a110b",
+    "day_border": "#3a2819",
+    "day_accent": "#e0a97a",
+    "day_text": "#eadccb",
+    "day_muted": "#a6927e",
+    "night_bg": "#0a1018",
+    "night_panel": "#121c2a",
+    "night_border": "#263a52",
+    "night_accent": "#e8c9a8",
+    "night_text": "#dbe7f5",
+    "night_muted": "#8fa3bd",
+    "sun_morning": "#e8b56a",
+    "sun_evening": "#e07a45",
+    "moon": "#dbe7f5",
+}
+
+COLOR_KEYS = (
+    "day_bg", "day_panel", "day_border", "day_accent", "day_text", "day_muted",
+    "night_bg", "night_panel", "night_border", "night_accent", "night_text",
+    "night_muted", "sun_morning", "sun_evening", "moon",
+)
+
+# Высота солнца по часам: утром/днём высоко (0.34–0.40), к вечеру к
+# горизонту (0.62), но выше волн (они начинаются с 0.69).
+SUN_Y_KEYS = (
+    (5.0, 0.62), (6.0, 0.40), (9.0, 0.36), (12.0, 0.34),
+    (15.0, 0.36), (17.0, 0.40), (19.0, 0.51), (21.0, 0.62),
+)
+MOON_Y = 0.36
+
+
+def parse_hex(value, fallback=(0, 0, 0)):
+    """'#rrggbb' или 'rrggbb' -> (r, g, b)."""
+    s = str(value).strip().lstrip("#")
+    if len(s) != 6:
+        return fallback
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def to_hex(rgb):
+    r, g, b = (max(0, min(255, int(round(c)))) for c in rgb)
+    return "#%02x%02x%02x" % (r, g, b)
+
+
+def mix(a, b, t):
+    """Линейная интерполяция двух RGB-цветов, t в 0..1."""
+    return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+
+
+def scale(c, k):
+    return tuple(v * k for v in c)
+
+
+def lighten(c, k):
+    return tuple(v + (255 - v) * k for v in c)
+
+
+def smoothstep(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def read_conf(path=None):
+    """Читает key=value из theme.conf; значения по умолчанию — DEFAULTS."""
+    conf = dict(DEFAULTS)
+    path = path or DEFAULT_CONF
+    if not os.path.exists(path):
+        return conf
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if key in conf:
+                conf[key] = value
+    return conf
+
+
+def night_amount(hour):
+    """Доля ночной палитры 0..1 для часа 0..24 (плавные переходы)."""
+    h = hour % 24.0
+    if h < 5.0 or h >= 21.0:
+        return 1.0
+    if h < 6.0:
+        return 1.0 - smoothstep(h - 5.0)
+    if h < 17.0:
+        return 0.0
+    return smoothstep((h - 17.0) / 4.0)
+
+
+def phase_for(hour):
+    h = hour % 24.0
+    if 6.0 <= h < 12.0:
+        return "morning"
+    if 12.0 <= h < 17.0:
+        return "day"
+    if 17.0 <= h < 21.0:
+        return "evening"
+    return "night"
+
+
+def interp_keys(keys, hour):
+    if hour <= keys[0][0]:
+        return keys[0][1]
+    if hour >= keys[-1][0]:
+        return keys[-1][1]
+    for (h0, v0), (h1, v1) in zip(keys, keys[1:]):
+        if h0 <= hour <= h1:
+            t = (hour - h0) / (h1 - h0)
+            return v0 + (v1 - v0) * smoothstep(t)
+    return keys[-1][1]
+
+
+def sun_y(hour):
+    """Высота центра солнца (доля высоты) или None, если солнце не видно."""
+    h = hour % 24.0
+    if h < 5.0 or h >= 21.0:
+        return None
+    return interp_keys(SUN_Y_KEYS, h)
+
+
+def sun_alpha(hour):
+    h = hour % 24.0
+    if h < 5.0 or h >= 21.0:
+        return 0.0
+    if h < 5.5:
+        return (h - 5.0) / 0.5
+    if h > 20.5:
+        return (21.0 - h) / 0.5
+    return 1.0
+
+
+def moon_alpha(hour):
+    h = hour % 24.0
+    if 5.5 <= h < 20.5:
+        return 0.0
+    if 20.5 <= h < 21.0:
+        return (h - 20.5) / 0.5
+    if 5.0 <= h < 5.5:
+        return (5.5 - h) / 0.5
+    return 1.0
+
+
+def sun_color(hour, conf):
+    """Утром янтарное солнце, к вечеру — оранжево-терракотовый закат."""
+    morning = parse_hex(conf["sun_morning"], (232, 181, 106))
+    evening = parse_hex(conf["sun_evening"], (224, 122, 69))
+    h = hour % 24.0
+    keys = ((5.0, evening), (7.0, morning), (17.0, morning), (21.0, evening))
+    if h <= keys[0][0] or h >= keys[-1][0]:
+        return evening
+    for (h0, c0), (h1, c1) in zip(keys, keys[1:]):
+        if h0 <= h <= h1:
+            return mix(c0, c1, smoothstep((h - h0) / (h1 - h0)))
+    return morning
+
+
+def palette_at(hour, conf=None):
+    """Все цвета темы для заданного часа (0..24)."""
+    conf = conf or read_conf()
+    n = night_amount(hour)
+
+    day = {k: parse_hex(conf["day_" + k]) for k in ("bg", "panel", "border", "accent", "text", "muted")}
+    night = {k: parse_hex(conf["night_" + k]) for k in ("bg", "panel", "border", "accent", "text", "muted")}
+
+    bg = mix(day["bg"], night["bg"], n)
+    panel = mix(day["panel"], night["panel"], n)
+    border = mix(day["border"], night["border"], n)
+    accent = mix(day["accent"], night["accent"], n)
+    text = mix(day["text"], night["text"], n)
+    muted = mix(day["muted"], night["muted"], n)
+
+    # Волны: днём тёплые коричневые, ночью — голубые. Считаем от границ и
+    # текста, чтобы палитра оставалась согласованной при смене цветов.
+    day_wave_far = mix(day["bg"], day["border"], 0.45)
+    day_wave_near = day["border"]
+    day_wave_hi = mix(day["border"], day["accent"], 0.25)
+    night_wave_far = mix(night["bg"], night["border"], 0.45)
+    night_wave_near = night["border"]
+    night_wave_hi = mix(night["border"], night["text"], 0.25)
+
+    sun = sun_color(hour, conf)
+    moon = parse_hex(conf["moon"], (219, 231, 245))
+
+    return {
+        "night": n,
+        "bg": bg,
+        "bg_deep": scale(bg, 0.62),
+        "panel": panel,
+        "panel_alt": mix(bg, panel, 0.5),
+        "border": border,
+        "border_hi": mix(border, accent, 0.18),
+        "accent": accent,
+        "accent2": lighten(accent, 0.22),
+        "text": text,
+        "text_bright": lighten(text, 0.35),
+        "muted": muted,
+        "dim": mix(bg, muted, 0.55),
+        "urgent": mix(accent, (201, 90, 74), 0.55),
+        "wave_far": mix(day_wave_far, night_wave_far, n),
+        "wave_near": mix(day_wave_near, night_wave_near, n),
+        "wave_hi": mix(day_wave_hi, night_wave_hi, n),
+        "sun": sun,
+        "sun_halo": mix(bg, sun, 0.24),
+        "moon": moon,
+        "moon_halo": mix(bg, moon, 0.18),
+    }
+
+
+def palette_hex(hour, conf=None):
+    """То же, но цвета в #rrggbb — удобно для CSS-шаблонов."""
+    pal = palette_at(hour, conf)
+    return {k: (to_hex(v) if isinstance(v, tuple) else v) for k, v in pal.items()}

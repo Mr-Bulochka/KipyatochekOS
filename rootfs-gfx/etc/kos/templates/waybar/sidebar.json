@@ -1,0 +1,78 @@
+{
+  "layer": "top",
+  "position": "left",
+  "width": 150,
+  "spacing": 0,
+  "margin-top": 20,
+  "margin-bottom": 52,
+  "exclusive": false,
+  "modules-left": [
+    "custom/side-home",
+    "custom/side-term",
+    "custom/side-files",
+    "custom/side-web",
+    "custom/side-games",
+    "custom/side-settings",
+    "custom/side-solitaire",
+    "custom/side-trash",
+    "custom/side-doom"
+  ],
+
+  "custom/side-home": {
+    "format": "\uF015   Дом",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"1:home\""
+  },
+
+  "custom/side-term": {
+    "format": "\uF120   Терминал",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
+  },
+
+  "custom/side-files": {
+    "format": "\uF07B   Файлы",
+    "tooltip": false,
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+  },
+
+  "custom/side-web": {
+    "format": "\uF0AC   Браузер",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+  },
+
+  "custom/side-games": {
+    "format": "\uF11B   Игры",
+    "tooltip": false,
+    "on-click": "/usr/bin/kos-games-toggle"
+  },
+
+  "custom/side-settings": {
+    "format": "\uF013   Настройки",
+    "tooltip": false,
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
+  },
+
+  "custom/side-solitaire": {
+    "exec": "/usr/bin/kos-side-solitaire",
+    "interval": 2,
+    "format": "{}",
+    "tooltip": false,
+    "on-click": "swaymsg exec /usr/bin/kos-solitaire"
+  },
+
+  "custom/side-trash": {
+    "format": "\uF1F8   Корзина",
+    "tooltip": false,
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+  },
+
+  "custom/side-doom": {
+    "exec": "/usr/bin/kos-doom-side",
+    "return-type": "json",
+    "interval": 1,
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"7:games\", exec /usr/bin/kos-doom"
+  }
+}

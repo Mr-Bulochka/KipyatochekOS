@@ -1,0 +1,47 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — общие цвета темы для скриптов. Подключать: . /usr/bin/kos-theme-env
+# ==============================================================================
+# Демон kos-daynight пишет текущую палитру в /run/kos/theme.env. Если файла
+# ещё нет (например, до старта демона), остаются значения по умолчанию —
+# дневная кофейная палитра.
+# ==============================================================================
+
+[ -f /run/kos/theme.env ] && . /run/kos/theme.env
+
+: "${KOS_MODE:=auto}"
+: "${KOS_PHASE:=day}"
+: "${KOS_HOUR:=12}"
+: "${KOS_NIGHT:=0}"
+: "${KOS_WALLPAPER:=/etc/kos/wallpaper.png}"
+
+: "${KOS_BG:=#0d0906}"
+: "${KOS_BG_RGB:=13;9;6}"
+: "${KOS_BG_DEEP:=#080503}"
+: "${KOS_BG_DEEP_RGB:=8;5;3}"
+: "${KOS_PANEL:=#1a110b}"
+: "${KOS_PANEL_RGB:=26;17;11}"
+: "${KOS_PANEL_ALT:=#130d08}"
+: "${KOS_PANEL_ALT_RGB:=19;13;8}"
+: "${KOS_BORDER:=#3a2819}"
+: "${KOS_BORDER_RGB:=58;40;25}"
+: "${KOS_BORDER_HI:=#583f2a}"
+: "${KOS_BORDER_HI_RGB:=88;63;42}"
+: "${KOS_ACCENT:=#e0a97a}"
+: "${KOS_ACCENT_RGB:=224;169;122}"
+: "${KOS_ACCENT2:=#e7bc97}"
+: "${KOS_ACCENT2_RGB:=231;188;151}"
+: "${KOS_TEXT:=#eadccb}"
+: "${KOS_TEXT_RGB:=234;220;203}"
+: "${KOS_TEXT_BRIGHT:=#f1e8dd}"
+: "${KOS_TEXT_BRIGHT_RGB:=241;232;221}"
+: "${KOS_MUTED:=#a6927e}"
+: "${KOS_MUTED_RGB:=166;146;126}"
+: "${KOS_DIM:=#615448}"
+: "${KOS_DIM_RGB:=97;84;72}"
+: "${KOS_URGENT:=#d37e60}"
+: "${KOS_URGENT_RGB:=211;126;96}"
+: "${KOS_SUN:=#e8b56a}"
+: "${KOS_SUN_RGB:=232;181;106}"
+: "${KOS_MOON:=#dbe7f5}"
+: "${KOS_MOON_RGB:=219;231;245}"

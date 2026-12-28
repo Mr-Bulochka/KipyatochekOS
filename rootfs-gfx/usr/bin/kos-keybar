@@ -10,12 +10,17 @@
 export TERM=xterm-256color
 printf '\033[?25l\033[?7l'
 
-MUTE=$(printf '\033[38;2;166;146;126m')
-ACC=$(printf '\033[38;2;217;139;95m')
-RST=$(printf '\033[0m')
+# Цвета — из /run/kos/theme.env (см. kos-theme-env).
+. /usr/bin/kos-theme-env
 
 left=' Super+1..6 ws | Super+hjkl focus | Super+Shift+hjkl move | Super+q close | Super+space menu | Super+Return term | Super+b web'
 while :; do
+    # Перечитываем тему на каждом кадре: демон мог сменить день на ночь.
+    . /usr/bin/kos-theme-env
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    ACC=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
+    RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_BG_RGB")
+
     cols=$(stty size 2>/dev/null | cut -d' ' -f2)
     [ -z "$cols" ] && cols=80
 
@@ -23,7 +28,7 @@ while :; do
     pad=$((cols - ${#left} - ${#right}))
     [ "$pad" -lt 1 ] && pad=1
 
-    printf '\033[2K\r%s%s%*s%s%s%s' \
-        "$MUTE" "$left" "$pad" "" "$ACC" "$right" "$RST"
+    printf '\033[48;2;%sm\033[2K\r%s%s%*s%s%s%s' \
+        "$KOS_BG_RGB" "$MUTE" "$left" "$pad" "" "$ACC" "$right" "$RST"
     sleep 5
 done

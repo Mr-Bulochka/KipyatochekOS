@@ -7,7 +7,7 @@
   "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power"],
 
   "custom/logo": {
-    "format": "<span foreground='#f6ecdf' weight='bold'>kOS</span>",
+    "format": "<span foreground='#f1e8dd' weight='bold'>kOS</span>",
     "tooltip": false,
     "on-click": "swaymsg workspace \"1:home\""
   },
@@ -15,7 +15,7 @@
   "custom/termbox": {
     "format": "&gt;_",
     "tooltip": false,
-    "on-click": "swaymsg workspace \"2:term\", exec foot"
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
 
   "custom/ip": {

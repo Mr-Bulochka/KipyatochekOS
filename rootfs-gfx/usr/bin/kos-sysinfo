@@ -3,8 +3,12 @@
 # kOS — информация о системе
 # ==============================================================================
 
-clear
-printf '\n  \033[1;32mkOS\033[0m (KipyatochekOS)\n\n'
+. /usr/bin/kos-theme-env
+ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_BG_RGB")
+printf '\033[48;2;%sm\033[2J\033[H' "$KOS_BG_RGB"
+printf '\n  %sKOS%s (KipyatochekOS)\n\n' "$ACC" "$RST"
 printf '  Ядро:        %s\n' "$(uname -r)"
 printf '  Хост:        %s\n' "$(hostname)"
 printf '  Аптайм:      %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
@@ -13,5 +17,5 @@ printf '  Тема:        %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)
 printf '  Диск:        %s\n' "$(mount | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live, без диска')"
 printf '  Sway:        %s\n' "$(sway --version 2>/dev/null | head -n 1)"
 printf '  Chromium:    %s\n' "$(chromium --version 2>/dev/null)"
-printf '\n  \033[2mВсё ещё кипяток.\033[0m\n\n  Enter — закрыть'
+printf '\n  %sВсё ещё кипяток.%s\n\n  Enter — закрыть' "$MUTE" "$RST"
 read x

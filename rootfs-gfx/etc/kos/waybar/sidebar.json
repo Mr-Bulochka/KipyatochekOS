@@ -27,13 +27,13 @@
   "custom/side-term": {
     "format": "\uF120   Терминал",
     "tooltip": false,
-    "on-click": "swaymsg workspace \"2:term\", exec foot"
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
 
   "custom/side-files": {
     "format": "\uF07B   Файлы",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
 
   "custom/side-web": {
@@ -51,7 +51,7 @@
   "custom/side-settings": {
     "format": "\uF013   Настройки",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"6:sys\", exec foot -e /usr/bin/kos-settings"
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
   },
 
   "custom/side-solitaire": {
@@ -65,7 +65,7 @@
   "custom/side-trash": {
     "format": "\uF1F8   Корзина",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"4:files\", exec foot -e /usr/bin/kos-files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
 
   "custom/side-doom": {

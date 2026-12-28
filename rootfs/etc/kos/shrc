@@ -13,11 +13,20 @@
 # kos-fetch уже нарисовал приветствие и просит не стирать его (KOS_KEEP=1).
 [ -n "$KOS_KEEP" ] || printf '\033[2J\033[H'
 
+# Тема «день/ночь»: цвета приглашения и фона терминала из /run/kos/theme.env.
+[ -f /usr/bin/kos-theme-env ] && . /usr/bin/kos-theme-env
+
+# OSC 10/11/12 сообщают foot текущие цвет текста, фона и курсора. Так уже
+# открытые терминалы меняют палитру при смене дня/ночи без перезапуска.
+if [ -t 1 ] && [ "$TERM" != "linux" ]; then
+    printf '\033]10;%s\007\033]11;%s\007\033]12;%s\007' \
+        "${KOS_TEXT:-#eadccb}" "${KOS_BG:-#0d0906}" "${KOS_ACCENT:-#e0a97a}"
+fi
+
 # Фирменное приглашение и привычные алиасы.
-# Тёплые цвета: терракота #d98b5f на имени, приглушённый #a6927e на пути.
-KOS_ACCENT=$(printf '\033[38;2;217;139;95m')
-KOS_MUTE=$(printf '\033[38;2;166;146;126m')
+KOS_ACCENT_FG=$(printf '\033[38;2;%sm' "${KOS_ACCENT_RGB:-224;169;122}")
+KOS_MUTE_FG=$(printf '\033[38;2;%sm' "${KOS_MUTED_RGB:-166;146;126}")
 KOS_RST=$(printf '\033[0m')
-export PS1="${KOS_ACCENT}kOS@desktop${KOS_RST} ${KOS_MUTE}~${KOS_RST}]\$ "
+export PS1="${KOS_ACCENT_FG}kOS@desktop${KOS_RST} ${KOS_MUTE_FG}~${KOS_RST}]\$ "
 alias ls='ls --color=auto'
 alias ll='ls -la'

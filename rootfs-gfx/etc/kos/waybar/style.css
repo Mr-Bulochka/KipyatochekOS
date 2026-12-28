@@ -8,13 +8,13 @@
 window#waybar {
     background: #0d0906;
     color: #eadccb;
-    border-bottom: 1px solid #2a1d13;
+    border-bottom: 1px solid #3a2819;
 }
 
 #custom-logo {
     padding: 0 10px 0 16px;
     font-size: 16px;
-    color: #f6ecdf;
+    color: #f1e8dd;
 }
 
 #custom-termbox {
@@ -28,8 +28,8 @@ window#waybar {
 }
 
 #custom-termbox:hover {
-    color: #efb185;
-    border-color: #543a24;
+    color: #e7bc97;
+    border-color: #583f2a;
 }
 
 #custom-ip,
@@ -49,5 +49,5 @@ window#waybar {
 #custom-volume:hover,
 #custom-clock:hover,
 #custom-power:hover {
-    color: #efb185;
+    color: #e7bc97;
 }

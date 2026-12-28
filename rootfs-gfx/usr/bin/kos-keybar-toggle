@@ -8,7 +8,9 @@ KEYBAR_PAT='foot .*-a kos-keybar'
 if pgrep -f "$KEYBAR_PAT" >/dev/null 2>&1; then
     pkill -f "$KEYBAR_PAT" 2>/dev/null
 else
-    setsid foot -c /etc/xdg/foot/bar.ini -a kos-keybar -e /usr/bin/kos-keybar >/dev/null 2>&1 &
+    FOOT_DIR=/run/kos/foot
+[ -f "$FOOT_DIR/bar.ini" ] || FOOT_DIR=/etc/xdg/foot
+setsid foot -c "$FOOT_DIR/bar.ini" -a kos-keybar -e /usr/bin/kos-keybar >/dev/null 2>&1 &
     sleep 0.4
     /usr/bin/kos-arrange-once
 fi

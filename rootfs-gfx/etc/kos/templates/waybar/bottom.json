@@ -1,0 +1,59 @@
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 60,
+  "spacing": 0,
+  "margin-bottom": 16,
+  "modules-left": [],
+  "modules-center": [
+    "custom/dock-term",
+    "custom/dock-files",
+    "custom/dock-web",
+    "custom/dock-games",
+    "custom/dock-settings",
+    "custom/dock-power"
+  ],
+  "modules-right": ["custom/card"],
+
+  "custom/dock-term": {
+    "format": "\uF120",
+    "tooltip": "Терминал",
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
+  },
+
+  "custom/dock-files": {
+    "format": "\uF07B",
+    "tooltip": "Файлы",
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+  },
+
+  "custom/dock-web": {
+    "format": "\uF0AC",
+    "tooltip": "Браузер",
+    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+  },
+
+  "custom/dock-games": {
+    "format": "\uF11B",
+    "tooltip": "Игры",
+    "on-click": "/usr/bin/kos-games-toggle"
+  },
+
+  "custom/dock-settings": {
+    "format": "\uF013",
+    "tooltip": "Настройки",
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
+  },
+
+  "custom/dock-power": {
+    "format": "\uF011",
+    "tooltip": "Выход",
+    "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
+  },
+
+  "custom/card": {
+    "format": "<span foreground='@ACCENT@'>\uF0F4</span>  <span foreground='@TEXT@'>kOS</span>\n<span foreground='@MUTED@'>Всё ещё кипяток.</span>",
+    "tooltip": false,
+    "on-click": "swaymsg workspace \"1:home\""
+  }
+}

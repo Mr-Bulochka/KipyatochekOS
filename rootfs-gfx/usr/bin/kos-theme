@@ -1,19 +1,41 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — смена темы
+# kOS — смена темы (TUI)
+# ==============================================================================
+# Основная тема — «день/ночь» (kos-daynight): auto/day/night/off. Старые
+# пресеты mint/dark/alert оставлены для совместимости с /run/kos/theme.
 # ==============================================================================
 
+. /usr/bin/kos-theme-env
+ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+RST=$(printf '\033[0m')
+
 clear
-printf '\n  \033[1;32mkOS\033[0m — тема\n\n'
-printf '  [1] mint   (по умолчанию)\n'
-printf '  [2] dark\n'
-printf '  [3] alert\n\n  > '
+printf '\n  %skOS%s — тема\n\n' "$ACC" "$RST"
+if [ -f /run/kos/theme.env ]; then
+    . /run/kos/theme.env
+    printf '  Сейчас: %s%s%s, фаза %s%s%s (ночь %s‰)\n\n' \
+        "$TXT" "$KOS_MODE" "$RST" "$TXT" "$KOS_PHASE" "$RST" "$KOS_NIGHT"
+fi
+printf '  %s[1]%s auto   — по местному времени\n' "$ACC" "$RST"
+printf '  %s[2]%s day    — всегда день\n' "$ACC" "$RST"
+printf '  %s[3]%s night  — всегда ночь\n' "$ACC" "$RST"
+printf '  %s[4]%s off    — смена выключена\n' "$ACC" "$RST"
+printf '  %s[5]%s mint   — старая тема\n' "$MUTE" "$RST"
+printf '  %s[6]%s dark\n' "$MUTE" "$RST"
+printf '  %s[7]%s alert\n\n  > ' "$MUTE" "$RST"
 k=$(/usr/bin/kos-readkey)
 case "$k" in
-    1) echo mint  > /run/kos/theme ;;
-    2) echo dark  > /run/kos/theme ;;
-    3) echo alert > /run/kos/theme ;;
+    1) /usr/bin/kos-daynight mode auto ;;
+    2) /usr/bin/kos-daynight mode day ;;
+    3) /usr/bin/kos-daynight mode night ;;
+    4) /usr/bin/kos-daynight mode off ;;
+    5) echo mint  > /run/kos/theme; echo "Тема: mint" ;;
+    6) echo dark  > /run/kos/theme; echo "Тема: dark" ;;
+    7) echo alert > /run/kos/theme; echo "Тема: alert" ;;
 esac
 sync
-printf '\n\n  Тема: %s\n\n  Enter — закрыть' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+printf '\n\n  Enter — закрыть'
 read x

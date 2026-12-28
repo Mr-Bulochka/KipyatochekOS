@@ -45,8 +45,12 @@ while :; do
     case "$theme" in
         dark)  accent="#8ab4ff" ;;
         alert) accent="#ff5555" ;;
-        *)     accent="#d98b5f" ;;
+        *)     accent="#e0a97a" ;;
     esac
+    if [ -f /run/kos/theme.env ]; then
+        . /run/kos/theme.env
+        accent=${KOS_ACCENT:-$accent}
+    fi
 
     cpu_color="#8a8a8a"
     [ "$cpu" -ge 80 ] && cpu_color="#ff5555"

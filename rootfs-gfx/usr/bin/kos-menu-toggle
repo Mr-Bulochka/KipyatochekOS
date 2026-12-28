@@ -11,7 +11,9 @@ if pgrep -f "$MENU_PAT" >/dev/null 2>&1; then
     exit 0
 fi
 
-setsid foot -c /etc/xdg/foot/menu.ini -a kos-menu -e /usr/bin/kos-menu >/dev/null 2>&1 &
+FOOT_DIR=/run/kos/foot
+[ -f "$FOOT_DIR/menu.ini" ] || FOOT_DIR=/etc/xdg/foot
+setsid foot -c "$FOOT_DIR/menu.ini" -a kos-menu -e /usr/bin/kos-menu >/dev/null 2>&1 &
 sleep 0.4
 /usr/bin/kos-arrange-once
 # Поднять меню над прозрачным окном чашки: Sway может оставить его ниже,

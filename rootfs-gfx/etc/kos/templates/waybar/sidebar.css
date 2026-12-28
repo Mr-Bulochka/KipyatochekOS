@@ -1,0 +1,55 @@
+/* kOS — левый сайдбар: тонкие иконки, тёплый активный пункт. */
+* {
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 13px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: transparent;
+    color: @MUTED@;
+}
+
+#custom-side-home,
+#custom-side-term,
+#custom-side-files,
+#custom-side-web,
+#custom-side-games,
+#custom-side-settings,
+#custom-side-solitaire,
+#custom-side-trash,
+#custom-side-doom {
+    padding: 8px 12px;
+    margin: 2px 8px;
+    border-radius: 6px;
+    color: @MUTED@;
+    background: transparent;
+    border-left: 3px solid transparent;
+}
+
+/* Пасхалка Doom: пиксельная иконка Doomguy и подпись. Иконку рисует
+   kos-doom-side полублоками в цветах темы (doom-mint/dark/alert). */
+#custom-side-doom {
+    padding: 4px 8px;
+    color: @MUTED@;
+}
+
+#custom-side-home {
+    color: @TEXT_BRIGHT@;
+    background: transparent;
+    border-left: 3px solid @ACCENT@;
+    border-radius: 0;
+}
+
+#custom-side-home:hover,
+#custom-side-term:hover,
+#custom-side-files:hover,
+#custom-side-web:hover,
+#custom-side-games:hover,
+#custom-side-settings:hover,
+#custom-side-solitaire:hover,
+#custom-side-trash:hover,
+#custom-side-doom:hover {
+    color: @ACCENT2@;
+    background-color: @PANEL@;
+}
