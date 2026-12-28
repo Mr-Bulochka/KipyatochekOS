@@ -39,6 +39,7 @@ ROOTS = [
     "font-terminus",               # консольный шрифт с кириллицей (TUI, загрузка)
     "seatd", "libinput", "udev",   # udev = eudev, нужен libinput/wlroots
     "capitaine-cursors",           # нормальный курсор мыши (в Alpine нет темы по умолчанию)
+    "sdl2",                        # игры kOS (косынка) — окно, ввод, рисование
 ]
 
 

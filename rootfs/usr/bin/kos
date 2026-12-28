@@ -44,6 +44,7 @@ kOS — команды
   kos reboot | kos poweroff   перезагрузка / выключение
   kos coffee                  ASCII-чашка
   kos secret                  маленькая пасхалка
+  kos solitaire [on|off|status] пасхалка «Косынка» (ярлык в сайдбаре)
 EOF
         ;;
     whoami)
@@ -159,6 +160,24 @@ EOF
         ;;
     secret)
         echo "Ты нашёл маленькую пасхалку. Всё ещё кипяток."
+        ;;
+    solitaire)
+        case "$1" in
+            on|off)
+                echo "$1" > /run/kos/solitaire 2>/dev/null
+                if [ -d /persist ] && [ -w /persist ]; then
+                    echo "$1" > /persist/solitaire 2>/dev/null
+                    sync
+                fi
+                echo "Косынка: $1"
+                ;;
+            status|"")
+                echo "Косынка: $(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)"
+                ;;
+            *)
+                echo "kos solitaire [on|off|status]"
+                ;;
+        esac
         ;;
     *)
         echo "kos: неизвестная команда '$CMD'. Попробуй 'kos help'."
