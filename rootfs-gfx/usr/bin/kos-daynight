@@ -17,6 +17,7 @@
 #   kos daynight list
 #   kos daynight reset [ключ]
 #   kos daynight hour 0..23|auto
+#   kos daynight preview morning|day|evening|night
 #   kos daynight apply
 #   kos daynight config
 #
@@ -1007,6 +1008,33 @@ cmd_hour() {
     echo "Подмена часа: $hh (тест/скриншоты; сброс: kos daynight hour auto)"
 }
 
+cmd_preview() {
+    # Показывает палитру и обои для одной из фаз, ничего не записывая в конфиг.
+    case "$1" in
+        morning) ph=8 ;;
+        day) ph=12 ;;
+        evening) ph=19 ;;
+        night) ph=23 ;;
+        *)
+            echo "Фаза: morning|day|evening|night" >&2
+            exit 2
+            ;;
+    esac
+    load_config
+    mode=auto
+    hour_override=$ph
+    compute_all
+    echo "phase=$1"
+    echo "hour=$ph"
+    echo "wallpaper=$WALLPAPER"
+    echo "bg=$BG"
+    echo "panel=$PANEL"
+    echo "border=$BORDER"
+    echo "accent=$ACCENT"
+    echo "text=$TEXT"
+    echo "muted=$MUTED"
+}
+
 cmd_config() {
     echo "user=$USER_CONF"
     echo "default=$DEFAULT_CONF"
@@ -1026,6 +1054,7 @@ kOS — тема «день/ночь»
   kos daynight list                   все ключи и значения (key=value)
   kos daynight reset [ключ]           сбросить пользовательские настройки
   kos daynight hour [0..23|auto]      подмена часа для теста/скриншотов
+  kos daynight preview morning|day|evening|night  цвета фазы без применения
   kos daynight apply                  пересчитать и применить сейчас
   kos daynight config                 пути конфигов
 
@@ -1087,6 +1116,9 @@ case "$1" in
         ;;
     hour)
         cmd_hour "$2"
+        ;;
+    preview)
+        cmd_preview "$2"
         ;;
     config)
         cmd_config
