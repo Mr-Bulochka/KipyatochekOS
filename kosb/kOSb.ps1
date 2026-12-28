@@ -25,8 +25,11 @@ $root     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $chrome   = Join-Path $root 'runtime\chrome-win\chrome.exe'
 $profile  = Join-Path $root 'profile'
 $ext      = Join-Path $root 'extension'
-$start    = (Join-Path $root 'start.html') -replace '\\','/'
-$startUrl = "file:///$start"
+# Постоянный ID расширения задан полем "key" в extension/manifest.json.
+# Стартовая страница открывается как страница расширения, чтобы ей были
+# доступны настройки (chrome.storage) и закладки (chrome.bookmarks).
+$extId    = 'elleenocadebamblnnbjpkknaabhpfee'
+$startUrl = "chrome-extension://$extId/start.html"
 
 if ([string]::IsNullOrWhiteSpace($Url)) { $Url = $startUrl }
 

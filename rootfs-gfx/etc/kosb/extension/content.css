@@ -57,6 +57,21 @@ html.kosb-dark-native {
   color-scheme: dark !important;
 }
 
+/* ---------- 2.1. Режим «только текст» (клавиша I) ---------- */
+html.kosb-text-only body img,
+html.kosb-text-only body picture,
+html.kosb-text-only body video,
+html.kosb-text-only body svg,
+html.kosb-text-only body canvas,
+html.kosb-text-only body object,
+html.kosb-text-only body embed {
+  display: none !important;
+}
+html.kosb-text-only body [style*="background-image"],
+html.kosb-text-only body [style*="background:"] {
+  background-image: none !important;
+}
+
 /* ---------- 3. Общие элементы интерфейса kOSb ---------- */
 .kosb-toast {
   position: fixed !important;
@@ -230,7 +245,7 @@ html.kosb-dark-native {
   overflow-y: auto !important;
   padding: 48px 20px 96px !important;
   font-family: Georgia, 'Times New Roman', serif !important;
-  font-size: 19px !important;
+  font-size: var(--kosb-reader-font-size, 19px) !important;
   line-height: 1.7 !important;
   text-align: left !important;
   box-sizing: border-box !important;
@@ -347,4 +362,105 @@ html.kosb-dark-native {
 ::highlight(kosb-find-current) {
   background-color: #e0a97a;
   color: #140b07;
+}
+
+/* ---------- Поиск по вкладкам (T / Ctrl+Shift+A) ---------- */
+.kosb-tabsearch {
+  position: fixed !important;
+  inset: 0 !important;
+  display: none;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  background: rgba(13, 9, 6, .72) !important;
+  z-index: 2147483647 !important;
+  padding-top: 10vh !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  color: #eadccb !important;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+}
+.kosb-tabsearch-card {
+  width: min(680px, calc(100vw - 32px)) !important;
+  background: #1a110b !important;
+  border: 1px solid #3a2819 !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55) !important;
+  border-radius: 4px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+.kosb-tabsearch-input {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #0d0906 !important;
+  border: none !important;
+  border-bottom: 1px solid #3a2819 !important;
+  color: #eadccb !important;
+  font-family: inherit !important;
+  font-size: 14px !important;
+  padding: 12px 14px !important;
+  outline: none !important;
+  margin: 0 !important;
+}
+.kosb-tabsearch-list {
+  max-height: 56vh !important;
+  overflow-y: auto !important;
+  padding: 6px !important;
+}
+.kosb-tabsearch-item {
+  display: flex !important;
+  align-items: baseline !important;
+  gap: 10px !important;
+  width: 100% !important;
+  text-align: left !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  color: #eadccb !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+  padding: 7px 9px !important;
+  cursor: pointer !important;
+  border-radius: 2px !important;
+  box-sizing: border-box !important;
+}
+.kosb-tabsearch-item:hover,
+.kosb-tabsearch-item.kosb-tabsearch-selected {
+  background: #22160e !important;
+  border-color: #3a2819 !important;
+}
+.kosb-tabsearch-num {
+  color: #a6927e !important;
+  min-width: 22px !important;
+  text-align: right !important;
+  font-variant-numeric: tabular-nums !important;
+}
+.kosb-tabsearch-title {
+  color: #eadccb !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  max-width: 45% !important;
+}
+.kosb-tabsearch-url {
+  color: #a6927e !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  flex: 1 !important;
+  font-size: 11px !important;
+}
+.kosb-tabsearch-active {
+  color: #e0a97a !important;
+  font-size: 10px !important;
+}
+.kosb-tabsearch-empty {
+  padding: 16px !important;
+  color: #a6927e !important;
+  text-align: center !important;
+}
+.kosb-tabsearch-foot {
+  border-top: 1px solid #3a2819 !important;
+  padding: 7px 12px !important;
+  color: #a6927e !important;
+  font-size: 10px !important;
 }

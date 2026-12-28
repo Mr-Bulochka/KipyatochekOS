@@ -5,15 +5,28 @@
    - подсчёт заблокированных сетевых запросов (событие onRuleMatchedDebug);
    - подсчёт скрытых рекламных блоков (его присылает content.js);
    - цифру на значке расширения (сколько заблокировано на текущей вкладке);
-   - команды вкладок из content.js: следующая/предыдущая/новая/закрыть.
+   - применение настроек: вкл/выкл статических списков, свои домены
+     (динамические правила declarativeNetRequest), размер шрифта;
+   - команды вкладок: переключение, переход по номеру, поиск по вкладкам;
+   - масштаб страницы, открытие страниц расширения;
+   - стандартные закладки при первом запуске.
 
    Списки блокировки лежат в rules/ads.json и rules/trackers.json.
    ========================================================================== */
+
+importScripts('shared.js');
 
 const tabNetwork = new Map();   // tabId -> сколько сетевых запросов заблокировано
 const tabCosmetic = new Map();  // tabId -> сколько рекламных блоков скрыто
 let totalBlocked = 0;           // всего заблокировано (хранится в storage.local)
 let saveTimer = null;
+let refreshTimer = null;
+
+const CUSTOM_RULE_BASE = 10000;
+const BLOCK_RESOURCE_TYPES = [
+  'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object',
+  'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'other'
+];
 
 // Загружаем накопленный счётчик, чтобы он не обнулялся после перезапуска браузера.
 try {
@@ -63,31 +76,182 @@ if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDe
   });
 }
 
+// ---------- Применение настроек ----------
+async function applySettings(settings) {
+  // 1. Статические списки рекламы и трекеров.
+  try {
+    if (settings.adblock) {
+      await kosbCall(chrome.declarativeNetRequest, 'updateEnabledRulesets', {
+        enableRulesetIds: ['ads', 'trackers']
+      });
+    } else {
+      await kosbCall(chrome.declarativeNetRequest, 'updateEnabledRulesets', {
+        disableRulesetIds: ['ads', 'trackers']
+      });
+    }
+  } catch (_) {}
+
+  // 2. Свои домены — динамические правила (id начиная с 10000).
+  try {
+    const existing = await kosbCall(chrome.declarativeNetRequest, 'getDynamicRules');
+    const removeRuleIds = (existing || []).map((r) => r.id);
+    const addRules = [];
+    if (settings.adblock) {
+      settings.customBlockDomains.forEach((domain, i) => {
+        addRules.push({
+          id: CUSTOM_RULE_BASE + i,
+          priority: 1,
+          action: { type: 'block' },
+          condition: {
+            requestDomains: [domain],
+            resourceTypes: BLOCK_RESOURCE_TYPES
+          }
+        });
+      });
+    }
+    await kosbCall(chrome.declarativeNetRequest, 'updateDynamicRules', { removeRuleIds, addRules });
+  } catch (_) {}
+
+  // 3. Размер шрифта по умолчанию для страниц.
+  try {
+    if (chrome.fontSettings && chrome.fontSettings.setDefaultFontSize) {
+      await kosbCall(chrome.fontSettings, 'setDefaultFontSize', { pixelSize: settings.fontSize });
+    }
+  } catch (_) {}
+
+  // 4. Если блокировка выключена — обнуляем счётчики на значках.
+  if (!settings.adblock) {
+    tabNetwork.clear();
+    tabCosmetic.clear();
+    try {
+      const tabs = await kosbCall(chrome.tabs, 'query', {});
+      for (const tab of tabs || []) updateBadge(tab.id);
+    } catch (_) {}
+  }
+}
+
+async function refreshSettings() {
+  const settings = await kosbSettingsGet();
+  await applySettings(settings);
+  return settings;
+}
+
+function scheduleRefresh() {
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refreshSettings();
+  }, 100);
+}
+
+if (chrome.storage && chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' && area !== 'sync') return;
+    if (changes[KOSB_SETTINGS_KEY]) scheduleRefresh();
+  });
+}
+
+// ---------- Страницы расширения ----------
+async function openPage(page) {
+  const pages = {
+    settings: 'settings.html',
+    history: 'history.html',
+    bookmarks: 'bookmarks.html',
+    start: 'start.html'
+  };
+  const file = pages[page] || pages.settings;
+  await kosbCall(chrome.tabs, 'create', { url: chrome.runtime.getURL(file), active: true });
+}
+
 // ---------- Команды вкладок ----------
-async function handleTabCommand(action, tabId) {
+async function handleTabCommand(action, tabId, payload) {
   if (action === 'new') {
-    await chrome.tabs.create({ active: true });
+    await kosbCall(chrome.tabs, 'create', { active: true });
     return { ok: true };
   }
   if (action === 'close') {
-    if (tabId != null && tabId >= 0) await chrome.tabs.remove(tabId);
+    if (tabId != null && tabId >= 0) await kosbCall(chrome.tabs, 'remove', tabId);
+    return { ok: true };
+  }
+  if (action === 'activate') {
+    const targetId = Number(payload && payload.tabId);
+    if (!targetId) return { ok: false };
+    try {
+      const tab = await kosbCall(chrome.tabs, 'get', targetId);
+      if (!tab) return { ok: false };
+      await kosbCall(chrome.tabs, 'update', targetId, { active: true });
+      if (tab.windowId != null) await kosbCall(chrome.windows, 'update', tab.windowId, { focused: true });
+      return { ok: true };
+    } catch (_) {
+      return { ok: false };
+    }
+  }
+
+  const tabs = await kosbCall(chrome.tabs, 'query', { currentWindow: true });
+  const sorted = (tabs || []).slice().sort((a, b) => a.index - b.index);
+
+  if (action === 'number') {
+    const n = Number(payload && payload.number);
+    if (!Number.isInteger(n) || n < 1 || n > 9) return { ok: false };
+    const target = n === 9 ? sorted[sorted.length - 1] : sorted[n - 1];
+    if (!target) return { ok: false };
+    await kosbCall(chrome.tabs, 'update', target.id, { active: true });
     return { ok: true };
   }
 
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  tabs.sort((a, b) => a.index - b.index);
-  const idx = tabs.findIndex((t) => t.id === tabId);
+  const idx = sorted.findIndex((t) => t.id === tabId);
   if (idx < 0) return { ok: false };
 
   let target = null;
-  if (action === 'next') target = tabs[(idx + 1) % tabs.length];
-  else if (action === 'prev') target = tabs[(idx - 1 + tabs.length) % tabs.length];
-  else if (action === 'first') target = tabs[0];
-  else if (action === 'last') target = tabs[tabs.length - 1];
+  if (action === 'next') target = sorted[(idx + 1) % sorted.length];
+  else if (action === 'prev') target = sorted[(idx - 1 + sorted.length) % sorted.length];
+  else if (action === 'first') target = sorted[0];
+  else if (action === 'last') target = sorted[sorted.length - 1];
   if (!target) return { ok: false };
 
-  await chrome.tabs.update(target.id, { active: true });
+  await kosbCall(chrome.tabs, 'update', target.id, { active: true });
   return { ok: true };
+}
+
+// Список вкладок для поиска (сначала текущее окно, потом остальные).
+async function listTabs(senderTabId) {
+  const all = await kosbCall(chrome.tabs, 'query', {});
+  const senderTab = (all || []).find((t) => t.id === senderTabId);
+  const currentWindowId = senderTab ? senderTab.windowId : null;
+  return (all || [])
+    .slice()
+    .sort((a, b) => {
+      const aw = a.windowId === currentWindowId ? 0 : 1;
+      const bw = b.windowId === currentWindowId ? 0 : 1;
+      if (aw !== bw) return aw - bw;
+      if (a.windowId !== b.windowId) return a.windowId - b.windowId;
+      return a.index - b.index;
+    })
+    .map((t) => ({
+      id: t.id,
+      index: t.index,
+      windowId: t.windowId,
+      title: t.title || '',
+      url: t.url || '',
+      active: !!t.active,
+      currentWindow: t.windowId === currentWindowId
+    }));
+}
+
+// ---------- Масштаб страницы ----------
+async function handleZoom(tabId, action) {
+  if (tabId == null || tabId < 0) return { ok: false };
+  try {
+    const current = await kosbCall(chrome.tabs, 'getZoom', tabId);
+    let next = current;
+    if (action === 'in') next = Math.min(5, Math.round((current + 0.1) * 100) / 100);
+    else if (action === 'out') next = Math.max(0.25, Math.round((current - 0.1) * 100) / 100);
+    else if (action === 'reset') next = 1;
+    await kosbCall(chrome.tabs, 'setZoom', tabId, next);
+    return { ok: true, zoom: next };
+  } catch (_) {
+    return { ok: false };
+  }
 }
 
 // ---------- Сообщения от content.js ----------
@@ -121,19 +285,83 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'kosb-tab') {
-    handleTabCommand(msg.action, tabId).then(
+    handleTabCommand(msg.action, tabId, msg).then(
       (res) => sendResponse(res),
       () => sendResponse({ ok: false })
     );
     return true; // ответ будет асинхронным
   }
+
+  if (msg.type === 'kosb-tabs') {
+    listTabs(tabId).then(
+      (tabs) => sendResponse({ ok: true, tabs }),
+      () => sendResponse({ ok: false, tabs: [] })
+    );
+    return true;
+  }
+
+  if (msg.type === 'kosb-zoom') {
+    handleZoom(tabId, msg.action).then(
+      (res) => sendResponse(res),
+      () => sendResponse({ ok: false })
+    );
+    return true;
+  }
+
+  if (msg.type === 'kosb-open-page') {
+    openPage(msg.page).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false })
+    );
+    return true;
+  }
 });
 
+// ---------- Значок, вкладки, установка, команды ----------
 chrome.tabs.onActivated.addListener(({ tabId }) => updateBadge(tabId));
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabNetwork.delete(tabId);
   tabCosmetic.delete(tabId);
 });
+
+if (chrome.action && chrome.action.onClicked) {
+  chrome.action.onClicked.addListener(() => { openPage('settings'); });
+}
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener(async (command, tab) => {
+    if (command === 'open-settings') {
+      openPage('settings');
+      return;
+    }
+    if (command === 'open-tab-search') {
+      let target = tab;
+      if (!target) {
+        try {
+          const tabs = await kosbCall(chrome.tabs, 'query', { active: true, currentWindow: true });
+          target = tabs && tabs[0];
+        } catch (_) {}
+      }
+      if (target && target.id != null) {
+        try {
+          await kosbCall(chrome.tabs, 'sendMessage', target.id, { type: 'kosb-open-tab-search' });
+        } catch (_) {}
+      }
+    }
+  });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   try { chrome.action.setBadgeBackgroundColor({ color: '#d98b5f' }); } catch (_) {}
+  refreshSettings();
+  kosbEnsureDefaultBookmarks();
 });
+
+chrome.runtime.onStartup.addListener(() => {
+  refreshSettings();
+  kosbEnsureDefaultBookmarks();
+});
+
+// Применяем настройки при старте service worker (на случай, если он проснулся
+// не по событию установки/запуска).
+refreshSettings();

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kOSb — Настройки</title>
+<link rel="stylesheet" href="pages.css">
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="brand">kOSb — настройки<small>kipyatochekOS browser</small></div>
+    <nav class="nav" aria-label="Разделы kOSb">
+      <a href="start.html">Стартовая</a>
+      <a href="history.html">История</a>
+      <a href="bookmarks.html">Закладки</a>
+      <a href="settings.html" class="active">Настройки</a>
+    </nav>
+  </header>
+
+  <section class="card">
+    <h2>Поиск</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>Поисковик по умолчанию</b>
+        <span>Используется на стартовой странице и при поиске клавишей o.</span>
+      </div>
+      <select id="engine" aria-label="Поисковик по умолчанию"></select>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Блокировка рекламы и трекеров</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>Блокировать рекламу и трекеры</b>
+        <span id="rules-info">Сетевые правила и скрытие рекламных блоков.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="adblock" aria-label="Блокировать рекламу и трекеры">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row-label">
+      <b>Свои правила блокировки</b>
+      <span>Домен и его поддомены будут заблокированы в сети (например, ads.example.com).</span>
+    </div>
+    <form class="form-row" id="domain-form" autocomplete="off">
+      <input type="text" id="domain-input" placeholder="ads.example.com" aria-label="Домен для блокировки">
+      <button type="submit">Добавить</button>
+    </form>
+    <div class="error" id="domain-error" role="alert"></div>
+    <div class="list" id="domain-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>Сайты и чтение</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>Тёмная тема для сайтов</b>
+        <span>По умолчанию для всех сайтов. Клавиша D переключает тему на текущем сайте.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="dark-sites" aria-label="Тёмная тема для сайтов">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Режим читалки</b>
+        <span>Клавиша R открывает упрощённую версию страницы.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="reader-enabled" aria-label="Режим читалки">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Размер шрифта</b>
+        <span>Базовый размер для страниц и читалки: <span id="font-size-value">16</span> px.</span>
+      </div>
+      <div class="form-row">
+        <input type="range" id="font-size" min="12" max="24" step="1" aria-label="Размер шрифта">
+        <span id="font-size-preview" class="hint">Aa</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Сброс</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>Сбросить настройки kOSb</b>
+        <span>Вернуть поисковик, блокировку, тему, читалку и размер шрифта к значениям по умолчанию. Свои домены и настройки сайтов будут удалены. История и закладки не тронутся.</span>
+      </div>
+      <button type="button" class="danger" id="reset">Сбросить</button>
+    </div>
+  </section>
+
+  <div class="hint" id="stats-line">Всего заблокировано: …</div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="shared.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>
