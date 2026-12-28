@@ -60,7 +60,7 @@ Alpine, а не упрощённые встроенные команды.
   `screen`, `openssl`, `sqlite3`, `jq`, `tree`, `file`, `bc`, `which`,
   `dialog`, `lspci`, `lsusb`.
 - **Команды kOS:** `kos`, `kos-install`, `kos-fetch`, `kos-sys`, `kos-files`,
-  `kos-music`, `kos-settings`, `kos-theme`, `kos-preset`, `kos-selftest`.
+  `kos-music`, `kos-settings`, `kos-theme`, `kos-presets`, `kos-selftest`.
 
 Примеры:
 
@@ -229,7 +229,6 @@ D:\Tools\qemu\qemu-system-x86_64.exe -m 4096 -drive file=install-test.img,format
 | `Super+E` | файловый менеджер |
 | `Super+M` | музыка |
 | `Super+S` | системный монитор |
-| `Super+G` | меню игр |
 | `Super+G` | меню игр |
 | `Super+Space` | меню разделов |
 | `Super+Q` | закрыть окно |

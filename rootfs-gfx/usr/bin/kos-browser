@@ -24,35 +24,53 @@
 # замените secure на automatic или уберите три строки DoH.
 # ==============================================================================
 
-# Постоянный ID расширения задан полем "key" в /etc/kosb/extension/manifest.json.
-# Стартовая страница открывается как страница расширения — так ей доступны
-# настройки (chrome.storage) и закладки (chrome.bookmarks).
-URL="${1:-chrome-extension://elleenocadebamblnnbjpkknaabhpfee/start.html}"
+# Стартовая страница открывается расширением при запуске браузера
+# (background.js: kosbOpenStartOnLaunch). Прямой переход
+# chrome-extension://<id>/start.html из командной строки Chromium блокирует
+# с ERR_BLOCKED_BY_CLIENT, поэтому по умолчанию открываем пустую вкладку.
+URL="${1:-chrome://newtab}"
 
-exec chromium \
-    --no-sandbox \
-    --ozone-platform=wayland \
-    --user-data-dir=/root/.config/kosb \
-    --load-extension=/etc/kosb/extension \
-    --start-maximized \
-    --no-first-run \
-    --no-default-browser-check \
-    --disable-sync \
-    --disable-background-networking \
-    --disable-component-update \
-    --disable-default-apps \
-    --disable-breakpad \
-    --no-pings \
-    --disable-domain-reliability \
-    --disable-client-side-phishing-detection \
-    --dns-over-https-mode=secure \
-    --dns-over-https-templates=https://cloudflare-dns.com/dns-query \
-    --host-resolver-rules="MAP cloudflare-dns.com 1.1.1.1, MAP cloudflare-dns.com 1.0.0.1" \
-    --disable-dev-shm-usage \
-    --password-store=basic \
-    --disable-gpu \
-    --test-type \
-    --force-dark-mode \
-    --lang=ru \
-    --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics \
-    "$URL"
+run_chromium() {
+    chromium \
+        --no-sandbox \
+        --ozone-platform=wayland \
+        --user-data-dir=/root/.config/kosb \
+        --load-extension=/etc/kosb/extension \
+        --start-maximized \
+        --no-first-run \
+        --no-default-browser-check \
+        --disable-sync \
+        --disable-background-networking \
+        --disable-component-update \
+        --disable-default-apps \
+        --disable-breakpad \
+        --no-pings \
+        --disable-domain-reliability \
+        --disable-client-side-phishing-detection \
+        --dns-over-https-mode=secure \
+        --dns-over-https-templates=https://cloudflare-dns.com/dns-query \
+        --host-resolver-rules="MAP cloudflare-dns.com 1.1.1.1, MAP cloudflare-dns.com 1.0.0.1" \
+        --disable-dev-shm-usage \
+        --password-store=basic \
+        --disable-gpu \
+        --test-type \
+        --force-dark-mode \
+        --lang=ru \
+        --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics \
+        "$URL"
+}
+
+# Если браузер уже запущен, не открываем второе окно: переносим
+# существующее окно на текущий рабочий стол и фокусируем его. Если передан
+# URL — сначала открываем его в существующем браузере.
+if pidof chromium >/dev/null 2>&1; then
+    if [ -n "$1" ]; then
+        run_chromium >/dev/null 2>&1 &
+        sleep 0.5
+    fi
+    swaymsg '[app_id="chromium"] move container to workspace current' >/dev/null 2>&1
+    swaymsg '[app_id="chromium"] focus' >/dev/null 2>&1
+    exit 0
+fi
+
+run_chromium
