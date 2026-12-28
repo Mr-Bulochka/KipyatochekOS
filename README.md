@@ -415,6 +415,8 @@ kos daynight apply                  # применить настройки се
 
 ## Документация
 
+- [CHANGELOG.md](CHANGELOG.md) — что вошло в релизы.
+
 - [docs/customization.md](docs/customization.md) — как настроить kOS под себя:
   тема и цвета, обои, горячие клавиши, меню, игры, установка на диск.
 - [docs/architecture.md](docs/architecture.md) — как устроена система: цепочка
