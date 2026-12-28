@@ -503,8 +503,12 @@ cd kernel
 
 ## Скриншоты
 
-- `build/out/gfx77-2.png` — главный экран;
+- `build/out/gfx77-2.png` — главный экран утром;
+- `build/out/gfx81-night.png` — главный экран ночью (лунная палитра);
 - `build/out/gfx78-2.png` — меню по `Super+Space`;
+- `build/out/gfx82-doom.png` — пасхалка Doom;
+- `build/out/gfx83-solitaire.png` — пасьянс «Косынка»;
+- `build/out/gfx84-games.png` — kOS Snake;
 - `build/out/gfx31-5.png` — браузер kOSb (старая версия, другие цвета);
 - `build/out/gfx32-2.png` — терминал (старая версия, другие цвета).
 
