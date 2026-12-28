@@ -176,15 +176,15 @@ def write_solitaire_icon():
     script = """#!/bin/sh
 # kOS — ярлык «Косынка» в сайдбаре. Виден, только когда пасхалка включена.
 # Иконка — пиксельная карта с бубновым ромбом; строки ниже генерирует
-# build/gen_ui_assets.py. Цвет берётся из текущей темы.
+# build/gen_ui_assets.py. Цвет берётся из /run/kos/theme.env.
 state=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
 [ "$state" = "on" ] || exit 0
-theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
-case "$theme" in
-    dark)  color="#8ab4ff" ;;
-    alert) color="#ff5555" ;;
-    *)     color="#d98b5f" ;;
-esac
+. /usr/bin/kos-theme-env
+if [ "${KOS_NIGHT:-0}" -ge 500 ]; then
+    color=${KOS_TEXT:-#dbe7f5}
+else
+    color=${KOS_ACCENT:-#e0a97a}
+fi
 printf '<span font_size="9216" foreground="%s">__ICON_TOP__</span> Косынка\\n<span font_size="9216" foreground="%s">__ICON_BOTTOM__</span>' \\
     "$color" "$color"
 """
@@ -230,33 +230,29 @@ DOOMGUY = [
     "#sCCCCaCCCs#",
 ]
 
-# Палитры трёх тем kOS: mint (по умолчанию), dark, alert.
-DOOM_THEMES = {
-    "mint": {
-        "#": (42, 29, 19), "a": (217, 139, 95), "A": (239, 177, 133),
-        "s": (168, 98, 60), "c": (234, 220, 203), "C": (201, 180, 156),
-        "e": (26, 17, 11), "W": (246, 236, 223),
-    },
-    "dark": {
-        "#": (20, 26, 36), "a": (138, 180, 255), "A": (184, 208, 255),
-        "s": (90, 127, 192), "c": (216, 216, 216), "C": (160, 168, 180),
-        "e": (10, 13, 18), "W": (245, 248, 255),
-    },
-    "alert": {
-        "#": (42, 29, 19), "a": (255, 85, 85), "A": (255, 136, 136),
-        "s": (176, 48, 48), "c": (234, 220, 203), "C": (201, 180, 156),
-        "e": (26, 17, 11), "W": (246, 236, 223),
-    },
+# Символы сетки Doomguy -> роли цветов. В скрипте они заменяются на
+# значения из /run/kos/theme.env, поэтому иконка следует теме.
+DOOM_ROLES = {
+    "#": "OUTLINE",
+    "a": "ACCENT",
+    "A": "ACCENT2",
+    "s": "SHADOW",
+    "c": "TEXT",
+    "C": "MUTED",
+    "e": "EYE",
+    "W": "WHITE",
 }
 
 
-def _hex(rgb):
-    return "#%02x%02x%02x" % rgb
+def _rgb(hex_color):
+    s = hex_color.lstrip("#")
+    return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def _doom_icon_markup(palette):
+def _doom_icon_markup(colors):
     """Pango-разметка иконки Doomguy из полублоков (▀▄█) для Waybar.
 
+    colors: символ сетки -> цвет (hex) или токен @РОЛЬ@.
     Каждая ячейка текста — два пикселя по вертикали: верхний цвет задаёт
     foreground, нижний — background. Прозрачные пиксели остаются прозрачными.
     Размер шрифта не меняем: тогда ячейки почти квадратные и пиксели ровные.
@@ -267,20 +263,20 @@ def _doom_icon_markup(palette):
         bottom = DOOMGUY[y + 1] if y + 1 < len(DOOMGUY) else "." * len(top)
         parts = []
         for x in range(len(top)):
-            t = palette.get(top[x])
-            b = palette.get(bottom[x])
+            t = colors.get(top[x])
+            b = colors.get(bottom[x])
             if t is None and b is None:
                 parts.append(" ")
             elif t is not None and b is not None:
                 if t == b:
-                    parts.append("<span foreground='%s'>█</span>" % _hex(t))
+                    parts.append("<span foreground='%s'>█</span>" % t)
                 else:
                     parts.append("<span foreground='%s' background='%s'>▀</span>"
-                                 % (_hex(t), _hex(b)))
+                                 % (t, b))
             elif t is not None:
-                parts.append("<span foreground='%s'>▀</span>" % _hex(t))
+                parts.append("<span foreground='%s'>▀</span>" % t)
             else:
-                parts.append("<span foreground='%s'>▄</span>" % _hex(b))
+                parts.append("<span foreground='%s'>▄</span>" % b)
         rows.append("".join(parts))
     # Строки соединяем последовательностью \n (два символа): её понимает и
     # JSON (kos-doom-side вставляет разметку в строку), и Pango после разбора.
@@ -291,34 +287,74 @@ def write_doomguy():
     """Иконка Doomguy: PNG-превью и скрипт kos-doom-icon для сайдбара."""
     preview_dir = os.path.join(ROOT, "build", "out")
     os.makedirs(preview_dir, exist_ok=True)
-    for theme, palette in DOOM_THEMES.items():
+    # Превью дневной и ночной палитр (в git не попадают).
+    previews = {
+        "day": {
+            "#": "#1a110b", "a": "#e0a97a", "A": "#e7bc97", "s": "#583f2a",
+            "c": "#eadccb", "C": "#a6927e", "e": "#080503", "W": "#f1e8dd",
+        },
+        "night": {
+            "#": "#121c2a", "a": "#8fa3bd", "A": "#dbe7f5", "s": "#495461",
+            "c": "#f0f6fc", "C": "#8fa3bd", "e": "#060a0f", "W": "#f0f6fc",
+        },
+    }
+    for name, colors in previews.items():
         img = Image.new("RGBA", (len(DOOMGUY[0]), len(DOOMGUY)), (0, 0, 0, 0))
         px = img.load()
         for y, row in enumerate(DOOMGUY):
             for x, ch in enumerate(row):
                 if ch == ".":
                     continue
-                px[x, y] = palette[ch] + (255,)
+                px[x, y] = _rgb(colors[ch]) + (255,)
         img = img.resize((img.width * 16, img.height * 16), Image.NEAREST)
-        img.save(os.path.join(preview_dir, "doomguy-%s.png" % theme), "PNG")
+        img.save(os.path.join(preview_dir, "doomguy-%s.png" % name), "PNG")
 
     # Скрипт для Waybar: печатает Pango-разметку иконки в цветах текущей темы.
     # Сайдбар рисует её полублоками — без картинок и gdk-pixbuf.
+    template = _doom_icon_markup(
+        {sym: "@%s@" % role for sym, role in DOOM_ROLES.items()}
+    )
     script = os.path.join(ROOT, "rootfs-gfx", "usr", "bin", "kos-doom-icon")
     lines = [
         "#!/bin/sh",
         "# kOS — пиксельная иконка Doomguy для сайдбара.",
-        "# Файл генерируется build/gen_ui_assets.py; цвета берутся из темы.",
+        "# Файл генерируется build/gen_ui_assets.py; цвета берутся из /run/kos/theme.env.",
+        ". /usr/bin/kos-theme-env",
         "",
-        "theme=$(cat /run/kos/theme 2>/dev/null || echo mint)",
-        'case "$theme" in',
+        "# Ночью иконка холодная (лунная палитра), днём — тёплая кофейная.",
+        'if [ "${KOS_NIGHT:-0}" -ge 500 ]; then',
+        '    OUTLINE=${KOS_PANEL:-#121c2a}',
+        '    ACCENT=${KOS_MUTED:-#8fa3bd}',
+        '    ACCENT2=${KOS_TEXT:-#dbe7f5}',
+        '    SHADOW=${KOS_BORDER_HI:-#495461}',
+        '    TEXT=${KOS_TEXT_BRIGHT:-#f0f6fc}',
+        '    MUTED=${KOS_MUTED:-#8fa3bd}',
+        '    EYE=${KOS_BG_DEEP:-#060a0f}',
+        '    WHITE=${KOS_TEXT_BRIGHT:-#f0f6fc}',
+        "else",
+        '    OUTLINE=${KOS_PANEL:-#1a110b}',
+        '    ACCENT=${KOS_ACCENT:-#e0a97a}',
+        '    ACCENT2=${KOS_ACCENT2:-#e7bc97}',
+        '    SHADOW=${KOS_BORDER_HI:-#583f2a}',
+        '    TEXT=${KOS_TEXT:-#eadccb}',
+        '    MUTED=${KOS_MUTED:-#a6927e}',
+        '    EYE=${KOS_BG_DEEP:-#080503}',
+        '    WHITE=${KOS_TEXT_BRIGHT:-#f1e8dd}',
+        "fi",
+        "",
+        "sed \\",
+        '    -e "s|@OUTLINE@|$OUTLINE|g" \\',
+        '    -e "s|@ACCENT@|$ACCENT|g" \\',
+        '    -e "s|@ACCENT2@|$ACCENT2|g" \\',
+        '    -e "s|@SHADOW@|$SHADOW|g" \\',
+        '    -e "s|@TEXT@|$TEXT|g" \\',
+        '    -e "s|@MUTED@|$MUTED|g" \\',
+        '    -e "s|@EYE@|$EYE|g" \\',
+        '    -e "s|@WHITE@|$WHITE|g" \\',
+        "    <<'EOF'",
+        template,
+        "EOF",
     ]
-    for theme in ("dark", "alert"):
-        lines.append('    %s) printf \'%%s\' "%s" ;;'
-                     % (theme, _doom_icon_markup(DOOM_THEMES[theme])))
-    lines.append('    *) printf \'%%s\' "%s" ;;'
-                 % _doom_icon_markup(DOOM_THEMES["mint"]))
-    lines.append("esac")
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     os.chmod(script, 0o755)

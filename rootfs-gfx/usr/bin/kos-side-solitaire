@@ -1,14 +1,14 @@
 #!/bin/sh
 # kOS — ярлык «Косынка» в сайдбаре. Виден, только когда пасхалка включена.
 # Иконка — пиксельная карта с бубновым ромбом; строки ниже генерирует
-# build/gen_ui_assets.py. Цвет берётся из текущей темы.
+# build/gen_ui_assets.py. Цвет берётся из /run/kos/theme.env.
 state=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
 [ "$state" = "on" ] || exit 0
-theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
-case "$theme" in
-    dark)  color="#8ab4ff" ;;
-    alert) color="#ff5555" ;;
-    *)     color="#d98b5f" ;;
-esac
+. /usr/bin/kos-theme-env
+if [ "${KOS_NIGHT:-0}" -ge 500 ]; then
+    color=${KOS_TEXT:-#dbe7f5}
+else
+    color=${KOS_ACCENT:-#e0a97a}
+fi
 printf '<span font_size="9216" foreground="%s">▄▀██▀▄</span> Косынка\n<span font_size="9216" foreground="%s">▀▄██▄▀</span>' \
     "$color" "$color"

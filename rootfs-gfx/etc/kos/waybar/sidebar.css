@@ -28,7 +28,7 @@ window#waybar {
 }
 
 /* Пасхалка Doom: пиксельная иконка Doomguy и подпись. Иконку рисует
-   kos-doom-side полублоками в цветах темы (doom-mint/dark/alert). */
+   kos-doom-side полублоками в цветах темы (doom-day/doom-night). */
 #custom-side-doom {
     padding: 4px 8px;
     color: #a6927e;

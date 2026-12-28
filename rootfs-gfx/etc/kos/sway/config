@@ -86,7 +86,10 @@ for_window [app_id="kos-games"]  floating enable, border pixel 1
 for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-dash"]   floating enable, border none
 for_window [app_id="kos-sys"]    floating enable, border pixel 1
-for_window [app_id="kos-fetch"]  floating enable, border pixel 1
+# fetch перезапускается при смене темы: возвращаем его на 1:home и не
+# забираем фокус у активного окна.
+for_window [app_id="kos-fetch"]  floating enable, border pixel 1, move to workspace $ws1
+no_focus [app_id="kos-fetch"]
 for_window [app_id="kos-cal"]    floating enable, border pixel 1
 for_window [app_id="kos-term"]   floating enable, border pixel 1
 for_window [app_id="chromium"]   border pixel 1

@@ -9,12 +9,12 @@
 
 /usr/bin/kos-doom-enabled || exit 0
 
-theme=$(cat /run/kos/theme 2>/dev/null || echo mint)
-case "$theme" in
-    dark)  cls="doom-dark" ;;
-    alert) cls="doom-alert" ;;
-    *)     cls="doom-mint" ;;
-esac
+. /usr/bin/kos-theme-env
+if [ "${KOS_NIGHT:-0}" -ge 500 ]; then
+    cls="doom-night"
+else
+    cls="doom-day"
+fi
 
 icon=$(/usr/bin/kos-doom-icon)
 printf '{"text":"%s\\nDoom","class":"%s","tooltip":false}\n' "$icon" "$cls"

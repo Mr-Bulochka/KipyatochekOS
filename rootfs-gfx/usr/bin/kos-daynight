@@ -674,12 +674,118 @@ reload_foot() {
     fi
 }
 
+# PID процесса foot в окне fetch (app_id=kos-fetch). Пусто, если окна нет.
+# В дереве Sway поле pid идёт перед app_id, поэтому запоминаем последний pid.
+fetch_window_pid() {
+    swaymsg -t get_tree 2>/dev/null | tr ',' '\n' | awk '
+        /"pid"[[:space:]]*:/ {
+            gsub(/[^0-9]/, "")
+            last_pid = $0
+        }
+        /"app_id"[[:space:]]*:[[:space:]]*"kos-fetch"/ {
+            if (last_pid != "") { print last_pid; exit }
+        }
+    '
+}
+
+is_ancestor() { # $1 pid — является ли процесс предком текущего
+    p=$$
+    while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+        [ "$p" = "$1" ] && return 0
+        p=$(awk '/^PPid:/ { print $2; exit }' "/proc/$p/status" 2>/dev/null)
+    done
+    return 1
+}
+
+launch_fetch() {
+    foot_dir=/run/kos/foot
+    [ -f "$foot_dir/panel.ini" ] || foot_dir=/etc/xdg/foot
+    setsid foot -c "$foot_dir/panel.ini" -a kos-fetch -e /usr/bin/kos-fetch >/dev/null 2>&1 &
+}
+
+restart_fetch() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    command -v foot >/dev/null 2>&1 || return 0
+    old=$(fetch_window_pid)
+    [ -n "$old" ] || return 0
+
+    # CLI и демон могут применить одну и ту же тему почти одновременно.
+    # Если окно уже перезапущено под текущую подпись — второй раз не трогаем.
+    state_file="$RUN_DIR/kos-fetch.state"
+    if [ -f "$state_file" ]; then
+        state_pid=$(sed -n '1p' "$state_file" 2>/dev/null)
+        state_sig=$(sed -n '2p' "$state_file" 2>/dev/null)
+        if [ "$state_pid" = "$old" ] && [ "$state_sig" = "$SIG" ]; then
+            return 0
+        fi
+    fi
+
+    # kos-fetch после вывода делает exec /bin/sh, поэтому перечитать тему
+    # сам не может. Перезапускаем окно: новый kos-fetch возьмёт theme.env.
+    # Если команду запустили из shell в этом же окне, откладываем перезапуск
+    # в отдельный процесс, чтобы не оборвать текущий apply.
+    if is_ancestor "$old"; then
+        setsid sh -c '
+            sleep 1
+            kill "$1" 2>/dev/null
+            i=0
+            while kill -0 "$1" 2>/dev/null && [ "$i" -lt 20 ]; do
+                sleep 0.1
+                i=$((i + 1))
+            done
+            kill -9 "$1" 2>/dev/null
+            foot_dir=/run/kos/foot
+            [ -f "$foot_dir/panel.ini" ] || foot_dir=/etc/xdg/foot
+            setsid foot -c "$foot_dir/panel.ini" -a kos-fetch -e /usr/bin/kos-fetch >/dev/null 2>&1 &
+            sleep 0.3
+            new=$(swaymsg -t get_tree 2>/dev/null | tr "," "\n" | awk "
+                /\"pid\"[[:space:]]*:/ { gsub(/[^0-9]/, \"\"); p = \$0 }
+                /\"app_id\"[[:space:]]*:[[:space:]]*\"kos-fetch\"/ { if (p != \"\") { print p; exit } }
+            ")
+            if [ -n "$new" ] && [ "$new" != "$1" ]; then
+                printf "%s\n%s\n" "$new" "$2" > "$3" 2>/dev/null
+            fi
+            KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+            sleep 0.5
+            KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+        ' sh "$old" "$SIG" "$state_file" >/dev/null 2>&1 &
+        return 0
+    fi
+
+    kill "$old" 2>/dev/null
+    i=0
+    while kill -0 "$old" 2>/dev/null && [ "$i" -lt 20 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    kill -9 "$old" 2>/dev/null
+    launch_fetch
+
+    # Ждём, пока Sway увидит новое окно, и сразу ставим его на место.
+    new=""
+    i=0
+    while [ "$i" -lt 20 ]; do
+        new=$(fetch_window_pid)
+        [ -n "$new" ] && [ "$new" != "$old" ] && break
+        sleep 0.1
+        i=$((i + 1))
+    done
+    KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+    if [ -n "$new" ]; then
+        printf '%s\n%s\n' "$new" "$SIG" > "$state_file" 2>/dev/null
+    fi
+    sleep 0.2
+}
+
 arrange_widgets() {
     [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
     [ -x /usr/bin/kos-arrange-once ] || return 0
     # Waybar при перезагрузке CSS заново резервирует полосы, и Sway
     # пересчитывает рабочую область — возвращаем виджетам их координаты.
+    # Два прохода: новый fetch после перезапуска успевает показаться.
     sleep 0.5
+    KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+    sleep 0.7
     KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
 }
 
@@ -709,6 +815,7 @@ apply_all() {
     reload_waybar
     reload_sway
     reload_foot
+    restart_fetch
     arrange_widgets
     printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null
     log_apply
@@ -749,6 +856,7 @@ run_daemon() {
                 reload_waybar
                 reload_sway
                 reload_foot
+                restart_fetch
                 arrange_widgets
             fi
             last_sig=$SIG
