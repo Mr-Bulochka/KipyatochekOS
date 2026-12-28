@@ -16,6 +16,7 @@ set $ws3 3:web
 set $ws4 4:files
 set $ws5 5:music
 set $ws6 6:sys
+set $ws7 7:games
 
 font pango:CaskaydiaCove NF 10
 
@@ -75,6 +76,8 @@ workspace $ws1
 
 # --- окна kOS -----------------------------------------------------------------
 for_window [app_id="kos-menu"]   floating enable, border pixel 1
+for_window [app_id="kos-games"]  floating enable, border pixel 1
+for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-dash"]   floating enable, border none
 for_window [app_id="kos-sys"]    floating enable, border pixel 1
 for_window [app_id="kos-fetch"]  floating enable, border pixel 1
@@ -104,6 +107,7 @@ bindsym $mod+b           workspace "3:web", exec /usr/bin/kos-browser
 bindsym $mod+e           workspace "4:files", exec foot -e /usr/bin/kos-files
 bindsym $mod+m           workspace "5:music", exec foot -e /usr/bin/kos-music
 bindsym $mod+s           workspace "6:sys", exec foot -e top
+bindsym $mod+g           exec /usr/bin/kos-games-toggle
 bindsym $mod+space       exec /usr/bin/kos-menu-toggle
 
 bindsym $mod+q           kill
@@ -138,6 +142,7 @@ bindsym $mod+3 workspace $ws3
 bindsym $mod+4 workspace $ws4
 bindsym $mod+5 workspace $ws5
 bindsym $mod+6 workspace $ws6
+bindsym $mod+7 workspace $ws7
 
 bindsym $mod+Shift+1 move container to workspace $ws1
 bindsym $mod+Shift+2 move container to workspace $ws2
@@ -145,6 +150,7 @@ bindsym $mod+Shift+3 move container to workspace $ws3
 bindsym $mod+Shift+4 move container to workspace $ws4
 bindsym $mod+Shift+5 move container to workspace $ws5
 bindsym $mod+Shift+6 move container to workspace $ws6
+bindsym $mod+Shift+7 move container to workspace $ws7
 
 # Звук/яркость — если железо умеет.
 bindsym XF86AudioRaiseVolume exec amixer set Master 5%+ 2>/dev/null

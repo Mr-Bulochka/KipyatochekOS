@@ -6,12 +6,16 @@
 #   .\run-kos.ps1 --minimal      - pure console
 #   .\run-kos.ps1 --headless     - no window, VNC on :5 (for screenshots)
 #   .\run-kos.ps1 --iso <file>   - boot from ISO image
+#   .\run-kos.ps1 -NoGl          - force virtio-gpu-pci (no virgl/OpenGL)
+#   .\run-kos.ps1 -NoAudio       - disable sound (intel-hda)
 #
 # Quit QEMU: Ctrl+A, then X
 param(
     [switch]$Tui,
     [switch]$Minimal,
     [switch]$Headless,
+    [switch]$NoGl,
+    [switch]$NoAudio,
     [string]$Iso = "",
     [string]$Initrd = "",
     [int]$Memory = 4096,
@@ -60,22 +64,43 @@ if (Test-Path $persist) {
 # Network for kOSb and apk.
 $common += @('-netdev', 'user,id=n0', '-device', 'virtio-net-pci,netdev=n0')
 
+# Звук: QEMU отдаёт гостю intel-hda (hda-duplex), хост-бэкенд — DirectSound.
+# В minimal/tui звук не нужен, там -nographic.
+$audio = @()
+if (-not $NoAudio -and $mode -ne 'minimal' -and $mode -ne 'tui') {
+    $audio = @('-audiodev', 'dsound,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0')
+}
+
 if ($Headless) {
     $common += @('-display', 'none', '-vnc', '127.0.0.1:5')
     $common += @('-device', 'virtio-gpu-pci')
+    $common += $audio
 } elseif ($mode -eq 'minimal' -or $mode -eq 'tui') {
     $common += @('-nographic')
 } else {
     # Graphical: real window, virtual GPU, keyboard + tablet.
-    $common += @('-device', 'virtio-gpu-pci', '-vga', 'none')
-    $common += @('-device', 'virtio-keyboard-pci', '-device', 'virtio-tablet-pci')
-    $common += @('-display', 'gtk')
-    $common += @('-serial', 'file:' + (Join-Path $me 'out\graphical-serial.log'))
-}
+    $gfx = @('-device', 'virtio-keyboard-pci', '-device', 'virtio-tablet-pci')
+    $gfx += $audio
+    $gfx += @('-serial', 'file:' + (Join-Path $me 'out\graphical-serial.log'))
 
-Write-Host "kOS: booting ($mode)..." -ForegroundColor Cyan
-& $qemu @common -accel whpx
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "WHPX unavailable, trying TCG (slower)..." -ForegroundColor Yellow
-    & $qemu @common -accel tcg
+    # Сначала пробуем virtio-gpu-gl-pci (virgl/OpenGL): QEMU на Windows умеет
+    # его с -display gtk,gl=on. Если OpenGL недоступен (QEMU вышел с кодом 1),
+    # откатываемся на virtio-gpu-pci — программный рендер llvmpipe.
+    if (-not $NoGl) {
+        Write-Host "kOS: booting ($mode, virtio-gpu-gl)..." -ForegroundColor Cyan
+        & $qemu @common @gfx -device 'virtio-gpu-gl-pci' -vga none -display 'gtk,gl=on' -accel whpx
+        $code = $LASTEXITCODE
+        if ($code -ne 1) { exit $code }
+        Write-Host "WHPX недоступен, пробую TCG..." -ForegroundColor Yellow
+        & $qemu @common @gfx -device 'virtio-gpu-gl-pci' -vga none -display 'gtk,gl=on' -accel tcg
+        $code = $LASTEXITCODE
+        if ($code -ne 1) { exit $code }
+        Write-Host "virtio-gpu-gl не поддерживается, откат на virtio-gpu-pci..." -ForegroundColor Yellow
+    }
+
+    & $qemu @common @gfx -device 'virtio-gpu-pci' -vga none -display gtk -accel whpx
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "WHPX unavailable, trying TCG (slower)..." -ForegroundColor Yellow
+        & $qemu @common @gfx -device 'virtio-gpu-pci' -vga none -display gtk -accel tcg
+    }
 }

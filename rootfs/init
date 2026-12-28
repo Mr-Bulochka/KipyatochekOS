@@ -84,6 +84,14 @@ loadmod drm_client_lib
 loadmod virtio-gpu
 loadmod bochs
 
+# Звук: intel-hda (QEMU) и virtio-snd — оба есть в ядре Alpine.
+loadmod snd
+loadmod snd-pcm
+loadmod snd-timer
+loadmod snd-hda-intel
+loadmod snd-hda-codec-generic
+loadmod virtio_snd
+
 # Сеть (нужна для apk и kOSb)
 loadmod virtio_net
 

@@ -2,7 +2,8 @@
 # Boots the alpha image headless with VNC + HMP monitor, takes screenshots and
 # can send key chords at given times, then stops QEMU.
 #
-#   .\graphical-test.ps1 -ShotAt 60,90 -Keys '70:meta_l-b'
+#   .\graphical-test.ps1 -ShotAt 60,90 -Keys '70:alt-b'   # Alt+B (meta_l = Super)
+#   .\graphical-test.ps1 -Gl -ShotAt 90 -Name gfxgl   # virtio-gpu-gl (virgl)
 param(
     [int[]]$ShotAt = @(75),
     [string[]]$Keys = @(),
@@ -12,15 +13,33 @@ param(
     [string]$Mode = "alpha",
     [string]$Console = "ttyS0",
     [int]$Memory = 4096,
+    [int]$VncDisplay = 5,
+    [int]$MonPort = 4455,
+    [int]$QmpPort = 0,
+    [switch]$Gl,
+    [switch]$NoAudio,
     [switch]$KeepAlive
 )
 $me = Split-Path -Parent $MyInvocation.MyCommand.Path
 $qemu = 'D:\Tools\qemu\qemu-system-x86_64.exe'
 if (-not $Initrd) { $Initrd = Join-Path $me 'out\kOS-alpha-initramfs.cpio.gz' }
 $log = Join-Path $me "out\$Name-serial.log"
-$monPort = 4455
+$monPort = $MonPort
 Remove-Item $log -ErrorAction SilentlyContinue
 Get-ChildItem (Join-Path $me 'out') -Filter "$Name-*.png" -ErrorAction SilentlyContinue | Remove-Item -Force
+
+# Графика: по умолчанию virtio-gpu-pci (программный рендер, работает с VNC).
+# С -Gl — virtio-gpu-gl-pci + egl-headless (virgl/OpenGL, если QEMU умеет).
+$gpu = @('-device', 'virtio-gpu-pci', '-display', 'none')
+if ($Gl) {
+    $gpu = @('-device', 'virtio-gpu-gl-pci', '-display', 'egl-headless,gl=on')
+}
+
+# Звук: intel-hda + hda-duplex, хост-бэкенд DirectSound.
+$audio = @()
+if (-not $NoAudio) {
+    $audio = @('-audiodev', 'dsound,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0')
+}
 
 $qargs = @(
     '-m', "$Memory", '-smp', '4', '-cpu', 'max',
@@ -28,17 +47,19 @@ $qargs = @(
     '-initrd', $Initrd,
     '-append', "`"console=$Console quiet kos.mode=$Mode $AppendExtra`"",
     '-drive', ("file=" + (Join-Path $me 'out\persist.img') + ",format=raw,if=virtio"),
-    '-device', 'virtio-gpu-pci',
     '-device', 'virtio-keyboard-pci',
     '-device', 'virtio-tablet-pci',
     '-netdev', 'user,id=n0', '-device', 'virtio-net-pci,netdev=n0',
     '-vga', 'none',
-    '-display', 'none',
-    '-vnc', '127.0.0.1:5',
+    '-vnc', "127.0.0.1:$VncDisplay",
     '-monitor', "tcp:127.0.0.1:$monPort,server,nowait",
     '-serial', "file:$log",
     '-accel', 'whpx'
-)
+) + $gpu + $audio
+# QMP нужен для отправки мыши (input-send-event): -QmpPort 4466.
+if ($QmpPort -gt 0) {
+    $qargs += @('-qmp', "tcp:127.0.0.1:$QmpPort,server,nowait")
+}
 
 $p = Start-Process -FilePath $qemu -ArgumentList $qargs -PassThru `
     -RedirectStandardError (Join-Path $me 'out\gfx-qemu.err')

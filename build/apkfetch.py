@@ -65,6 +65,21 @@ ROOTS = [
     # --- Разработка и повседневные инструменты ---
     "git", "python3", "bash", "zsh", "tmux", "screen",
     "openssl", "sqlite", "pciutils", "usbutils",
+
+    # --- игры и графика -------------------------------------------------------
+    # SDL2: окна, ввод, 2D-рендер. В Alpine 3.24 sdl2_image/mixer/ttf тянут
+    # sdl2-compat + sdl3 — это совместимый слой, libSDL2-2.0.so.0 остаётся.
+    "sdl2", "sdl2_image", "sdl2_mixer", "sdl2_ttf",
+    # Vulkan: loader + lavapipe (программный рендер в QEMU), virtio (Venus для
+    # virtio-gpu-gl) и intel (для реальных видеокарт Intel).
+    "vulkan-loader", "mesa-vulkan-swrast", "mesa-vulkan-virtio", "mesa-vulkan-intel",
+    "vulkan-tools",                # vulkaninfo — проверка Vulkan в системе
+    # Звук: ALSA (QEMU отдаёт intel-hda), утилиты amixer/aplay/speaker-test.
+    "alsa-lib", "alsa-utils", "alsa-ucm-conf", "alsa-topology-conf",
+    # Ввод: evdev/геймпады и тестовые утилиты.
+    "libevdev", "evtest", "linuxconsoletools",
+    # Классика для терминала (SDL-игра kos-snake лежит в rootfs-gfx/usr/bin).
+    "nethack",
 ]
 
 

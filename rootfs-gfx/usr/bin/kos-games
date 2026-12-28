@@ -1,0 +1,77 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — меню игр (плавающее окно foot)
+# ==============================================================================
+# 1 — kOS Snake (SDL2), 2 — Nethack (терминал), q — закрыть.
+# Игра открывается на седьмом рабочем столе «7:games», а меню остаётся на
+# том столе, где его открыли.
+# ==============================================================================
+
+export TERM=xterm-256color
+printf '\033[?25l'
+. /usr/bin/kos-icons
+
+ACC=$(printf '\033[1;38;2;239;177;133m')
+ACC2=$(printf '\033[38;2;217;139;95m')
+BONE=$(printf '\033[38;2;234;220;203m')
+MUTE=$(printf '\033[38;2;166;146;126m')
+DIM=$(printf '\033[38;2;95;76;62m')
+RST=$(printf '\033[0m')
+
+center() {
+    line="$1"
+    width="$2"
+    cols="$3"
+    pad=$(((cols - width) / 2))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '%*s%s\n' "$pad" "" "$line"
+}
+
+center_last() {
+    line="$1"
+    width="$2"
+    cols="$3"
+    pad=$(((cols - width) / 2))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '%*s%s' "$pad" "" "$line"
+}
+
+item() {
+    icon="$1"
+    label="$2"
+    key="$3"
+    printf '  %s%s%s  %s%s%s %s%s%s\n' \
+        "$ACC2" "$icon" "$RST" "$BONE" "$label" "$RST" "$MUTE" "$key" "$RST"
+}
+
+sleep 1
+/usr/bin/kos-arrange-once
+
+while :; do
+    cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+    [ -z "$cols" ] && cols=31
+
+    printf '\033[?2026h\033[2J\033[H'
+
+    center "$ACC kOS $RST $MUTE· игры$RST" 10 "$cols"
+    printf '\n'
+
+    item "$I_GAME" "kOS Snake  " "1"
+    item "$I_TERM" "Nethack    " "2"
+
+    printf '\n'
+    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–2%s %sзапуск%s\n' \
+        "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" \
+        "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$RST"
+    printf '\n'
+    center_last "$DIM KipyatochekOS $RST" 13 "$cols"
+
+    printf '\033[?2026l'
+
+    key=$(/usr/bin/kos-readkey)
+    case "$key" in
+        1) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-snake >/tmp/kos-snake.log 2>&1 & ;;
+        2) swaymsg workspace "7:games" >/dev/null 2>&1; setsid foot -e nethack >/dev/null 2>&1 & ;;
+        q) exit 0 ;;
+    esac
+done

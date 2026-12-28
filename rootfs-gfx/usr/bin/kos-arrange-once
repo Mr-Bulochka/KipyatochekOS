@@ -70,6 +70,14 @@ size kos-sys "$SYS_W" "$SYS_H"
 move kos-menu "$MENU_X" "$MENU_Y"
 size kos-menu "$MENU_W" "$MENU_H"
 
+move kos-games "$MENU_X" "$MENU_Y"
+size kos-games "$MENU_W" "$MENU_H"
+
+# Окно игры kOS Snake (800x600) — по центру экрана.
+SNAKE_X=$(( (W - 800) / 2 ))
+SNAKE_Y=$(( (H - 600) / 2 ))
+move kos-snake "$SNAKE_X" "$SNAKE_Y"
+
 move kos-cal "$CAL_X" "$CAL_Y"
 size kos-cal "$CAL_W" "$CAL_H"
 
