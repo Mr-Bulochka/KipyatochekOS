@@ -144,14 +144,15 @@ ISO будет грузиться и через BIOS, и через UEFI; есл
 - ввод: `libevdev`, `evtest`, `linuxconsoletools` (геймпады через evdev);
 - игра в терминале: `nethack`.
 
-Честно о производительности: в QEMU без проброса видеокарты графика рисуется
-программно (Mesa llvmpipe / lavapipe), поэтому 2D-игры на SDL2 и браузерные
-игры в kOSb работают, а тяжёлые 3D-игры не пойдут. В интерактивном запуске
-`run-kos.ps1` пробует включить `virtio-gpu-gl-pci` (virgl/OpenGL) с
-`-display gtk,gl=on`; если QEMU на хосте не умеет OpenGL, он откатывается на
-`virtio-gpu-pci`. В headless-тесте с VNC (`graphical-test.ps1`) используется
-`virtio-gpu-pci` (или `-Gl` с `egl-headless`). Звук идёт через QEMU
-`intel-hda` → DirectSound хоста, внутри гостя — ALSA.
+Честно о производительности: в QEMU графика рисуется программно (Mesa
+llvmpipe / lavapipe), поэтому 2D-игры на SDL2 и браузерные игры в kOSb
+работают, а тяжёлые 3D-игры не пойдут. `run-kos.ps1` пробует включить
+`virtio-gpu-gl-pci` (virgl/OpenGL) с `-display gtk,gl=on`, но на проверенном
+QEMU 11.1 под Windows гость всё равно получает llvmpipe: реального
+GPU-ускорения в Windows-QEMU нет, а если OpenGL-режим не запустится, скрипт
+откатится на `virtio-gpu-pci`. В headless-тесте с VNC (`graphical-test.ps1`)
+используется `virtio-gpu-pci` (или `-Gl` с `egl-headless`). Звук идёт через
+QEMU `intel-hda` → DirectSound хоста, внутри гостя — ALSA.
 
 Собрать игру заново: `build\build-snake.ps1` (или `rust/build-snake.sh`).
 Исходник — `rust/kos-snake/src/main.rs`, готовый бинарник —
@@ -258,10 +259,10 @@ cd kernel
   тема, пресеты и счётчик загрузок. Установщика на диск пока нет.
 - kOSb — это Chromium с оформлением и настройками, а не переписанный с нуля
   браузер.
-- В QEMU графика по умолчанию рисуется программно (llvmpipe/lavapipe) и
-  работает медленнее, чем на настоящем компьютере; тяжёлые 3D-игры не пойдут.
-  `virtio-gpu-gl-pci` (virgl) в интерактивном запуске может дать ускорение,
-  если QEMU на хосте поддерживает OpenGL.
+- В QEMU графика рисуется программно (llvmpipe/lavapipe) и работает медленнее,
+  чем на настоящем компьютере; тяжёлые 3D-игры не пойдут. `virtio-gpu-gl-pci`
+  (virgl) на проверенном QEMU 11.1 под Windows ускорения не дал — гость всё
+  равно остаётся на llvmpipe.
 - ISO собирается, но на реальной флешке и на разных компьютерах пока
   проверен мало. На некоторых прошивках может понадобиться режим
   совместимости (CSM/Legacy).
