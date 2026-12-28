@@ -4,7 +4,9 @@
 #   .\run.ps1                      - QEMU window, type in it (serial goes to out\serial.log)
 #   .\run.ps1 -Headless            - no window: boot, screenshot to out\screen.png, serial log
 #   .\run.ps1 -Headless -Keys "help" - same, but type a command before the screenshot
+#   .\run.ps1 -NoNet              - start without the e1000 network card
 #
+# Network: QEMU user-mode network (10.0.2.0/24, gateway 10.0.2.2) + Intel e1000.
 # QEMU path: D:\Tools\qemu\qemu-system-x86_64.exe (override with -Qemu)
 
 param(
@@ -14,7 +16,8 @@ param(
     [int]$Seconds = 4,
     [int]$QmpPort = 45455,
     [string]$Qemu = 'D:\Tools\qemu\qemu-system-x86_64.exe',
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$NoNet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +43,11 @@ $common = @(
     '-accel', 'tcg',
     '-vga', 'std'
 )
+if (-not $NoNet) {
+    $common += @('-netdev', 'user,id=n0', '-device', 'e1000,netdev=n0')
+} else {
+    $common += @('-nic', 'none')
+}
 
 if ($Headless) {
     $qmp = "tcp:127.0.0.1:$QmpPort,server,nowait"

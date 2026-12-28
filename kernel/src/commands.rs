@@ -2,6 +2,7 @@
 
 use crate::cmd_fs;
 use crate::cmd_math;
+use crate::cmd_net;
 use crate::cmd_sys;
 use crate::cmd_text;
 use crate::{errln, oprintln};
@@ -151,6 +152,12 @@ pub static COMMANDS: &[CmdInfo] = &[
     cmd!("beep", "beep [freq] [ms]", "PC speaker beep", "system"),
     cmd!("fault", "fault", "test CPU exception handler", "system"),
     cmd!("panic", "panic", "test kernel panic handler", "system"),
+    // --- network ---
+    cmd!("ifconfig", "ifconfig", "show network interface (MAC/IP/link)", "network"),
+    cmd!("ip", "ip [addr|link|route]", "show network interface or routes", "network"),
+    cmd!("arp", "arp [-c]", "show or clear ARP table", "network"),
+    cmd!("ping", "ping [-c count] <ip>", "send ICMP echo requests", "network"),
+    cmd!("netstat", "netstat", "show network statistics and ARP table", "network"),
     // --- fun ---
     cmd!("banner", "banner <text>", "big ASCII banner", "fun"),
     cmd!("cowsay", "cowsay [text]...", "cow says something", "fun"),
@@ -166,7 +173,7 @@ pub fn find(name: &str) -> Option<&'static CmdInfo> {
 pub fn print_help(args: &[&str]) -> i32 {
     if args.is_empty() {
         oprintln!("kOS shell commands ({}):", COMMANDS.len());
-        let cats = ["files", "text", "math", "system", "fun"];
+        let cats = ["files", "text", "math", "system", "network", "fun"];
         for cat in cats {
             oprintln!();
             oprintln!("[{}]", cat);
@@ -317,6 +324,12 @@ pub fn run(name: &str, args: &[&str]) -> i32 {
         "beep" => cmd_sys::beep(args),
         "fault" => cmd_sys::fault(args),
         "panic" => cmd_sys::panic_cmd(args),
+        // network
+        "ifconfig" => cmd_net::ifconfig(args),
+        "ip" => cmd_net::ip(args),
+        "arp" => cmd_net::arp(args),
+        "ping" => cmd_net::ping(args),
+        "netstat" => cmd_net::netstat(args),
         // fun
         "banner" => cmd_sys::banner(args),
         "cowsay" => cmd_sys::cowsay(args),

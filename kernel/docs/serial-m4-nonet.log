@@ -1,0 +1,18 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 6 entries (3 files, 3 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 4
+132 commands, pipes, redirection, quotes, aliases, env, network
+Type 'help' for commands.
+
+> ifconfig
+eth0: no network interface (e1000 not found)
+hint: run QEMU with -netdev user,id=n0 -device e1000,netdev=n0
+> ping 10.0.2.2
+ping: network interface is not initialized
+> netstat
+netstat: network interface is not initialized
+> arp
+arp: network interface is not initialized
+> 

@@ -55,14 +55,15 @@ pub fn run() -> ! {
         while let Some(c) = keyboard::pop_char() {
             handle(c);
         }
+        crate::net::poll();
         sched::yield_now();
     }
 }
 
 fn kprintln_banner() {
     crate::kprintln!();
-    crate::kprintln!("kOS experimental kernel (Rust) - milestone 3");
-    crate::kprintln!("{} commands, pipes, redirection, quotes, aliases, env", commands::COMMANDS.len());
+    crate::kprintln!("kOS experimental kernel (Rust) - milestone 4");
+    crate::kprintln!("{} commands, pipes, redirection, quotes, aliases, env, network", commands::COMMANDS.len());
     crate::kprintln!("Type 'help' for commands.");
     crate::kprintln!();
 }
