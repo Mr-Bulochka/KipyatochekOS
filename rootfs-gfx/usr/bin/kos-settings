@@ -2,6 +2,11 @@
 # ==============================================================================
 # kOS — настройки (TUI)
 # ==============================================================================
+# Раздел «Тема и день/ночь» позволяет без кода менять режим (авто/день/ночь/
+# выключено), часовой пояс, смотреть фазы суток и задавать свои цвета для дня
+# и ночи. Все изменения сохраняются через CLI `kos daynight` в
+# /persist/kos-theme.conf и применяются сразу.
+#
 # В самом низу меню спрятан «секретный раздел». Он открывается кодом
 # бессмертия из классического Doom (IDDQD, подойдёт и IDKFA). Внутри —
 # переключатель пасхалки: ярлык Doom в сайдбаре и запуск игры.
@@ -11,18 +16,441 @@
 
 export TERM=xterm-256color
 
+# Пути можно переопределить переменными окружения — удобно для проверок.
+KOS_READKEY="${KOS_READKEY:-/usr/bin/kos-readkey}"
+KOS_CLI="${KOS_CLI:-/usr/bin/kos}"
+KOS_DAYNIGHT="${KOS_DAYNIGHT:-/usr/bin/kos-daynight}"
+
 reveal=0
 msg=""
+theme_msg=""
 
+# Сбросить цвета терминала при выходе.
+trap 'printf "\033[0m"' 0
+
+# ------------------------------------------------------------------------------
+# Общие помощники.
+# ------------------------------------------------------------------------------
+read_key() {
+    "$KOS_READKEY"
+}
+
+# Вызов CLI `kos daynight ...` (единый источник правды для настроек темы).
+daynight() {
+    if [ -x "$KOS_CLI" ]; then
+        "$KOS_CLI" daynight "$@"
+    elif [ -x "$KOS_DAYNIGHT" ]; then
+        "$KOS_DAYNIGHT" "$@"
+    else
+        echo "kos-daynight не найден" >&2
+        return 127
+    fi
+}
+
+# Перечитать текущую палитру из /run/kos/theme.env и собрать ANSI-цвета TUI.
+refresh_colors() {
+    if [ -f /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env
+    fi
+    : "${KOS_BG_RGB:=13;9;6}"
+    : "${KOS_TEXT_RGB:=234;220;203}"
+    : "${KOS_ACCENT2_RGB:=231;188;151}"
+    : "${KOS_MUTED_RGB:=166;146;126}"
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    RST=$(printf '\033[0m\033[38;2;%sm\033[48;2;%sm' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+}
+
+clear_screen() {
+    refresh_colors
+    printf '\033[38;2;%sm\033[48;2;%sm\033[2J\033[H' "$KOS_TEXT_RGB" "$KOS_BG_RGB"
+}
+
+# Преобразовать #rrggbb в три десятичных числа для ANSI truecolor.
+hex_to_rgb() {
+    h=${1#\#}
+    HEX_R=$((0x${h%????}))
+    rest=${h#??}
+    HEX_G=$((0x${rest%??}))
+    HEX_B=$((0x${rest#??}))
+}
+
+# Цветной прямоугольник-образец для hex-цвета.
+swatch() {
+    case "$1" in
+        \#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+        *)
+            printf '      '
+            return
+            ;;
+    esac
+    hex_to_rgb "$1"
+    printf '\033[48;2;%d;%d;%dm      \033[0m' "$HEX_R" "$HEX_G" "$HEX_B"
+}
+
+# ------------------------------------------------------------------------------
+# Тема и день/ночь.
+# ------------------------------------------------------------------------------
+mode_label() {
+    case "$1" in
+        auto) MODE_LABEL="авто (по времени)" ;;
+        day) MODE_LABEL="день" ;;
+        night) MODE_LABEL="ночь" ;;
+        off) MODE_LABEL="выключено" ;;
+        *) MODE_LABEL="$1" ;;
+    esac
+}
+
+color_label() {
+    case "$1" in
+        bg) COLOR_LABEL="фон" ;;
+        panel) COLOR_LABEL="панели" ;;
+        border) COLOR_LABEL="рамки" ;;
+        accent) COLOR_LABEL="акцент" ;;
+        text) COLOR_LABEL="текст" ;;
+        muted) COLOR_LABEL="приглушённый" ;;
+        *) COLOR_LABEL="$1" ;;
+    esac
+}
+
+phase_hour() {
+    case "$1" in
+        morning) PHASE_HOUR=8 ;;
+        day) PHASE_HOUR=12 ;;
+        evening) PHASE_HOUR=19 ;;
+        night) PHASE_HOUR=23 ;;
+    esac
+}
+
+phase_label() {
+    case "$1" in
+        morning) PHASE_LABEL="утро" ;;
+        day) PHASE_LABEL="день" ;;
+        evening) PHASE_LABEL="вечер" ;;
+        night) PHASE_LABEL="ночь" ;;
+    esac
+}
+
+# Получить палитру фазы через CLI (без изменения конфига).
+preview_palette() {
+    out=$(daynight preview "$1" 2>/dev/null)
+    PV_BG=$(printf '%s\n' "$out" | sed -n 's/^bg=//p')
+    PV_PANEL=$(printf '%s\n' "$out" | sed -n 's/^panel=//p')
+    PV_BORDER=$(printf '%s\n' "$out" | sed -n 's/^border=//p')
+    PV_ACCENT=$(printf '%s\n' "$out" | sed -n 's/^accent=//p')
+    PV_TEXT=$(printf '%s\n' "$out" | sed -n 's/^text=//p')
+    PV_MUTED=$(printf '%s\n' "$out" | sed -n 's/^muted=//p')
+    PV_WALL=$(printf '%s\n' "$out" | sed -n 's/^wallpaper=//p')
+}
+
+# Один раз посчитать палитры всех фаз и запомнить их до выхода из меню.
+preview_load_all() {
+    for p in morning day evening night; do
+        preview_palette "$p"
+        eval "PV_${p}_BG=\$PV_BG"
+        eval "PV_${p}_PANEL=\$PV_PANEL"
+        eval "PV_${p}_BORDER=\$PV_BORDER"
+        eval "PV_${p}_ACCENT=\$PV_ACCENT"
+        eval "PV_${p}_TEXT=\$PV_TEXT"
+        eval "PV_${p}_MUTED=\$PV_MUTED"
+        eval "PV_${p}_WALL=\$PV_WALL"
+    done
+}
+
+# Достать запомненную палитру фазы в PV_*.
+preview_use_cached() {
+    eval "PV_BG=\$PV_$1_BG"
+    eval "PV_PANEL=\$PV_$1_PANEL"
+    eval "PV_BORDER=\$PV_$1_BORDER"
+    eval "PV_ACCENT=\$PV_$1_ACCENT"
+    eval "PV_TEXT=\$PV_$1_TEXT"
+    eval "PV_MUTED=\$PV_$1_MUTED"
+    eval "PV_WALL=\$PV_$1_WALL"
+}
+
+theme_mode_menu() {
+    while :; do
+        clear_screen
+        cur=$(daynight mode 2>/dev/null)
+        mode_label "$cur"
+        printf '\n  %sРежим темы%s\n\n' "$ACC" "$RST"
+        printf '  Сейчас: %s%s%s\n\n' "$TXT" "$MODE_LABEL" "$RST"
+        printf '  %s[1]%s auto  — по местному времени (утро/день/вечер/ночь)\n' "$ACC" "$RST"
+        printf '  %s[2]%s day   — всегда дневная палитра\n' "$ACC" "$RST"
+        printf '  %s[3]%s night — всегда ночная палитра\n' "$ACC" "$RST"
+        printf '  %s[4]%s off   — смена по времени выключена\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n\n  > ' "$ACC" "$RST"
+        k=$(read_key)
+        case "$k" in
+            1|2|3|4)
+                case "$k" in
+                    1) m=auto ;;
+                    2) m=day ;;
+                    3) m=night ;;
+                    4) m=off ;;
+                esac
+                out=$(daynight mode "$m" 2>&1)
+                theme_msg="Режим: $m. $out"
+                return
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+theme_timezone_input() {
+    clear_screen
+    cur=$(daynight timezone 2>/dev/null)
+    printf '\n  %sЧасовой пояс%s\n\n' "$ACC" "$RST"
+    printf '  Сейчас: %s%s%s\n\n' "$TXT" "$cur" "$RST"
+    printf '  Примеры: %sAsia/Yekaterinburg%s, %sEurope/Moscow%s,\n' "$ACC" "$RST" "$ACC" "$RST"
+    printf '           %s+05:00%s, %s-03:00%s, %slocal%s\n\n' "$ACC" "$RST" "$ACC" "$RST" "$ACC" "$RST"
+    printf '  Введите пояс (пусто — оставить как есть):\n\n  > '
+    read -r tz
+    tz=$(printf '%s' "$tz" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$tz" ] && return
+    out=$(daynight timezone "$tz" 2>&1)
+    if [ $? -eq 0 ]; then
+        theme_msg="Часовой пояс: $tz"
+    else
+        printf '\n  %s%s%s\n\n  Enter — назад' "$TXT" "$out" "$RST"
+        read x
+        theme_msg="Пояс не изменён: $out"
+    fi
+}
+
+theme_preview_menu() {
+    preview_load_all
+    while :; do
+        clear_screen
+        cur_mode=$(daynight mode 2>/dev/null)
+        cur_hour=$(daynight hour 2>/dev/null)
+        printf '\n  %sПредпросмотр фаз суток%s\n\n' "$ACC" "$RST"
+        printf '  Режим: %s%s%s   Подмена часа: %s%s%s\n\n' \
+            "$TXT" "$cur_mode" "$RST" "$TXT" "${cur_hour:-auto}" "$RST"
+        i=1
+        for p in morning day evening night; do
+            phase_label "$p"
+            phase_hour "$p"
+            preview_use_cached "$p"
+            printf '  %s[%d]%s %-7s (час %02d)  %s %s %s %s %s %s\n' \
+                "$ACC" "$i" "$RST" "$PHASE_LABEL" "$PHASE_HOUR" \
+                "$(swatch "$PV_BG")" "$(swatch "$PV_PANEL")" "$(swatch "$PV_BORDER")" \
+                "$(swatch "$PV_ACCENT")" "$(swatch "$PV_TEXT")" "$(swatch "$PV_MUTED")"
+            printf '      %sфон %s  панель %s  рамка %s%s\n' \
+                "$MUTE" "$PV_BG" "$PV_PANEL" "$PV_BORDER" "$RST"
+            printf '      %sакцент %s  текст %s  приглуш. %s  обои %s%s\n' \
+                "$MUTE" "$PV_ACCENT" "$PV_TEXT" "$PV_MUTED" "$(basename "$PV_WALL")" "$RST"
+            i=$((i + 1))
+        done
+        printf '\n  %s[0]%s вернуть авто (по местному времени)\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n\n' "$ACC" "$RST"
+        printf '  Выбор применит фазу на рабочем столе (режим станет auto).\n'
+        if [ -n "$theme_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$theme_msg" "$RST"
+        fi
+        printf '\n  > '
+        k=$(read_key)
+        theme_msg=""
+        case "$k" in
+            1|2|3|4)
+                case "$k" in
+                    1) p=morning ;;
+                    2) p=day ;;
+                    3) p=evening ;;
+                    4) p=night ;;
+                esac
+                phase_label "$p"
+                phase_hour "$p"
+                if [ "$cur_mode" != "auto" ]; then
+                    daynight mode auto >/dev/null 2>&1
+                fi
+                out=$(daynight hour "$PHASE_HOUR" 2>&1)
+                theme_msg="Предпросмотр: $PHASE_LABEL (час $PHASE_HOUR). $out"
+                ;;
+            0)
+                out=$(daynight hour auto 2>&1)
+                theme_msg="Подмена часа выключена (auto). $out"
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+theme_palette_menu() { # $1 day|night
+    part=$1
+    if [ "$part" = "day" ]; then
+        title="Цвета дня"
+    else
+        title="Цвета ночи"
+    fi
+    while :; do
+        clear_screen
+        # Забираем все цвета палитры одним вызовом CLI.
+        CUR_bg=""; CUR_panel=""; CUR_border=""; CUR_accent=""; CUR_text=""; CUR_muted=""
+        while IFS='=' read -r ck cv; do
+            case "$ck" in
+                "${part}_bg") CUR_bg=$cv ;;
+                "${part}_panel") CUR_panel=$cv ;;
+                "${part}_border") CUR_border=$cv ;;
+                "${part}_accent") CUR_accent=$cv ;;
+                "${part}_text") CUR_text=$cv ;;
+                "${part}_muted") CUR_muted=$cv ;;
+            esac
+        done <<EOF
+$(daynight list 2>/dev/null)
+EOF
+        printf '\n  %s%s%s\n\n' "$ACC" "$title" "$RST"
+        # Общая полоска палитры для наглядности.
+        printf '  Палитра:'
+        for key in bg panel border accent text muted; do
+            eval "val=\$CUR_$key"
+            printf ' %s' "$(swatch "$val")"
+        done
+        printf '\n\n'
+        i=1
+        for key in bg panel border accent text muted; do
+            full="${part}_${key}"
+            eval "val=\$CUR_$key"
+            color_label "$key"
+            printf '  %s[%d]%s %-14s %s  %s%s%s\n' \
+                "$ACC" "$i" "$RST" "$COLOR_LABEL" "$(swatch "$val")" "$TXT" "$val" "$RST"
+            i=$((i + 1))
+        done
+        printf '\n  %s[q]%s назад\n' "$ACC" "$RST"
+        printf '  Введите номер цвета, чтобы изменить (hex, например #0d0906).\n'
+        if [ -n "$theme_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$theme_msg" "$RST"
+        fi
+        printf '\n  > '
+        k=$(read_key)
+        theme_msg=""
+        case "$k" in
+            1) theme_color_input "$part" bg ;;
+            2) theme_color_input "$part" panel ;;
+            3) theme_color_input "$part" border ;;
+            4) theme_color_input "$part" accent ;;
+            5) theme_color_input "$part" text ;;
+            6) theme_color_input "$part" muted ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+theme_color_input() { # $1 day|night, $2 ключ цвета
+    part=$1
+    key=$2
+    full="${part}_${key}"
+    color_label "$key"
+    clear_screen
+    cur=$(daynight get "$full" 2>/dev/null)
+    printf '\n  %sЦвет: %s (%s)%s\n\n' "$ACC" "$COLOR_LABEL" "$full" "$RST"
+    printf '  Сейчас: %s%s%s  %s\n\n' "$TXT" "$cur" "$RST" "$(swatch "$cur")"
+    printf '  Введите цвет в формате %s#rrggbb%s (например, %s#0d0906%s).\n' "$ACC" "$RST" "$ACC" "$RST"
+    printf '  Можно без #: %s0d0906%s.\n' "$ACC" "$RST"
+    printf '  Пусто — отмена, %s-%s — вернуть цвет по умолчанию.\n\n  > ' "$ACC" "$RST"
+    read -r val
+    val=$(printf '%s' "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -z "$val" ] && return
+    if [ "$val" = "-" ] || [ "$val" = "reset" ]; then
+        out=$(daynight reset "$full" 2>&1)
+        theme_msg="Цвет $full сброшен. $out"
+        return
+    fi
+    case "$val" in
+        \#*) hex=${val#\#} ;;
+        *) hex=$val ;;
+    esac
+    case "$hex" in
+        [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+        *)
+            printf '\n  %sНеверный формат: %s%s\n' "$ACC" "$val" "$RST"
+            printf '  Нужно 6 hex-цифр, например #0d0906.\n\n  Enter — назад'
+            read x
+            theme_msg="Цвет не изменён: нужен формат #rrggbb"
+            return
+            ;;
+    esac
+    hex=$(printf '%s' "$hex" | tr 'A-F' 'a-f')
+    norm="#$hex"
+    out=$(daynight set "$full" "$norm" 2>&1)
+    if [ $? -eq 0 ]; then
+        theme_msg="Сохранено: $full=$norm"
+    else
+        printf '\n  %s%s%s\n\n  Enter — назад' "$TXT" "$out" "$RST"
+        read x
+        theme_msg="Ошибка: $out"
+    fi
+}
+
+theme_reset_confirm() {
+    clear_screen
+    printf '\n  %sСброс темы%s\n\n' "$ACC" "$RST"
+    printf '  Все пользовательские настройки темы будут удалены:\n'
+    printf '  режим, часовой пояс, цвета дня и ночи, подмена часа.\n'
+    printf '  Вернутся значения по умолчанию из /etc/kos/theme.conf.\n\n'
+    printf '  %s[1]%s да, сбросить\n' "$ACC" "$RST"
+    printf '  %s[q]%s отмена\n\n  > ' "$ACC" "$RST"
+    k=$(read_key)
+    case "$k" in
+        1)
+            out=$(daynight reset 2>&1)
+            theme_msg="Сброшено к значениям по умолчанию. $out"
+            ;;
+        *) theme_msg="Сброс отменён" ;;
+    esac
+}
+
+theme_section() {
+    while :; do
+        clear_screen
+        cur_mode=$(daynight mode 2>/dev/null)
+        cur_tz=$(daynight timezone 2>/dev/null)
+        conf_path=$(daynight config 2>/dev/null | sed -n 's/^user=//p')
+        [ -z "$conf_path" ] && conf_path=/persist/kos-theme.conf
+        mode_label "$cur_mode"
+        printf '\n  %sТема и день/ночь%s\n\n' "$ACC" "$RST"
+        printf '  Режим: %s%s%s   Часовой пояс: %s%s%s\n' \
+            "$TXT" "$MODE_LABEL" "$RST" "$TXT" "$cur_tz" "$RST"
+        printf '  Настройки: %s%s%s\n\n' "$MUTE" "$conf_path" "$RST"
+        printf '  %s[1]%s Режим: авто / день / ночь / выключено\n' "$ACC" "$RST"
+        printf '  %s[2]%s Часовой пояс (Asia/Yekaterinburg или +05:00)\n' "$ACC" "$RST"
+        printf '  %s[3]%s Предпросмотр: утро / день / вечер / ночь\n' "$ACC" "$RST"
+        printf '  %s[4]%s Цвета дня (фон, панели, рамки, акцент, текст, приглушённый)\n' "$ACC" "$RST"
+        printf '  %s[5]%s Цвета ночи\n' "$ACC" "$RST"
+        printf '  %s[6]%s Сбросить к значениям по умолчанию\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$theme_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$theme_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        theme_msg=""
+        case "$key" in
+            1) theme_mode_menu ;;
+            2) theme_timezone_input ;;
+            3) theme_preview_menu ;;
+            4) theme_palette_menu day ;;
+            5) theme_palette_menu night ;;
+            6) theme_reset_confirm ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Секретный раздел (пасхалка Doom).
+# ------------------------------------------------------------------------------
 secret_section() {
-    clear
-    printf '\n  \033[1;38;2;239;177;133mСекретный раздел\033[0m\n\n'
+    clear_screen
+    printf '\n  %sСекретный раздел%s\n\n' "$ACC" "$RST"
     printf '  Говорят, в 1993 году здесь открывали портал.\n'
     printf '  Код портала (бессмертие из Doom, 5 букв): '
     code=""
     i=0
     while [ "$i" -lt 5 ]; do
-        ch=$(/usr/bin/kos-readkey)
+        ch=$(read_key)
         [ -z "$ch" ] && break
         code="$code$ch"
         i=$((i + 1))
@@ -39,8 +467,8 @@ secret_section() {
     esac
 
     while :; do
-        clear
-        printf '\n  \033[1;38;2;239;177;133mСекретный раздел\033[0m  портал открыт\n\n'
+        clear_screen
+        printf '\n  %sСекретный раздел%s  портал открыт\n\n' "$ACC" "$RST"
         if /usr/bin/kos-doom-enabled; then
             state="включён"
             action="выключить"
@@ -51,7 +479,7 @@ secret_section() {
         printf '  Doom (1993): %s\n\n' "$state"
         printf '  [1] %s Doom\n' "$action"
         printf '  [q] назад\n\n  > '
-        key=$(/usr/bin/kos-readkey)
+        key=$(read_key)
         case "$key" in
             1)
                 if /usr/bin/kos-doom-enabled; then
@@ -65,31 +493,45 @@ secret_section() {
     done
 }
 
+# ------------------------------------------------------------------------------
+# Главное меню.
+# ------------------------------------------------------------------------------
+# `kos-settings --theme` сразу открывает раздел темы (так работает kos-theme).
+direct_theme=0
+case "$1" in
+    --theme|theme) direct_theme=1 ;;
+esac
+
+if [ "$direct_theme" = "1" ]; then
+    theme_section
+    exit 0
+fi
+
 while :; do
-    clear
-    printf '\n  \033[1;38;2;239;177;133mkOS\033[0m  настройки\n\n'
-    printf '  [1] тема\n'
-    printf '  [2] пресеты\n'
-    printf '  [3] система\n'
-    printf '  [4] нижняя полоса\n'
-    printf '  [5] секретный раздел (не нажимать)\n'
+    clear_screen
+    printf '\n  %skOS%s  настройки\n\n' "$ACC" "$RST"
+    printf '  %s[1]%s тема и день/ночь\n' "$ACC" "$RST"
+    printf '  %s[2]%s пресеты\n' "$ACC" "$RST"
+    printf '  %s[3]%s система\n' "$ACC" "$RST"
+    printf '  %s[4]%s нижняя полоса\n' "$ACC" "$RST"
+    printf '  %s[5]%s секретный раздел (не нажимать)\n' "$ACC" "$RST"
     sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
     if [ "$reveal" = "1" ] || [ "$sol" = "on" ]; then
         if [ "$sol" = "on" ]; then
-            printf '  [6] Косынка: вкл\n'
+            printf '  %s[6]%s Косынка: вкл\n' "$ACC" "$RST"
         else
-            printf '  [6] Косынка: выкл\n'
+            printf '  %s[6]%s Косынка: выкл\n' "$ACC" "$RST"
         fi
     fi
-    printf '  [q] назад\n'
+    printf '  %s[q]%s назад\n' "$ACC" "$RST"
     if [ -n "$msg" ]; then
         printf '\n  %s\n' "$msg"
     fi
     printf '\n  > '
-    key=$(/usr/bin/kos-readkey)
+    key=$(read_key)
     msg=""
     case "$key" in
-        1) /usr/bin/kos-theme ;;
+        1) theme_section ;;
         2) /usr/bin/kos-presets ;;
         3) /usr/bin/kos-sysinfo ;;
         4) /usr/bin/kos-keybar-toggle ;;

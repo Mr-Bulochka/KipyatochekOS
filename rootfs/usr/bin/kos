@@ -39,6 +39,7 @@ kOS — команды
   kos daynight list           все ключи и значения
   kos daynight reset [ключ]   сбросить пользовательские настройки
   kos daynight hour 0..23|auto  подмена часа для теста
+  kos daynight preview morning|day|evening|night  цвета фазы без применения
   kos preset list             список пресетов
   kos preset apply <name>     применить пресет
   kos preset super            применить СУПЕР-пресет
