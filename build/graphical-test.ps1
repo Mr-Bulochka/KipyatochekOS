@@ -63,8 +63,8 @@ $qargs = @(
 ) + $gpu + $audio
 # QMP нужен для отправки мыши (input-send-event): -QmpPort 4466.
 if ($QmpPort -gt 0) {
-    $qargs += @('-qmp', "tcp:127.0.0.1:$QmpPort,server,nowait")}
-)
+    $qargs += @('-qmp', "tcp:127.0.0.1:$QmpPort,server,nowait")
+}
 if ($Share) {
     # Папка хоста как отдельный FAT-диск (/dev/vdb) — для отладочных файлов.
     $qargs += @('-drive', "file=fat:rw:$Share,format=raw,if=virtio")
