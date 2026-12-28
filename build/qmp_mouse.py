@@ -24,7 +24,7 @@ def recv(f):
             obj = json.loads(line.decode("utf-8"))
         except ValueError:
             continue
-        if "return" in obj or "error" in obj:
+        if "return" in obj or "error" in obj or "QMP" in obj:
             return obj
 
 
