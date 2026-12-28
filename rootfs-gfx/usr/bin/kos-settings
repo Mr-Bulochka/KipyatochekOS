@@ -12,6 +12,7 @@ while :; do
     printf '  [2] пресеты\n'
     printf '  [3] система\n'
     printf '  [4] нижняя полоса\n'
+    printf '  [5] установить kOS на диск\n'
     printf '  [q] назад\n\n  > '
     key=$(/usr/bin/kos-readkey)
     case "$key" in
@@ -19,6 +20,7 @@ while :; do
         2) /usr/bin/kos-presets ;;
         3) /usr/bin/kos-sysinfo ;;
         4) /usr/bin/kos-keybar-toggle ;;
+        5) /usr/bin/kos-install ;;
         q) exit 0 ;;
     esac
 done

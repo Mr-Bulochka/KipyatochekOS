@@ -150,6 +150,7 @@ draw_settings() {
         printf '\n  Применить:  : kos preset apply <name>\n'
         printf '  СУПЕР:      : kos preset super\n'
         printf '  Тема:       : kos theme mint|dark|alert\n'
+        printf '  Установка:  : kos install\n'
     } | main_lines
 }
 

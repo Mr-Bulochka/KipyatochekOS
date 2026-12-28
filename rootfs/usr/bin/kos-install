@@ -1,0 +1,541 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — установка системы на диск
+# ==============================================================================
+# Запуск:
+#   kos install                    — диалог: выбрать диск, подтвердить, установить
+#   kos install --disk /dev/vda    — выбрать диск сразу
+#   kos install --disk /dev/vda --yes  — без вопросов (для тестов)
+#   kos install --list             — показать подходящие диски
+#   kos install --source /dev/sr0  — откуда взять ядро и initramfs
+#
+# Что делает:
+#   1. Находит ядро (vmlinuz) и initramfs на загрузочном носителе (ISO/флешка).
+#   2. Создаёт на целевом диске таблицу MBR и два раздела FAT32:
+#        p1 KOSBOOT — syslinux, /boot/vmlinuz, /boot/initrd.gz, UEFI-загрузчик;
+#        p2 KOSDATA — /persist (тема, пресеты, счётчик загрузок).
+#   3. Ставит syslinux в MBR (BIOS) и копирует syslinux.efi (UEFI).
+#   4. Копирует настройки с текущего /persist, если он есть.
+# ==============================================================================
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+
+LOG=/tmp/kos-install.log
+BOOT_MNT=/mnt/kos-boot
+PERSIST_MNT=/mnt/kos-persist
+SOURCE_MNT=/mnt/kos-source
+SYSLINUX_DIR=/usr/share/syslinux
+
+DISK=""
+ASSUME_YES=0
+LIST_ONLY=0
+SOURCE_ARG=""
+SOURCE_DEV=""
+SOURCE_DISK=""
+SOURCE_KERNEL=""
+SOURCE_INITRD=""
+SOURCE_MOUNTED=0
+UEFI_OK=0
+
+: > "$LOG"
+
+# Цвета только на терминале, чтобы логи оставались чистыми.
+if [ -t 1 ]; then
+    C_ACC=$(printf '\033[1;38;2;239;177;133m')
+    C_WARN=$(printf '\033[1;31m')
+    C_OK=$(printf '\033[1;32m')
+    C_DIM=$(printf '\033[2m')
+    C_RST=$(printf '\033[0m')
+else
+    C_ACC=""; C_WARN=""; C_OK=""; C_DIM=""; C_RST=""
+fi
+
+log() {
+    printf '%s\n' "$*" >> "$LOG"
+    printf '%s\n' "$*"
+}
+
+die() {
+    printf '\n%sОшибка: %s%s\n' "$C_WARN" "$*" "$C_RST" >&2
+    printf 'Подробный лог: %s\n' "$LOG" >&2
+    exit 1
+}
+
+run() {
+    printf '+ %s\n' "$*" >> "$LOG"
+    "$@" >> "$LOG" 2>&1
+}
+
+run_or_die() {
+    if ! run "$@"; then
+        printf '\n%sНе удалось выполнить: %s%s\n' "$C_WARN" "$*" "$C_RST" >&2
+        tail -n 8 "$LOG" >&2
+        die "Установка прервана."
+    fi
+}
+
+usage() {
+    cat <<'EOF'
+kOS — установка на диск
+
+  kos install                      показать диски и установить (диалог)
+  kos install --disk /dev/vda      установить на указанный диск
+  kos install --disk /dev/vda --yes  без подтверждения (для тестов)
+  kos install --list               показать подходящие диски
+  kos install --source /dev/sr0    откуда взять vmlinuz и initramfs
+  kos install --help               эта справка
+
+Внимание: все данные на выбранном диске будут стёрты.
+EOF
+}
+
+need_cmd() {
+    command -v "$1" >/dev/null 2>&1 || \
+        die "Не найдена команда '$1'. Установщик работает в alpha-образе kOS."
+}
+
+cleanup() {
+    if [ "$SOURCE_MOUNTED" = "1" ] && mountpoint -q "$SOURCE_MNT" 2>/dev/null; then
+        umount "$SOURCE_MNT" 2>/dev/null
+    fi
+    if mountpoint -q "$BOOT_MNT" 2>/dev/null; then
+        umount "$BOOT_MNT" 2>/dev/null
+    fi
+    if mountpoint -q "$PERSIST_MNT" 2>/dev/null; then
+        umount "$PERSIST_MNT" 2>/dev/null
+    fi
+}
+trap cleanup EXIT INT TERM
+
+# Человекочитаемый размер в байтах.
+human_size() {
+    awk -v b="${1:-0}" 'BEGIN {
+        if (b >= 1000000000) printf "%.1f ГБ", b / 1000000000;
+        else if (b >= 1000000) printf "%.0f МБ", b / 1000000;
+        else printf "%.0f КБ", b / 1000;
+    }'
+}
+
+# Родительский диск для раздела (/dev/sda1 -> /dev/sda, /dev/nvme0n1p1 -> /dev/nvme0n1).
+parent_disk() {
+    dev="$1"
+    case "$dev" in
+        /dev/sr*|/dev/loop*|/dev/ram*|/dev/zram*) return 0 ;;
+    esac
+    pk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d ' ')
+    if [ -n "$pk" ]; then
+        printf '/dev/%s\n' "$pk"
+    else
+        printf '%s\n' "$dev"
+    fi
+}
+
+# Имя раздела: /dev/vda + 1 -> /dev/vda1, /dev/nvme0n1 + 1 -> /dev/nvme0n1p1.
+part_name() {
+    case "$1" in
+        *[0-9]) printf '%sp%s\n' "$1" "$2" ;;
+        *)      printf '%s%s\n' "$1" "$2" ;;
+    esac
+}
+
+# Проверяет, лежат ли в каталоге ядро и initramfs.
+check_source_dir() {
+    dir="$1"
+    for k in "$dir/boot/vmlinuz" "$dir/vmlinuz"; do
+        [ -f "$k" ] || continue
+        for i in "$dir/boot/initrd.gz" "$dir/boot/kOS-alpha-initramfs.cpio.gz" \
+                 "$dir/boot/initramfs.cpio.gz" "$dir/kOS-alpha-initramfs.cpio.gz" \
+                 "$dir/initrd.gz" "$dir/initramfs.cpio.gz"; do
+            if [ -f "$i" ]; then
+                SOURCE_KERNEL="$k"
+                SOURCE_INITRD="$i"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Пытается смонтировать устройство-источник и найти на нём ядро и initramfs.
+try_mount_source() {
+    dev="$1"
+    [ -b "$dev" ] || return 1
+    mkdir -p "$SOURCE_MNT"
+    if mountpoint -q "$SOURCE_MNT" 2>/dev/null; then
+        umount "$SOURCE_MNT" 2>/dev/null
+    fi
+    case "$dev" in
+        /dev/sr*)
+            mount -t iso9660 -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
+            ;;
+        *)
+            mount -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || \
+            mount -t vfat -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || \
+            mount -t ext4 -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
+            ;;
+    esac
+    if check_source_dir "$SOURCE_MNT"; then
+        SOURCE_DEV="$dev"
+        SOURCE_MOUNTED=1
+        return 0
+    fi
+    umount "$SOURCE_MNT" 2>/dev/null
+    return 1
+}
+
+# Ищет носитель с ядром и initramfs: ISO, флешка или установленный kOS.
+find_source() {
+    # 1. Явно указанный источник.
+    if [ -n "$SOURCE_ARG" ]; then
+        if [ -d "$SOURCE_ARG" ]; then
+            check_source_dir "$SOURCE_ARG" || die "В каталоге $SOURCE_ARG нет vmlinuz и initramfs."
+            return 0
+        fi
+        try_mount_source "$SOURCE_ARG" || die "Не удалось смонтировать источник $SOURCE_ARG."
+        return 0
+    fi
+
+    # 2. Параметр ядра kos.source=...
+    for a in $(cat /proc/cmdline 2>/dev/null); do
+        case "$a" in
+            kos.source=*)
+                src="${a#kos.source=}"
+                if [ -d "$src" ]; then
+                    check_source_dir "$src" && return 0
+                elif try_mount_source "$src"; then
+                    return 0
+                fi
+                ;;
+        esac
+    done
+
+    # 3. Файлы уже лежат в live-системе (например, /boot).
+    if check_source_dir /; then
+        return 0
+    fi
+
+    # 4. Сканируем CD-ROM, затем разделы и целые диски.
+    for dev in /dev/sr0 /dev/sr1 \
+               /dev/vd*[0-9] /dev/sd*[0-9] /dev/hd*[0-9] /dev/nvme*n*p* \
+               /dev/vd? /dev/sd? /dev/hd?; do
+        [ -b "$dev" ] || continue
+        if try_mount_source "$dev"; then
+            return 0
+        fi
+    done
+
+    die "Не найден источник установки (vmlinuz и initramfs).
+Загрузите kOS с ISO-образа или флешки (там есть /boot/vmlinuz и /boot/initrd.gz)
+или укажите источник вручную: kos install --source /dev/sr0"
+}
+
+# Список дисков-кандидатов: /dev/имя размер_в_байтах модель.
+list_disks() {
+    lsblk -bdn -o NAME,SIZE,TYPE,MODEL 2>/dev/null | while read -r name size type model; do
+        [ "$type" = "disk" ] || continue
+        case "$name" in
+            loop*|ram*|sr*|zram*|dm-*|md*|nbd*|fd*) continue ;;
+        esac
+        [ "${size:-0}" -gt 0 ] 2>/dev/null || continue
+        dev="/dev/$name"
+        [ -b "$dev" ] || continue
+        # Диск, с которого загружена live-система, не предлагаем — его нельзя стирать.
+        if [ -n "$SOURCE_DISK" ] && [ "$dev" = "$SOURCE_DISK" ]; then
+            continue
+        fi
+        printf '%s %s %s\n' "$dev" "$size" "${model:-—}"
+    done
+}
+
+select_disk() {
+    if [ -n "$DISK" ]; then
+        [ -b "$DISK" ] || die "Устройство $DISK не найдено."
+        if [ -n "$SOURCE_DISK" ] && [ "$DISK" = "$SOURCE_DISK" ]; then
+            die "Нельзя установить kOS на диск $DISK: с него загружена live-система."
+        fi
+        return 0
+    fi
+
+    list_disks > /tmp/kos-disks.txt
+    count=$(wc -l < /tmp/kos-disks.txt | tr -d ' ')
+    [ "$count" -gt 0 ] || die "Не найдено подходящих дисков для установки."
+
+    while :; do
+        printf '\n  %sУстановка kOS на диск%s\n' "$C_ACC" "$C_RST"
+        printf '  %s──────────────────────────────────────────────────────────%s\n\n' "$C_DIM" "$C_RST"
+        printf '  Доступные диски:\n\n'
+        i=1
+        while read -r dev size model; do
+            printf '    %s[%d]%s %-12s %8s  %s\n' "$C_ACC" "$i" "$C_RST" "$dev" "$(human_size "$size")" "$model"
+            i=$((i + 1))
+        done < /tmp/kos-disks.txt
+        printf '\n  Введите номер диска (или путь /dev/...), q — выход: '
+        read -r choice || exit 0
+        case "$choice" in
+            q|Q|"") printf '\n  Установка отменена.\n'; exit 0 ;;
+        esac
+        case "$choice" in
+            *[!0-9]*)
+                if [ -b "$choice" ]; then
+                    DISK="$choice"
+                    break
+                fi
+                printf '\n  %sНет такого диска: %s%s\n' "$C_WARN" "$choice" "$C_RST"
+                ;;
+            *)
+                DISK=$(sed -n "${choice}p" /tmp/kos-disks.txt | awk '{print $1}')
+                if [ -n "$DISK" ]; then
+                    break
+                fi
+                printf '\n  %sНеверный номер: %s%s\n' "$C_WARN" "$choice" "$C_RST"
+                ;;
+        esac
+    done
+
+    if [ -n "$SOURCE_DISK" ] && [ "$DISK" = "$SOURCE_DISK" ]; then
+        die "Нельзя установить kOS на диск $DISK: с него загружена live-система."
+    fi
+}
+
+# Отмонтирует всё, что смонтировано с целевого диска (кроме самого диска).
+unmount_target() {
+    for name in $(lsblk -ln -o NAME "$DISK" 2>/dev/null); do
+        dev="/dev/$name"
+        [ "$dev" = "$DISK" ] && continue
+        if grep -q "^$dev " /proc/mounts 2>/dev/null; then
+            log "Отмонтирую $dev..."
+            run_or_die umount "$dev"
+        fi
+        if grep -q "^$dev " /proc/swaps 2>/dev/null; then
+            run swapoff "$dev" || true
+        fi
+    done
+}
+
+write_syslinux_cfg() {
+    cat > "$1" <<'EOF'
+# kOS — загрузчик syslinux
+SERIAL 0 115200
+NOHALT 1
+DEFAULT kos
+PROMPT 1
+TIMEOUT 20
+
+LABEL kos
+    KERNEL /boot/vmlinuz
+    INITRD /boot/initrd.gz
+    APPEND console=ttyS0 console=tty0 quiet kos.mode=alpha
+
+LABEL tui
+    KERNEL /boot/vmlinuz
+    INITRD /boot/initrd.gz
+    APPEND console=ttyS0 console=tty0 quiet kos.mode=tui
+
+LABEL minimal
+    KERNEL /boot/vmlinuz
+    INITRD /boot/initrd.gz
+    APPEND console=ttyS0 quiet kos.mode=minimal
+EOF
+}
+
+main() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --disk)
+                shift
+                [ $# -gt 0 ] || die "Параметр --disk требует устройство (например, /dev/vda)."
+                DISK="$1"
+                ;;
+            --disk=*) DISK="${1#--disk=}" ;;
+            --yes|-y) ASSUME_YES=1 ;;
+            --source)
+                shift
+                [ $# -gt 0 ] || die "Параметр --source требует устройство или каталог."
+                SOURCE_ARG="$1"
+                ;;
+            --source=*) SOURCE_ARG="${1#--source=}" ;;
+            --list) LIST_ONLY=1 ;;
+            --help|-h) usage; exit 0 ;;
+            *) die "Неизвестный параметр: $1 (см. kos install --help)" ;;
+        esac
+        shift
+    done
+
+    if [ "$LIST_ONLY" = "1" ]; then
+        find_source 2>/dev/null || true
+        if [ -n "$SOURCE_DEV" ]; then
+            SOURCE_DISK=$(parent_disk "$SOURCE_DEV")
+        fi
+        list_disks | while read -r dev size model; do
+            printf '%-12s %8s  %s\n' "$dev" "$(human_size "$size")" "$model"
+        done
+        exit 0
+    fi
+
+    for c in parted mkfs.vfat mount umount dd lsblk blkid syslinux; do
+        need_cmd "$c"
+    done
+    [ -f "$SYSLINUX_DIR/mbr.bin" ] || die "Не найден $SYSLINUX_DIR/mbr.bin (пакет syslinux)."
+    [ -f "$SYSLINUX_DIR/ldlinux.c32" ] || die "Не найден $SYSLINUX_DIR/ldlinux.c32 (пакет syslinux)."
+
+    log "kOS install: $(date 2>/dev/null || echo start)"
+
+    # 1. Источник: ядро и initramfs.
+    find_source
+    if [ -n "$SOURCE_DEV" ]; then
+        SOURCE_DISK=$(parent_disk "$SOURCE_DEV")
+    fi
+    log "Источник: ядро $SOURCE_KERNEL, initramfs $SOURCE_INITRD"
+
+    # 2. Выбор диска и подтверждение.
+    select_disk
+
+    disk_bytes=$(blockdev --getsize64 "$DISK" 2>/dev/null || \
+                 lsblk -bdn -o SIZE "$DISK" 2>/dev/null | head -n 1)
+    [ -n "$disk_bytes" ] && [ "$disk_bytes" -gt 0 ] || die "Не удалось определить размер $DISK."
+    disk_mb=$((disk_bytes / 1048576))
+
+    kernel_bytes=$(wc -c < "$SOURCE_KERNEL" | tr -d ' ')
+    initrd_bytes=$(wc -c < "$SOURCE_INITRD" | tr -d ' ')
+    kernel_mb=$(((kernel_bytes + 1048575) / 1048576))
+    initrd_mb=$(((initrd_bytes + 1048575) / 1048576))
+    need_mb=$((kernel_mb + initrd_mb + 64))
+
+    if [ "$disk_mb" -lt $((need_mb + 256)) ]; then
+        die "Диск $DISK слишком мал ($(human_size "$disk_bytes")).
+Нужно хотя бы $(human_size $(( (need_mb + 256) * 1048576 ))): ядро + initramfs + запас для /persist."
+    fi
+
+    if [ "$disk_mb" -ge 2048 ]; then
+        boot_mb=1024
+    else
+        boot_mb=$((need_mb + 64))
+        if [ $((disk_mb - boot_mb)) -lt 256 ]; then
+            boot_mb=$((disk_mb - 256))
+        fi
+    fi
+    boot_end=$((1 + boot_mb))
+    persist_mb=$((disk_mb - boot_end))
+
+    PART1=$(part_name "$DISK" 1)
+    PART2=$(part_name "$DISK" 2)
+
+    printf '\n  Выбран диск: %s%s%s (%s)\n' "$C_ACC" "$DISK" "$C_RST" "$(human_size "$disk_bytes")"
+    printf '  %sВНИМАНИЕ: все данные на этом диске будут стёрты!%s\n\n' "$C_WARN" "$C_RST"
+    printf '  План установки:\n'
+    printf '    %s — FAT32, %s МБ — загрузчик, ядро, initramfs (KOSBOOT)\n' "$PART1" "$boot_mb"
+    printf '    %s — FAT32, %s МБ — настройки и /persist (KOSDATA)\n' "$PART2" "$persist_mb"
+    printf '    загрузчик: syslinux (BIOS MBR%s)\n\n' "$([ -f "$SYSLINUX_DIR/efi64/syslinux.efi" ] && echo ' + UEFI')"
+
+    if [ "$ASSUME_YES" != "1" ]; then
+        printf '  Для подтверждения введите %sДА%s (заглавными): ' "$C_WARN" "$C_RST"
+        read -r answer || answer=""
+        case "$answer" in
+            ДА|да|Da|da|YES|yes|Yes) ;;
+            *) printf '\n  Установка отменена.\n'; exit 0 ;;
+        esac
+    fi
+
+    # 3. Разметка и форматирование.
+    log "Разметка $DISK: p1=${boot_mb}MB, p2=${persist_mb}MB"
+    unmount_target
+    run_or_die parted -s "$DISK" mklabel msdos
+    run_or_die parted -s -a optimal "$DISK" mkpart primary fat32 1MiB "${boot_end}MiB"
+    run_or_die parted -s "$DISK" set 1 boot on
+    run_or_die parted -s -a optimal "$DISK" mkpart primary fat32 "${boot_end}MiB" 100%
+    run partprobe "$DISK" || true
+
+    i=0
+    while [ ! -b "$PART1" ] || [ ! -b "$PART2" ]; do
+        i=$((i + 1))
+        [ "$i" -gt 20 ] && die "Разделы $PART1 и $PART2 не появились после разметки."
+        command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=2 2>/dev/null
+        sleep 0.25
+    done
+
+    log "Форматирование $PART1 (KOSBOOT)..."
+    if ! run mkfs.vfat -F 32 -n KOSBOOT "$PART1"; then
+        run_or_die mkfs.vfat -n KOSBOOT "$PART1"
+    fi
+    log "Форматирование $PART2 (KOSDATA)..."
+    if ! run mkfs.vfat -F 32 -n KOSDATA "$PART2"; then
+        run_or_die mkfs.vfat -n KOSDATA "$PART2"
+    fi
+
+    # 4. Загрузочный раздел: ядро, initramfs, syslinux и конфиг.
+    mkdir -p "$BOOT_MNT"
+    run_or_die mount -t vfat -o rw,umask=022 "$PART1" "$BOOT_MNT"
+
+    avail_mb=$(df -Pm "$BOOT_MNT" 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "$avail_mb" ] && [ "$avail_mb" -lt $((kernel_mb + initrd_mb + 16)) ]; then
+        die "На загрузочном разделе мало места: свободно ${avail_mb} МБ, нужно $((kernel_mb + initrd_mb + 16)) МБ."
+    fi
+
+    run_or_die mkdir -p "$BOOT_MNT/boot" "$BOOT_MNT/EFI/BOOT"
+    log "Копирование ядра и initramfs..."
+    run_or_die cp "$SOURCE_KERNEL" "$BOOT_MNT/boot/vmlinuz"
+    run_or_die cp "$SOURCE_INITRD" "$BOOT_MNT/boot/initrd.gz"
+
+    got_k=$(wc -c < "$BOOT_MNT/boot/vmlinuz" | tr -d ' ')
+    got_i=$(wc -c < "$BOOT_MNT/boot/initrd.gz" | tr -d ' ')
+    [ "$got_k" = "$kernel_bytes" ] || die "Ядро скопировалось не полностью."
+    [ "$got_i" = "$initrd_bytes" ] || die "initramfs скопировался не полностью."
+
+    run_or_die cp "$SYSLINUX_DIR/ldlinux.c32" "$BOOT_MNT/ldlinux.c32"
+    write_syslinux_cfg "$BOOT_MNT/syslinux.cfg"
+
+    if [ -f "$SYSLINUX_DIR/efi64/syslinux.efi" ] && [ -f "$SYSLINUX_DIR/efi64/ldlinux.e64" ]; then
+        run_or_die cp "$SYSLINUX_DIR/efi64/syslinux.efi" "$BOOT_MNT/EFI/BOOT/BOOTX64.EFI"
+        run_or_die cp "$SYSLINUX_DIR/efi64/ldlinux.e64" "$BOOT_MNT/EFI/BOOT/ldlinux.e64"
+        write_syslinux_cfg "$BOOT_MNT/EFI/BOOT/syslinux.cfg"
+        UEFI_OK=1
+    fi
+
+    run_or_die sync
+    run_or_die umount "$BOOT_MNT"
+
+    # 5. Загрузчик BIOS: MBR + syslinux на FAT32-раздел.
+    log "Установка syslinux (BIOS)..."
+    run_or_die dd if="$SYSLINUX_DIR/mbr.bin" of="$DISK" bs=512 count=1 conv=notrunc
+    if ! run syslinux --install "$PART1"; then
+        if ! run syslinux -i "$PART1"; then
+            tail -n 8 "$LOG" >&2
+            die "Не удалось установить syslinux на $PART1. Смотри $LOG."
+        fi
+    fi
+    run sync || true
+
+    # 6. Раздел /persist.
+    mkdir -p "$PERSIST_MNT"
+    run_or_die mount -t vfat -o rw,umask=022 "$PART2" "$PERSIST_MNT"
+    run_or_die mkdir -p "$PERSIST_MNT/presets" "$PERSIST_MNT/logs"
+    : > "$PERSIST_MNT/.kos-persist"
+
+    # Переносим настройки с текущего /persist, если он смонтирован с другого диска.
+    if mount 2>/dev/null | grep -q ' /persist '; then
+        for f in theme superpreset.conf last-preset.conf; do
+            [ -f "/persist/$f" ] && run cp "/persist/$f" "$PERSIST_MNT/$f"
+        done
+        for f in /persist/presets/*.conf; do
+            [ -f "$f" ] && run cp "$f" "$PERSIST_MNT/presets/"
+        done
+    fi
+    [ -f "$PERSIST_MNT/theme" ] || echo mint > "$PERSIST_MNT/theme"
+    for f in /etc/kos/presets/*.conf; do
+        [ -f "$f" ] || continue
+        [ -f "$PERSIST_MNT/presets/${f##*/}" ] || run cp "$f" "$PERSIST_MNT/presets/"
+    done
+    run cp "$LOG" "$PERSIST_MNT/logs/install.log" || true
+    run_or_die sync
+    run_or_die umount "$PERSIST_MNT"
+
+    printf '\n  %sГотово! kOS установлен на %s.%s\n\n' "$C_OK" "$DISK" "$C_RST"
+    printf '  Загрузочный раздел: %s (FAT32, KOSBOOT)\n' "$PART1"
+    printf '  Раздел настроек:    %s (FAT32, KOSDATA)\n' "$PART2"
+    printf '  Загрузчик:          syslinux (BIOS%s)\n' "$([ "$UEFI_OK" = "1" ] && echo ' + UEFI')"
+    printf '\n  Перезагрузите систему: kos reboot\n'
+    printf '  В QEMU запускайте без -kernel/-initrd, с этим диском.\n'
+    printf '  Лог установки: /persist/logs/install.log\n\n'
+}
+
+main "$@"

@@ -61,12 +61,22 @@ loadmod() {
 
 # Диск и файловые системы
 loadmod virtio_blk
+loadmod virtio_scsi
+loadmod sd_mod
+loadmod cdrom
+loadmod sr_mod
+loadmod nvme
+loadmod usb-storage
+loadmod uas
 loadmod nls_cp437
 loadmod nls_utf8
 loadmod nls_iso8859-1
 loadmod fat
 loadmod vfat
 loadmod ext4
+loadmod isofs
+loadmod udf
+loadmod exfat
 
 # Ввод
 loadmod evdev
@@ -75,6 +85,10 @@ loadmod uinput
 loadmod hid-generic
 loadmod virtio_input
 loadmod usbhid
+loadmod xhci-pci
+loadmod ehci-pci
+loadmod ohci-pci
+loadmod uhci-hcd
 
 # Графика
 loadmod drm
@@ -106,13 +120,29 @@ fi
 # Постоянный диск: /persist (FAT32, второй диск в QEMU / раздел на флешке).
 # ------------------------------------------------------------------------------
 PERSIST=""
-for dev in /dev/vda1 /dev/vdb1 /dev/sda1 /dev/vda /dev/vdb; do
-    if [ -b "$dev" ]; then
-        if mount -t vfat -o rw,umask=022 "$dev" /persist 2>/dev/null; then
-            PERSIST="$dev"; break
-        fi
+FALLBACK=""
+# Сначала ищем раздел KOSDATA (установленная система или persist.img), затем
+# любой vfat, который удалось смонтировать (старое поведение).
+for dev in /dev/vda1 /dev/vda2 /dev/vdb1 /dev/vdb2 /dev/sda1 /dev/sda2 \
+           /dev/nvme0n1p1 /dev/nvme0n1p2 /dev/mmcblk0p1 /dev/mmcblk0p2 \
+           /dev/vda /dev/vdb /dev/sda; do
+    [ -b "$dev" ] || continue
+    mount -t vfat -o rw,umask=022 "$dev" /persist 2>/dev/null || continue
+    label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
+    if [ "$label" = "KOSDATA" ] || [ -f /persist/.kos-persist ] || \
+       [ -f /persist/theme ] || [ -f /persist/boot.count ]; then
+        PERSIST="$dev"
+        break
     fi
+    # Это не /persist (например, загрузочный KOSBOOT) — ищем дальше.
+    umount /persist 2>/dev/null
+    [ -z "$FALLBACK" ] && FALLBACK="$dev"
 done
+if [ -z "$PERSIST" ] && [ -n "$FALLBACK" ]; then
+    if mount -t vfat -o rw,umask=022 "$FALLBACK" /persist 2>/dev/null; then
+        PERSIST="$FALLBACK"
+    fi
+fi
 
 if [ -n "$PERSIST" ]; then
     mkdir -p /persist/presets /persist/logs

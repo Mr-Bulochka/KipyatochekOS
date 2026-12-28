@@ -59,6 +59,7 @@ ROOTS = [
     "e2fsprogs", "e2fsprogs-extra", "dosfstools", "parted", "smartmontools",
     "util-linux-misc", "util-linux-login", "hexdump",
     "shadow", "sudo", "hdparm", "squashfs-tools", "mtools",
+    "syslinux", "lsblk",            # установщик kOS на диск (BIOS + UEFI)
     "exfatprogs", "f2fs-tools", "btrfs-progs", "xfsprogs",
     "cryptsetup", "mdadm", "lvm2", "iptables", "nftables",
 
