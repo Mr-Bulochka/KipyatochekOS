@@ -351,15 +351,35 @@ if (chrome.commands && chrome.commands.onCommand) {
   });
 }
 
+// При запуске браузера заменяем пустую стартовую вкладку Chromium на
+// стартовую страницу kOSb: прямой переход chrome-extension:// из командной
+// строки Chromium блокирует (ERR_BLOCKED_BY_CLIENT).
+async function kosbOpenStartOnLaunch() {
+  try {
+    const startUrl = chrome.runtime.getURL('start.html');
+    const tabs = (await kosbCall(chrome.tabs, 'query', {})) || [];
+    if (tabs.some((t) => t.url === startUrl)) return;
+    const active = tabs.find((t) => t.active) || tabs[0];
+    if (!active || active.id == null) return;
+    const url = active.url || '';
+    const blank = url === '' || url === 'about:blank' ||
+      url.startsWith('chrome://newtab') || url.startsWith('chrome://new-tab-page');
+    if (!blank) return;
+    await kosbCall(chrome.tabs, 'update', active.id, { url: startUrl });
+  } catch (_) {}
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   try { chrome.action.setBadgeBackgroundColor({ color: '#d98b5f' }); } catch (_) {}
   refreshSettings();
   kosbEnsureDefaultBookmarks();
+  setTimeout(kosbOpenStartOnLaunch, 300);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   refreshSettings();
   kosbEnsureDefaultBookmarks();
+  setTimeout(kosbOpenStartOnLaunch, 300);
 });
 
 // Применяем настройки при старте service worker (на случай, если он проснулся

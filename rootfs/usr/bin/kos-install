@@ -224,6 +224,10 @@ find_source() {
         fi
     done
 
+    # В режиме --list отсутствие источника не ошибка: диски всё равно показываем.
+    if [ "$LIST_ONLY" = "1" ]; then
+        return 1
+    fi
     die "Не найден источник установки (vmlinuz и initramfs).
 Загрузите kOS с ISO-образа или флешки (там есть /boot/vmlinuz и /boot/initrd.gz)
 или укажите источник вручную: kos install --source /dev/sr0"

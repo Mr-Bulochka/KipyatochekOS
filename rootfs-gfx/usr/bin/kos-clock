@@ -3,9 +3,40 @@
 # kOS — часы верхней панели по-русски: «Вт, 6 мая 16:42»
 # ==============================================================================
 # Отдельный скрипт, потому что busybox date не знает русской локали.
+# Часовой пояс берём из темы «день/ночь» (/run/kos/theme.env), чтобы часы
+# на панели совпадали с оформлением. Если тема ещё не применилась —
+# показываем системное время.
 # ==============================================================================
 
-set -- $(date '+%u %d %m %H:%M')
+tz=""
+if [ -f /run/kos/theme.env ]; then
+    tz=$(sed -n 's/^KOS_TIMEZONE=//p' /run/kos/theme.env | head -n 1)
+fi
+
+case "$tz" in
+    ''|local)
+        set -- $(date '+%u %d %m %H:%M')
+        ;;
+    +*|-*)
+        # Смещение +05:00/-03:00 -> POSIX TZ (знак в TZ обратный).
+        sign=${tz%"${tz#?}"}
+        rest=${tz#?}
+        hh=${rest%%:*}
+        mm=${rest#*:}
+        [ "$mm" = "$rest" ] && mm=00
+        hh=$(printf '%s' "$hh" | sed 's/^0*//'); [ -z "$hh" ] && hh=0
+        mm=$(printf '%s' "$mm" | sed 's/^0*//'); [ -z "$mm" ] && mm=0
+        if [ "$sign" = "+" ]; then
+            tzpos="UTC-${hh}:${mm}"
+        else
+            tzpos="UTC+${hh}:${mm}"
+        fi
+        set -- $(TZ="$tzpos" date '+%u %d %m %H:%M' 2>/dev/null || date '+%u %d %m %H:%M')
+        ;;
+    *)
+        set -- $(TZ="$tz" date '+%u %d %m %H:%M' 2>/dev/null || date '+%u %d %m %H:%M')
+        ;;
+esac
 wd="$1"
 day="$2"
 mon="$3"
