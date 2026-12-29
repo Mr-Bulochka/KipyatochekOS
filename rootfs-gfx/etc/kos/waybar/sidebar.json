@@ -11,49 +11,36 @@
     "custom/side-term",
     "custom/side-files",
     "custom/side-web",
-    "custom/side-games",
     "custom/side-settings",
     "custom/side-solitaire",
     "custom/side-trash",
     "custom/side-doom"
   ],
-
   "custom/side-home": {
-    "format": "\uF015   Дом",
+    "format": "   Дом",
     "tooltip": false,
     "on-click": "swaymsg workspace \"1:home\""
   },
-
   "custom/side-term": {
-    "format": "\uF120   Терминал",
+    "format": "   Терминал",
     "tooltip": false,
     "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
-
   "custom/side-files": {
-    "format": "\uF07B   Файлы",
+    "format": "   Файлы",
     "tooltip": false,
     "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
-
   "custom/side-web": {
-    "format": "\uF0AC   Браузер",
+    "format": "   Браузер",
     "tooltip": false,
     "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
   },
-
-  "custom/side-games": {
-    "format": "\uF11B   Игры",
-    "tooltip": false,
-    "on-click": "/usr/bin/kos-games-toggle"
-  },
-
   "custom/side-settings": {
-    "format": "\uF013   Настройки",
+    "format": "   Настройки",
     "tooltip": false,
     "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
   },
-
   "custom/side-solitaire": {
     "exec": "/usr/bin/kos-side-solitaire",
     "interval": 2,
@@ -61,13 +48,11 @@
     "tooltip": false,
     "on-click": "swaymsg exec /usr/bin/kos-solitaire"
   },
-
   "custom/side-trash": {
-    "format": "\uF1F8   Корзина",
+    "format": "   Корзина",
     "tooltip": false,
     "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
-
   "custom/side-doom": {
     "exec": "/usr/bin/kos-doom-side",
     "return-type": "json",

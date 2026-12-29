@@ -58,7 +58,7 @@ def draw(hour, conf):
         d.line([(0, y), (w, y)], fill=tuple(int(v) for v in c))
 
     sun_x, sun_y = int(w * SUN_X), int(h * (kos_theme.sun_y(hour) or 0.5))
-    moon_x, moon_y = int(w * MOON_X), int(h * kos_theme.MOON_Y)
+    moon_x, moon_y = int(w * MOON_X), int(h * kos_theme.moon_y(hour))
     sun_a = kos_theme.sun_alpha(hour)
     moon_a = kos_theme.moon_alpha(hour)
     sun_r = int(w * SUN_R)
