@@ -8,14 +8,63 @@
 CMD="$1"
 shift 2>/dev/null
 
+# Имя пресета: только строчные латинские буквы, цифры, '_' и '-'.
+# Так в путь к файлу не попадут '/' и '..'.
+valid_preset_name() {
+    case "$1" in
+        ''|*[!a-z0-9_-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Читает пресет как обычные пары ключ=значение (без source/eval).
+# Результат — в переменных preset_theme и preset_hostname.
+load_preset() {
+    preset_file="$1"
+    preset_theme=""
+    preset_hostname=""
+    cr=$(printf '\r')
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%"$cr"}"
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        case "$line" in
+            *=*) ;;
+            *) continue ;;
+        esac
+        key="${line%%=*}"
+        value="${line#*=}"
+        # Кавычки вокруг значения — часть формата конфига, не код.
+        case "$value" in
+            \"*\") value="${value#\"}"; value="${value%\"}" ;;
+            \'*\') value="${value#\'}"; value="${value%\'}" ;;
+        esac
+        case "$key" in
+            THEME)
+                case "$value" in
+                    ''|*[!a-z0-9_-]*) ;;
+                    *) preset_theme="$value" ;;
+                esac
+                ;;
+            HOSTNAME)
+                case "$value" in
+                    ''|-*|*[!A-Za-z0-9.-]*) ;;
+                    *) preset_hostname="$value" ;;
+                esac
+                ;;
+            *) ;; # PROMPT_MODE и будущие поля пока не применяются
+        esac
+    done < "$preset_file"
+}
+
 apply_preset() {
     file="$1"
     name="$2"
     [ -f "$file" ] || { echo "Пресет не найден: $name"; return 1; }
-    # shellcheck disable=SC1090
-    . "$file"
-    [ -n "$THEME" ] && echo "$THEME" > /run/kos/theme
-    [ -n "$HOSTNAME" ] && hostname "$HOSTNAME" 2>/dev/null
+    load_preset "$file"
+    [ -n "$preset_theme" ] && printf '%s\n' "$preset_theme" > /run/kos/theme
+    [ -n "$preset_hostname" ] && hostname "$preset_hostname" 2>/dev/null
     printf '%s\n' "$name" > /run/kos/preset 2>/dev/null
     cp "$file" /run/kos/last-preset.conf 2>/dev/null
     if [ -w /persist ]; then cp "$file" /persist/last-preset.conf 2>/dev/null; sync; fi
@@ -119,10 +168,32 @@ EOF
     preset)
         case "$1" in
             list)
-                ls /etc/kos/presets 2>/dev/null | sed 's/\.conf$//'
+                for f in /etc/kos/presets/*.conf; do
+                    [ -f "$f" ] || continue
+                    [ -L "$f" ] && continue
+                    name="${f##*/}"
+                    name="${name%.conf}"
+                    valid_preset_name "$name" || continue
+                    printf '%s\n' "$name"
+                done
                 ;;
             apply)
-                apply_preset "/etc/kos/presets/$2.conf" "$2"
+                name="$2"
+                if [ -z "$name" ]; then
+                    echo "Использование: kos preset apply <name>"
+                    exit 1
+                elif ! valid_preset_name "$name"; then
+                    echo "Недопустимое имя пресета: $name (допустимо: [a-z0-9_-]+)"
+                    exit 1
+                else
+                    file="/etc/kos/presets/$name.conf"
+                    if [ -L "$file" ] || [ ! -f "$file" ]; then
+                        echo "Пресет не найден: $name"
+                        exit 1
+                    else
+                        apply_preset "$file" "$name"
+                    fi
+                fi
                 ;;
             super)
                 if [ -f /etc/kos/superpreset.conf ]; then
@@ -134,12 +205,26 @@ EOF
                 ;;
             import)
                 f="$2"
-                if [ -f "$f" ]; then
-                    cp "$f" "/etc/kos/presets/$(basename "$f")"
-                    sync
-                    echo "Импортирован: $f"
-                else
+                if [ -z "$f" ]; then
+                    echo "Использование: kos preset import <file>"
+                    exit 1
+                elif [ ! -f "$f" ]; then
                     echo "Файл не найден: $f"
+                    exit 1
+                else
+                    base="${f##*/}"
+                    pname="${base%.conf}"
+                    if [ "$pname" = "$base" ] || ! valid_preset_name "$pname"; then
+                        echo "Недопустимое имя пресета: $base (нужно <имя>.conf, имя из [a-z0-9_-]+)"
+                        exit 1
+                    elif [ -L "/etc/kos/presets/$base" ]; then
+                        echo "Нельзя перезаписать ссылку: /etc/kos/presets/$base"
+                        exit 1
+                    else
+                        cp "$f" "/etc/kos/presets/$base"
+                        sync
+                        echo "Импортирован: $f"
+                    fi
                 fi
                 ;;
             *)

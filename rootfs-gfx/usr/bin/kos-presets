@@ -3,6 +3,34 @@
 # kOS — пресеты (терминальное меню)
 # ==============================================================================
 
+# Имя пресета: только строчные латинские буквы, цифры, '_' и '-'.
+valid_preset_name() {
+    case "$1" in
+        ''|*[!a-z0-9_-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Имя пресета по номеру в списке (1..9): только обычные файлы *.conf
+# с допустимым именем, без путей и ссылок.
+preset_name_at() {
+    want="$1"
+    n=0
+    for f in /etc/kos/presets/*.conf; do
+        [ -f "$f" ] || continue
+        [ -L "$f" ] && continue
+        name="${f##*/}"
+        name="${name%.conf}"
+        valid_preset_name "$name" || continue
+        n=$((n + 1))
+        if [ "$n" -eq "$want" ]; then
+            printf '%s\n' "$name"
+            return 0
+        fi
+    done
+    return 1
+}
+
 . /usr/bin/kos-theme-env
 while :; do
     . /usr/bin/kos-theme-env
@@ -13,7 +41,11 @@ while :; do
     i=1
     for f in /etc/kos/presets/*.conf; do
         [ -f "$f" ] || continue
-        printf '  [%s] %s\n' "$i" "$(basename "$f" .conf)"
+        [ -L "$f" ] && continue
+        name="${f##*/}"
+        name="${name%.conf}"
+        valid_preset_name "$name" || continue
+        printf '  [%s] %s\n' "$i" "$name"
         i=$((i + 1))
     done
     printf '\n  [s] СУПЕР-пресет\n  [q] назад\n\n  > '
@@ -22,7 +54,7 @@ while :; do
         q) exit 0 ;;
         s) kos preset super; printf '\n\n  Enter...'; read x ;;
         [1-9])
-            name=$(ls /etc/kos/presets 2>/dev/null | sed 's/\.conf$//' | sed -n "${k}p")
+            name=$(preset_name_at "$k")
             if [ -n "$name" ]; then
                 kos preset apply "$name"
             fi

@@ -228,7 +228,10 @@ load_config() {
 
     # Параметры ядра — удобно для скриншотов в QEMU:
     # kos.theme.hour=19 kos.theme.mode=auto kos.theme.tz=+05:00
+    # Читаем без раскрытия шаблонов (set -f), чтобы значения не стали именами файлов.
     if [ -r /proc/cmdline ]; then
+        case $- in *f*) _had_noglob=1 ;; *) _had_noglob=0 ;; esac
+        set -f
         for a in $(cat /proc/cmdline 2>/dev/null); do
             case "$a" in
                 kos.theme.hour=*) hour_override=${a#kos.theme.hour=} ;;
@@ -236,6 +239,7 @@ load_config() {
                 kos.theme.tz=*) timezone=${a#kos.theme.tz=} ;;
             esac
         done
+        if [ "$_had_noglob" != 1 ]; then set +f; fi
     fi
     [ -n "$KOS_THEME_MODE" ] && mode=$KOS_THEME_MODE
     [ -n "$KOS_THEME_HOUR" ] && hour_override=$KOS_THEME_HOUR

@@ -74,7 +74,11 @@ bindsym $mod+x exec /usr/bin/моя-программа
 ## Пресеты и текстовый режим
 
 Пресеты лежат в `rootfs/etc/kos/presets/*.conf` (`mint`, `dark`, `alert`,
-`pentest`, `coder`). Свои можно положить в `/persist/presets/`. Команды:
+`pentest`, `coder`). Свои можно положить в `/persist/presets/`. Имя пресета —
+только строчные латинские буквы, цифры, `_` и `-`, файл называется
+`<имя>.conf`. Внутри — обычные строки `ключ=значение` (`THEME`, `HOSTNAME`,
+`PROMPT_MODE`), а не shell-скрипт: `kos preset apply` разбирает их как данные.
+Команды:
 
 ```
 kos preset list

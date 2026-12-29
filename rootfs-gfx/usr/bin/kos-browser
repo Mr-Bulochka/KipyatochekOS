@@ -33,7 +33,23 @@
 # (background.js: kosbOpenStartOnLaunch). Прямой переход
 # chrome-extension://<id>/start.html из командной строки Chromium блокирует
 # с ERR_BLOCKED_BY_CLIENT, поэтому по умолчанию открываем пустую вкладку.
-URL="${1:-chrome://newtab}"
+# Аргумент проверяем: строки с '-' (флаги Chromium) и схемы кроме
+# http/https/file отклоняем, чтобы нельзя было подсунуть свои опции.
+URL="${1:-}"
+if [ -z "$URL" ]; then
+    URL="chrome://newtab"
+else
+    case "$URL" in
+        -*) bad_url=1 ;;
+        [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*|[Ff][Ii][Ll][Ee]://*) bad_url=0 ;;
+        *) bad_url=1 ;;
+    esac
+    if [ "$bad_url" = 1 ]; then
+        echo "kos-browser: недопустимый URL: $URL" >&2
+        echo "Разрешены только http://, https://, file:// (и не с '-')." >&2
+        exit 2
+    fi
+fi
 
 DOH_MODE="secure"
 DOH_PROVIDER="cloudflare"

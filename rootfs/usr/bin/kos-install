@@ -195,19 +195,28 @@ find_source() {
         return 0
     fi
 
-    # 2. Параметр ядра kos.source=...
+    # 2. Параметр ядра kos.source=... (без раскрытия шаблонов оболочкой).
+    found_source=0
+    case $- in *f*) _had_noglob=1 ;; *) _had_noglob=0 ;; esac
+    set -f
     for a in $(cat /proc/cmdline 2>/dev/null); do
         case "$a" in
             kos.source=*)
                 src="${a#kos.source=}"
                 if [ -d "$src" ]; then
-                    check_source_dir "$src" && return 0
+                    if check_source_dir "$src"; then
+                        found_source=1
+                        break
+                    fi
                 elif try_mount_source "$src"; then
-                    return 0
+                    found_source=1
+                    break
                 fi
                 ;;
         esac
     done
+    if [ "$_had_noglob" != 1 ]; then set +f; fi
+    if [ "$found_source" = 1 ]; then return 0; fi
 
     # 3. Файлы уже лежат в live-системе (например, /boot).
     if check_source_dir /; then

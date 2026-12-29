@@ -30,9 +30,11 @@ mount -t sysfs sysfs /sys 2>/dev/null
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /dev/shm /run/kos /run/user/0 /var/log /root /tmp /persist
 mount -t devpts devpts /dev/pts 2>/dev/null
-mount -t tmpfs tmpfs /tmp 2>/dev/null
+# /tmp — общий временный каталог: без устройств и setuid-битов.
+mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs /tmp 2>/dev/null
 mount -t tmpfs -o mode=1777,size=1G tmpfs /dev/shm 2>/dev/null
 chmod 700 /run/user/0 2>/dev/null
+chmod 700 /root 2>/dev/null
 
 hostname kos 2>/dev/null
 stty rows 40 cols 120 2>/dev/null
@@ -135,7 +137,8 @@ for dev in /dev/vda1 /dev/vda2 /dev/vdb1 /dev/vdb2 /dev/sda1 /dev/sda2 \
            /dev/nvme0n1p1 /dev/nvme0n1p2 /dev/mmcblk0p1 /dev/mmcblk0p2 \
            /dev/vda /dev/vdb /dev/sda; do
     [ -b "$dev" ] || continue
-    mount -t vfat -o rw,umask=022 "$dev" /persist 2>/dev/null || continue
+    # /persist — только данные: без исполнения файлов, устройств и setuid.
+    mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$dev" /persist 2>/dev/null || continue
     label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
     if [ "$label" = "KOSDATA" ] || [ -f /persist/.kos-persist ] || \
        [ -f /persist/theme ] || [ -f /persist/boot.count ]; then
@@ -147,7 +150,7 @@ for dev in /dev/vda1 /dev/vda2 /dev/vdb1 /dev/vdb2 /dev/sda1 /dev/sda2 \
     [ -z "$FALLBACK" ] && FALLBACK="$dev"
 done
 if [ -z "$PERSIST" ] && [ -n "$FALLBACK" ]; then
-    if mount -t vfat -o rw,umask=022 "$FALLBACK" /persist 2>/dev/null; then
+    if mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$FALLBACK" /persist 2>/dev/null; then
         PERSIST="$FALLBACK"
     fi
 fi
@@ -186,14 +189,21 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Режим
+# Режим и параметры ядра
 # ------------------------------------------------------------------------------
+# Читаем cmdline как обычный текст: set -f отключает раскрытие шаблонов,
+# поэтому спецсимволы из параметров ядра не превращаются в имена файлов.
+CMDLINE=$(cat /proc/cmdline 2>/dev/null)
 MODE=alpha
-for a in $(cat /proc/cmdline); do
+RUN=""
+set -f
+for a in $CMDLINE; do
     case "$a" in
         kos.mode=*) MODE="${a#kos.mode=}" ;;
+        kos.run=*)  RUN="${a#kos.run=}" ;;
     esac
 done
+set +f
 
 # Сеть: нужна kOSb и apk. Не блокирует загрузку.
 if [ -e /sys/class/net/eth0 ]; then
@@ -215,15 +225,27 @@ if command -v fc-cache >/dev/null 2>&1; then
     fc-cache -f >/dev/null 2>&1
 fi
 
-# Отладочный запуск: kos.run=/usr/bin/kos-diag (вывод в консоль)
-for a in $(cat /proc/cmdline); do
-    case "$a" in
-        kos.run=*) RUN="${a#kos.run=}" ;;
+# Отладочный запуск: kos.run=<имя> — только известные диагностические
+# команды из allowlist, без eval. Произвольный shell-код запрещён.
+run_diag() {
+    name="${1#/usr/bin/}"
+    case "$name" in
+        kos-diag|kos-selftest)
+            if [ -x "/usr/bin/$name" ]; then
+                "/usr/bin/$name"
+            else
+                echo "kOS: kos.run: /usr/bin/$name не найден"
+            fi
+            ;;
+        *)
+            echo "kOS: kos.run: неизвестная команда '$1' (доступно: kos-diag, kos-selftest)"
+            return 1
+            ;;
     esac
-done
+}
 if [ -n "$RUN" ]; then
     echo "=== kos.run: $RUN ===" > /dev/console
-    eval "$RUN" > /dev/console 2>&1
+    run_diag "$RUN" > /dev/console 2>&1
     echo "=== end kos.run ===" > /dev/console
 fi
 
