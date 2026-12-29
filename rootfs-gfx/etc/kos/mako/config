@@ -1,0 +1,10 @@
+# kOS — всплывающие уведомления (mako) в тёплой палитре.
+background-color=#1a110b
+text-color=#eadccb
+border-color=#3a2819
+border-size=1
+border-radius=6
+padding=10
+margin=10
+default-timeout=2000
+font=CaskaydiaCove NF 10

@@ -1,0 +1,33 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — закрепить окно поверх всех (Ctrl+Super+T)
+# ==============================================================================
+# Если окно плавающее (Sway рисует его поверх тайловых) — возвращаем в тайл.
+# Если тайловое — делаем плавающим и помечаем, чтобы оно было поверх всех.
+# Повторное нажатие на то же окно открепляет его обратно.
+# ==============================================================================
+
+tree=$(swaymsg -t get_tree 2>/dev/null)
+info=$(printf '%s\n' "$tree" | jq -r '
+    [.. | objects | select(.focused == true and .id != null)][0]
+    | "\(.id) \(.floating // false)"
+' 2>/dev/null)
+
+id=$(printf '%s' "$info" | cut -d' ' -f1)
+is_floating=$(printf '%s' "$info" | cut -d' ' -f2)
+
+[ -z "$id" ] && exit 0
+
+if [ "$is_floating" = "true" ]; then
+    swaymsg "[con_id=$id] floating disable" >/dev/null 2>&1
+    swaymsg "[con_id=$id] unmark __pinned" >/dev/null 2>&1
+    msg="Окно откреплено"
+else
+    swaymsg "[con_id=$id] floating enable" >/dev/null 2>&1
+    swaymsg "[con_id=$id] mark __pinned" >/dev/null 2>&1
+    msg="Окно закреплено поверх всех"
+fi
+
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send -t 1500 -a kOS "kOS" "$msg" >/dev/null 2>&1
+fi

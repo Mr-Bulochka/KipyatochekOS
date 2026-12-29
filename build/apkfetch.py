@@ -39,6 +39,7 @@ ROOTS = [
     "font-terminus",               # консольный шрифт с кириллицей (TUI, загрузка)
     "seatd", "libinput", "udev",   # udev = eudev, нужен libinput/wlroots
     "capitaine-cursors",           # нормальный курсор мыши (в Alpine нет темы по умолчанию)
+    "mako", "libnotify",           # всплывающие уведомления (notify-send)
 
     # --- Базовые консольные утилиты (полноценные версии вместо applet-ов busybox) ---
     "coreutils", "findutils", "grep", "sed", "gawk",

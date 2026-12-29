@@ -237,8 +237,11 @@ D:\Tools\qemu\qemu-system-x86_64.exe -m 4096 -drive file=install-test.img,format
 | `Super+F` | полноэкранный режим |
 | `Super+1..7` | переключить рабочий стол |
 | `Super+Shift+1..7` | перенести окно на другой стол |
-| `Super+Tab` | следующее окно |
-| `Super+Shift+Tab` | предыдущее окно |
+| `Super+Tab` / `Alt+Tab` | следующее окно |
+| `Super+Shift+Tab` / `Alt+Shift+Tab` | предыдущее окно |
+| `Super+Ctrl+T` | закрепить окно поверх всех (повторно — открепить) |
+| `Super+V` / `Super+Shift+V` | разделить окно вертикально / горизонтально |
+| `Super+Shift+E` | переключить разделение окна |
 | `Super+H/J/K/L` | фокус на окно влево/вниз/вверх/вправо |
 | `Super+Shift+H/J/K/L` | перенести окно влево/вниз/вверх/вправо |
 | `Super+Shift+Space` | плавающее окно |

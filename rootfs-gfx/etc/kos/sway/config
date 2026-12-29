@@ -115,6 +115,9 @@ exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-fetch -e /usr/bin/ko
 exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-sys -e /usr/bin/kos-sys
 exec --no-startup-id /usr/bin/kos-arrange
 
+# Уведомления (закрепление окна, громкость и т.п.).
+exec --no-startup-id mako -c /etc/kos/mako/config
+
 # Автозапуск kOSb для проверки: добавить в cmdline kos.browser=1
 exec --no-startup-id sh -c 'grep -q kos.browser=1 /proc/cmdline && sleep 8 && /usr/bin/kos-browser'
 
@@ -134,6 +137,18 @@ bindsym $mod+Shift+space floating toggle
 bindsym $mod+r           reload
 bindsym $mod+Shift+c     reload
 bindsym $mod+Shift+i     exec /usr/bin/kos-debug-tree
+
+# Закрепить окно поверх всех (повторное нажатие — открепить).
+bindsym $mod+Ctrl+t      exec /usr/bin/kos-pin
+
+# Alt+Tab как в Windows: следующее / предыдущее окно.
+bindsym Alt+Tab          focus next
+bindsym Alt+Shift+Tab    focus prev
+
+# Разделение окна как в i3: вертикально / горизонтально / переключить.
+bindsym $mod+v           split vertical
+bindsym $mod+Shift+v     split horizontal
+bindsym $mod+Shift+e     split toggle
 
 # Переключение и перенос окон.
 bindsym $mod+Tab         focus next

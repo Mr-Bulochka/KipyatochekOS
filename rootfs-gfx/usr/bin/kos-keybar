@@ -13,7 +13,7 @@ printf '\033[?25l\033[?7l'
 # Цвета — из /run/kos/theme.env (см. kos-theme-env).
 . /usr/bin/kos-theme-env
 
-left=' Super+1..6 ws | Super+hjkl focus | Super+Shift+hjkl move | Super+q close | Super+space menu | Super+Return term | Super+b web'
+left=' Super+1..7 ws | Super+hjkl focus | Super+Shift+hjkl move | Super+Ctrl+t pin | Alt+Tab switch | Super+space menu | Super+q close'
 while :; do
     # Перечитываем тему на каждом кадре: демон мог сменить день на ночь.
     . /usr/bin/kos-theme-env
