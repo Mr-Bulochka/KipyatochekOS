@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kOSb — Вкладки</title>
+<link rel="stylesheet" href="sidepanel.css">
+</head>
+<body class="tabs-page-body">
+<div class="sp-page">
+  <header class="topbar">
+    <div class="brand">kOSb — вкладки<small>kipyatochekOS browser</small></div>
+    <nav class="nav" aria-label="Разделы kOSb">
+      <a href="start.html">Стартовая</a>
+      <a href="history.html">История</a>
+      <a href="bookmarks.html">Закладки</a>
+      <a href="tabs.html" class="active">Вкладки</a>
+      <a href="split.html">Сплит-вью</a>
+      <a href="settings.html">Настройки</a>
+    </nav>
+  </header>
+
+  <div class="sp-app sp-app-page">
+    <header class="sp-head">
+      <div class="sp-title">Вкладки <span id="sp-count" class="sp-count"></span></div>
+      <div class="sp-head-actions">
+        <button type="button" id="sp-new" title="Новая вкладка" aria-label="Новая вкладка">+</button>
+        <button type="button" id="sp-refresh" title="Обновить список" aria-label="Обновить список">↻</button>
+      </div>
+    </header>
+
+    <div class="sp-search-row">
+      <input type="search" id="sp-search" placeholder="Поиск по вкладкам…" aria-label="Поиск по вкладкам" autocomplete="off">
+    </div>
+
+    <div class="sp-toolbar">
+      <button type="button" id="sp-split-windows" title="Две страницы в двух окнах рядом">Сплит: окна</button>
+      <button type="button" id="sp-split-iframe" title="Две страницы в одном окне (iframe)">Сплит: iframe</button>
+    </div>
+
+    <div class="sp-group-form">
+      <input type="text" id="sp-group-name" placeholder="Название группы" maxlength="40" aria-label="Название группы">
+      <select id="sp-group-color" aria-label="Цвет группы">
+        <option value="blue">Синий</option>
+        <option value="grey">Серый</option>
+        <option value="red">Красный</option>
+        <option value="yellow">Жёлтый</option>
+        <option value="green">Зелёный</option>
+        <option value="pink">Розовый</option>
+        <option value="purple">Фиолетовый</option>
+        <option value="cyan">Голубой</option>
+        <option value="orange">Оранжевый</option>
+      </select>
+      <button type="button" id="sp-group-create" title="Сгруппировать отмеченные или активную вкладку">В группу</button>
+    </div>
+
+    <div class="sp-scroll">
+      <div id="sp-tabs" class="sp-tabs"></div>
+      <section class="sp-section">
+        <div class="sp-section-title">
+          <span>Недавно закрытые</span>
+          <button type="button" id="sp-reopen" class="sp-link" title="Восстановить последнюю закрытую вкладку">Восстановить</button>
+        </div>
+        <div id="sp-recent" class="sp-recent"></div>
+      </section>
+    </div>
+
+    <footer class="sp-foot">
+      <span id="sp-stats">Щит: …</span>
+      <span class="sp-foot-hint">Ctrl+Shift+T — вернуть вкладку · Ctrl+Shift+G — группа · Ctrl+Shift+P — закрепить</span>
+    </footer>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="shared.js"></script>
+<script src="sidepanel.js"></script>
+</body>
+</html>

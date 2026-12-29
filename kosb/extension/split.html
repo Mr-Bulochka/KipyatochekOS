@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kOSb — Сплит-вью</title>
+<link rel="stylesheet" href="split.css">
+</head>
+<body class="split-body">
+<div class="split-app">
+  <header class="split-head">
+    <div class="split-brand">kOSb — сплит-вью<small>две страницы рядом</small></div>
+    <div class="split-actions">
+      <button type="button" id="split-swap" title="Поменять страницы местами">⇄ Поменять</button>
+      <a href="start.html">Стартовая</a>
+      <a href="tabs.html">Вкладки</a>
+      <a href="settings.html">Настройки</a>
+    </div>
+  </header>
+
+  <div class="split-note">
+    Сайты с запретом встраивания (X-Frame-Options / CSP) в iframe не откроются — для них используйте
+    «Сплит: окна» в панели вкладок или клавишу <kbd>\</kbd> на странице.
+  </div>
+
+  <main class="split-main">
+    <section class="split-pane">
+      <form class="split-bar" id="form-left" autocomplete="off">
+        <span class="split-side">L</span>
+        <input type="text" id="url-left" placeholder="Адрес или поиск…" aria-label="Адрес левой страницы" spellcheck="false">
+        <button type="submit">Открыть</button>
+        <button type="button" class="split-ext" id="ext-left" title="Открыть в новой вкладке" aria-label="Открыть левую страницу в новой вкладке">↗</button>
+      </form>
+      <iframe id="frame-left" title="Левая страница" referrerpolicy="no-referrer"></iframe>
+    </section>
+
+    <div class="split-divider" aria-hidden="true"></div>
+
+    <section class="split-pane">
+      <form class="split-bar" id="form-right" autocomplete="off">
+        <span class="split-side">R</span>
+        <input type="text" id="url-right" placeholder="Адрес или поиск…" aria-label="Адрес правой страницы" spellcheck="false">
+        <button type="submit">Открыть</button>
+        <button type="button" class="split-ext" id="ext-right" title="Открыть в новой вкладке" aria-label="Открыть правую страницу в новой вкладке">↗</button>
+      </form>
+      <iframe id="frame-right" title="Правая страница" referrerpolicy="no-referrer"></iframe>
+    </section>
+  </main>
+</div>
+<script src="shared.js"></script>
+<script src="split.js"></script>
+</body>
+</html>

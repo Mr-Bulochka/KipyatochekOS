@@ -1,0 +1,176 @@
+/* ==========================================================================
+   kOSb — сплит-вью (две страницы рядом в iframe)
+   Тёплая тёмная палитра kOS.
+   ========================================================================== */
+
+:root {
+  --bg: #0d0906;
+  --surface: #1a110b;
+  --surface-2: #22160e;
+  --border: #3a2819;
+  --text: #eadccb;
+  --dim: #a6927e;
+  --mint: #e0a97a;
+  --accent: #d98b5f;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.split-app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.split-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.split-brand {
+  color: var(--mint);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.split-brand small {
+  display: block;
+  color: var(--dim);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+.split-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.split-actions button {
+  background: transparent;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  padding: 4px 9px;
+  border-radius: 2px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.split-actions button:hover { color: var(--mint); border-color: var(--mint); }
+.split-actions a {
+  color: var(--dim);
+  text-decoration: none;
+  border-bottom: 1px dashed var(--border);
+  font-size: 11px;
+}
+.split-actions a:hover { color: var(--mint); border-color: var(--mint); }
+
+.split-note {
+  padding: 6px 12px;
+  color: var(--dim);
+  font-size: 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.split-note kbd {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 0 4px;
+  color: var(--text);
+}
+
+.split-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.split-pane {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+}
+.split-divider {
+  width: 4px;
+  flex: none;
+  background: var(--border);
+}
+.split-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.split-side {
+  flex: none;
+  color: var(--mint);
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 1px 5px;
+}
+.split-bar input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 5px 8px;
+  outline: none;
+  border-radius: 2px;
+  font: inherit;
+  font-size: 11px;
+}
+.split-bar input:focus { border-color: var(--mint); }
+.split-bar button {
+  flex: none;
+  background: var(--accent);
+  color: #140b07;
+  border: none;
+  padding: 5px 9px;
+  border-radius: 2px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+}
+.split-bar button:hover { filter: brightness(1.1); }
+.split-bar .split-ext {
+  background: transparent;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  font-weight: 400;
+}
+.split-bar .split-ext:hover { color: var(--mint); border-color: var(--mint); filter: none; }
+.split-pane iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: #fff;
+}
+
+@media (max-width: 720px) {
+  .split-main { flex-direction: column; }
+  .split-divider { width: auto; height: 4px; }
+}

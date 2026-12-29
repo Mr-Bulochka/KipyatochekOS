@@ -90,6 +90,13 @@
   let cosmeticCount = 0;
   let reportedCosmetic = -1;
 
+  let privacyChip = null;
+  let privacyChipStats = null;
+  let groupPromptEl = null;
+  let groupPromptInput = null;
+  let groupPromptColor = 'blue';
+  const GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
+
   let lastFindQuery = '';
   let findMatches = [];
   let findIndex = -1;
@@ -168,6 +175,45 @@
     document.documentElement.classList.toggle('kosb-shield-off', !shieldOn);
     reportCosmetic(true);
     if (!silent) toast(shieldOn ? 'Щит включён для ' + host : 'Щит выключен для ' + host);
+  }
+
+  // ---------- Счётчик приватности на странице ----------
+  function updatePrivacyChip(stats) {
+    if (!stats) return;
+    privacyChipStats = stats;
+    if (!settings.showPrivacyCounter) {
+      if (privacyChip) privacyChip.style.display = 'none';
+      return;
+    }
+    if (!privacyChip) {
+      privacyChip = document.createElement('button');
+      privacyChip.type = 'button';
+      privacyChip.className = 'kosb-ui kosb-privacy-chip';
+      privacyChip.title = 'Счётчик приватности kOSb — нажмите для подробностей';
+      privacyChip.setAttribute('aria-label', 'Счётчик приватности kOSb');
+      privacyChip.addEventListener('click', () => {
+        refreshPrivacyChip();
+        showBlockedStats();
+      });
+      document.documentElement.appendChild(privacyChip);
+    }
+    privacyChip.style.display = 'flex';
+    const count = Number(stats.page) || 0;
+    const parts = ['Щит ' + (count > 999 ? '999+' : count)];
+    if (stats.https) parts.push('HTTPS ' + stats.https);
+    if (stats.referrer) parts.push('Referer ' + stats.referrer);
+    privacyChip.textContent = parts.join(' · ');
+    privacyChip.classList.toggle('kosb-privacy-chip-active', count > 0 || stats.https > 0 || stats.referrer > 0);
+  }
+
+  function refreshPrivacyChip() {
+    if (!settings.showPrivacyCounter) {
+      if (privacyChip) privacyChip.style.display = 'none';
+      return;
+    }
+    sendToBackground({ type: 'kosb-stats' }, (res) => {
+      if (res) updatePrivacyChip(res);
+    });
   }
 
   // ---------- Подсказки ссылок ----------
@@ -670,6 +716,104 @@
     }).catch(() => toast('Нет доступа к буферу обмена'));
   }
 
+  // ---------- Группа вкладок (Ctrl+Shift+G) ----------
+  function openGroupPrompt() {
+    if (!groupPromptEl) {
+      groupPromptEl = document.createElement('div');
+      groupPromptEl.className = 'kosb-ui kosb-group-prompt';
+
+      const card = document.createElement('div');
+      card.className = 'kosb-group-card';
+
+      const title = document.createElement('div');
+      title.className = 'kosb-group-title';
+      title.textContent = 'Группа вкладок';
+
+      groupPromptInput = document.createElement('input');
+      groupPromptInput.type = 'text';
+      groupPromptInput.className = 'kosb-input';
+      groupPromptInput.placeholder = 'Название группы (необязательно)';
+      groupPromptInput.maxLength = 40;
+      groupPromptInput.setAttribute('aria-label', 'Название группы вкладок');
+
+      const colors = document.createElement('div');
+      colors.className = 'kosb-group-colors';
+      GROUP_COLORS.forEach((color) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'kosb-group-color kosb-group-color-' + color;
+        btn.dataset.color = color;
+        btn.title = color;
+        btn.setAttribute('aria-label', 'Цвет группы: ' + color);
+        btn.addEventListener('click', () => {
+          groupPromptColor = color;
+          colors.querySelectorAll('.kosb-group-color').forEach((b) => {
+            b.classList.toggle('selected', b.dataset.color === color);
+          });
+        });
+        colors.appendChild(btn);
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'kosb-group-actions';
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'kosb-group-ok';
+      ok.textContent = 'Создать группу';
+      ok.addEventListener('click', submitGroupPrompt);
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'kosb-group-cancel';
+      cancel.textContent = 'Отмена';
+      cancel.addEventListener('click', closeGroupPrompt);
+      actions.appendChild(ok);
+      actions.appendChild(cancel);
+
+      card.appendChild(title);
+      card.appendChild(groupPromptInput);
+      card.appendChild(colors);
+      card.appendChild(actions);
+      groupPromptEl.appendChild(card);
+      groupPromptEl.addEventListener('click', (e) => {
+        if (e.target === groupPromptEl) closeGroupPrompt();
+      });
+      groupPromptInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeGroupPrompt();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          submitGroupPrompt();
+        }
+      });
+      document.documentElement.appendChild(groupPromptEl);
+    }
+    groupPromptEl.style.display = 'flex';
+    groupPromptInput.value = '';
+    groupPromptColor = 'blue';
+    groupPromptEl.querySelectorAll('.kosb-group-color').forEach((b) => {
+      b.classList.toggle('selected', b.dataset.color === 'blue');
+    });
+    groupPromptInput.focus();
+  }
+
+  function closeGroupPrompt() {
+    if (groupPromptEl) groupPromptEl.style.display = 'none';
+    if (document.activeElement === groupPromptInput && groupPromptInput) groupPromptInput.blur();
+  }
+
+  function submitGroupPrompt() {
+    const title = groupPromptInput ? groupPromptInput.value.trim() : '';
+    const color = groupPromptColor;
+    closeGroupPrompt();
+    sendToBackground({ type: 'kosb-group', action: 'create', title, color }, (res) => {
+      if (res && res.ok) toast('Группа создана' + (title ? ': ' + title : ''));
+      else toast('Не удалось создать группу');
+    });
+  }
+
   // ---------- Вкладки ----------
   function sendTab(action, payload) {
     sendToBackground({ type: 'kosb-tab', action, ...(payload || {}) }, (res) => {
@@ -693,7 +837,13 @@
   function showBlockedStats() {
     sendToBackground({ type: 'kosb-stats' }, (res) => {
       if (res) {
-        toast('Заблокировано: ' + res.page + ' (сеть ' + res.network + ', блоков ' + res.cosmetic + ')');
+        updatePrivacyChip(res);
+        const extra = [];
+        if (res.https) extra.push('HTTPS ' + res.https);
+        if (res.referrer) extra.push('Referer ' + res.referrer);
+        if (res.fingerprint) extra.push('антифингерпринт');
+        toast('Заблокировано: ' + res.page + ' (сеть ' + res.network + ', блоков ' + res.cosmetic + ')' +
+          (extra.length ? ' · ' + extra.join(', ') : ''));
       } else {
         toast('Скрыто блоков на странице: ' + cosmeticCount);
       }
@@ -829,6 +979,18 @@
       item.appendChild(num);
       item.appendChild(title);
       item.appendChild(url);
+      if (tab.pinned) {
+        const pinned = document.createElement('span');
+        pinned.className = 'kosb-tabsearch-badge';
+        pinned.textContent = 'закреплена';
+        item.appendChild(pinned);
+      }
+      if (tab.group) {
+        const group = document.createElement('span');
+        group.className = 'kosb-tabsearch-badge kosb-tabsearch-group';
+        group.textContent = tab.group.title || 'группа';
+        item.appendChild(group);
+      }
       if (tab.active) {
         const active = document.createElement('span');
         active.className = 'kosb-tabsearch-active';
@@ -898,6 +1060,11 @@
     ['g0 / g$', 'первая / последняя вкладка'],
     ['1…9', 'перейти к вкладке по номеру (9 — последняя)'],
     ['T / Ctrl+Shift+A', 'поиск по вкладкам'],
+    ['V', 'вертикальные вкладки (боковая панель)'],
+    ['\\', 'сплит-вью: две страницы рядом'],
+    ['Ctrl+Shift+T', 'восстановить недавно закрытую вкладку'],
+    ['Ctrl+Shift+G', 'сгруппировать текущую вкладку'],
+    ['Ctrl+Shift+P', 'закрепить / открепить вкладку'],
     ['t / x', 'новая вкладка / закрыть текущую'],
     ['R', 'режим читалки'],
     ['D', 'тёмная тема для сайта'],
@@ -917,8 +1084,14 @@
     sendToBackground({ type: 'kosb-stats' }, (res) => {
       if (!helpStats) return;
       if (res) {
+        updatePrivacyChip(res);
+        const extra = [];
+        if (res.https) extra.push('HTTPS-перенаправлений: ' + res.https);
+        if (res.referrer) extra.push('Referer убрано: ' + res.referrer);
+        if (res.fingerprint) extra.push('защита от фингерпринтинга: вкл');
         helpStats.textContent = 'На странице заблокировано: ' + res.page +
           ' (сеть: ' + res.network + ', скрыто блоков: ' + res.cosmetic + ')' +
+          (extra.length ? ' · ' + extra.join(' · ') : '') +
           ' · всего: ' + res.total;
       } else {
         helpStats.textContent = 'Скрыто рекламных блоков на странице: ' + cosmeticCount;
@@ -958,7 +1131,7 @@
 
       const foot = document.createElement('div');
       foot.className = 'kosb-help-foot';
-      foot.textContent = 'Esc или ? — закрыть. Настройки — клавиша , или кнопка расширения. Списки: rules/ads.json, rules/trackers.json.';
+      foot.textContent = 'Esc или ? — закрыть. Настройки — клавиша , или кнопка расширения. Приватность: HTTPS-only, DoH, cookie, фингерпринтинг — в разделе «Приватность».';
       card.appendChild(foot);
 
       helpEl.appendChild(card);
@@ -981,6 +1154,7 @@
     if (prev.adblock !== next.adblock) applyShieldState(true);
     if (prev.darkSites !== next.darkSites) applyDarkState(true);
     if (prev.fontSize !== next.fontSize) updateReaderFontSize();
+    if (prev.showPrivacyCounter !== next.showPrivacyCounter) refreshPrivacyChip();
     if (!next.readerEnabled && readerOpen) closeReader();
   }
 
@@ -997,6 +1171,33 @@
       e.preventDefault();
       e.stopPropagation();
       openSettings();
+      return;
+    }
+    // Ctrl+Shift+T — восстановить недавно закрытую вкладку.
+    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.code === 'KeyT' || (e.key && e.key.toLowerCase() === 't'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      sendToBackground({ type: 'kosb-reopen-closed' }, (res) => {
+        if (res && res.ok) toast('Вкладка восстановлена');
+        else toast('Недавно закрытых вкладок нет');
+      });
+      return;
+    }
+    // Ctrl+Shift+P — закрепить / открепить текущую вкладку.
+    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.code === 'KeyP' || (e.key && e.key.toLowerCase() === 'p'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      sendToBackground({ type: 'kosb-tab', action: 'toggle-pin' }, (res) => {
+        if (res && res.ok) toast(res.pinned ? 'Вкладка закреплена' : 'Вкладка откреплена');
+        else toast('Не удалось закрепить вкладку');
+      });
+      return;
+    }
+    // Ctrl+Shift+G — сгруппировать текущую вкладку.
+    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.code === 'KeyG' || (e.key && e.key.toLowerCase() === 'g'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      openGroupPrompt();
       return;
     }
 
@@ -1091,6 +1292,24 @@
       case 't': e.preventDefault(); sendTab('new'); break;
       case 'x': e.preventDefault(); sendTab('close'); break;
       case 'T': e.preventDefault(); openTabSearch(); break;
+      case 'V':
+        e.preventDefault();
+        sendToBackground({ type: 'kosb-open-sidepanel' }, (res) => {
+          if (res && res.ok) toast(res.mode === 'sidepanel' ? 'Вертикальные вкладки открыты' : 'Вкладки открыты на странице');
+          else toast('Не удалось открыть вертикальные вкладки');
+        });
+        break;
+      case '\\':
+        e.preventDefault();
+        if (!settings.splitView) {
+          toast('Сплит-вью выключено в настройках (раздел «Вкладки»)');
+          break;
+        }
+        sendToBackground({ type: 'kosb-split', mode: 'windows' }, (res) => {
+          if (res && res.ok) toast('Сплит-вью: два окна рядом');
+          else toast('Не удалось открыть сплит-вью');
+        });
+        break;
       case 'R': e.preventDefault(); toggleReader(); break;
       case 'D': {
         e.preventDefault();
@@ -1130,6 +1349,7 @@
       case 'Escape':
         if (readerOpen) closeReader();
         if (helpEl && helpEl.style.display !== 'none') closeHelp();
+        if (groupPromptEl && groupPromptEl.style.display !== 'none') closeGroupPrompt();
         clearHints();
         break;
       default:
@@ -1178,6 +1398,9 @@
       if (msg.type === 'kosb-open-tab-search') {
         openTabSearch();
         if (sendResponse) sendResponse({ ok: true });
+      } else if (msg.type === 'kosb-stats-update') {
+        updatePrivacyChip(msg.stats);
+        if (sendResponse) sendResponse({ ok: true });
       }
     });
   }
@@ -1192,10 +1415,11 @@
     applyShieldState(true);
     applyDarkState(true);
     applyTextOnly(textOnlyOn, true);
+    refreshPrivacyChip();
   }
   init();
 
   // Пасхалка: открой консоль — увидишь это
-  console.log('%c kOSb Shield & Keyboard v3.0 ', 'background:#d98b5f;color:#140b07;font-weight:bold;');
-  console.log('j/k/d/u/gg/G/f/F/yy/yt/H/L/r + / n N o p P J K g0 g$ 1-9 T R D S I +/-/0 B , ?. Всё ещё кипяток.');
+  console.log('%c kOSb Shield & Keyboard v3.1 ', 'background:#d98b5f;color:#140b07;font-weight:bold;');
+  console.log('j/k/d/u/gg/G/f/F/yy/yt/H/L/r + / n N o p P J K g0 g$ 1-9 T V \\ R D S I +/-/0 B , ?. Всё ещё кипяток.');
 })();

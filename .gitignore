@@ -23,6 +23,11 @@ __pycache__/
 /kosb/runtime/
 /kosb/chrome-win.zip
 /kosb/profile/
+/kosb/doh.conf
+
+# Chromium generates this when loading an unpacked extension with DNR rules
+/kosb/extension/_metadata/
+/rootfs-gfx/etc/kosb/extension/_metadata/
 
 # Working notes
 /.planning/

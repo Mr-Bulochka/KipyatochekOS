@@ -464,3 +464,153 @@ html.kosb-text-only body [style*="background:"] {
   color: #a6927e !important;
   font-size: 10px !important;
 }
+
+/* ---------- Счётчик приватности на странице ---------- */
+.kosb-privacy-chip {
+  position: fixed !important;
+  right: 14px !important;
+  bottom: 14px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background: #1a110b !important;
+  color: #a6927e !important;
+  border: 1px solid #3a2819 !important;
+  border-radius: 14px !important;
+  padding: 5px 11px !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  font-size: 11px !important;
+  line-height: 1.2 !important;
+  cursor: pointer !important;
+  z-index: 2147483646 !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .35) !important;
+  opacity: .82 !important;
+  transition: opacity .15s, border-color .15s, color .15s !important;
+}
+.kosb-privacy-chip:hover {
+  opacity: 1 !important;
+  border-color: #e0a97a !important;
+  color: #eadccb !important;
+}
+.kosb-privacy-chip-active {
+  color: #e0a97a !important;
+  border-color: #5a3d25 !important;
+}
+
+/* ---------- Бейджи в поиске по вкладкам ---------- */
+.kosb-tabsearch-badge {
+  color: #e0a97a !important;
+  border: 1px solid #3a2819 !important;
+  border-radius: 2px !important;
+  padding: 0 5px !important;
+  font-size: 10px !important;
+  white-space: nowrap !important;
+}
+.kosb-tabsearch-group {
+  color: #eadccb !important;
+  background: #22160e !important;
+}
+
+/* ---------- Группа вкладок (Ctrl+Shift+G) ---------- */
+.kosb-group-prompt {
+  position: fixed !important;
+  inset: 0 !important;
+  display: none;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  background: rgba(13, 9, 6, .72) !important;
+  z-index: 2147483647 !important;
+  padding-top: 14vh !important;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace !important;
+  color: #eadccb !important;
+  font-size: 12px !important;
+}
+.kosb-group-card {
+  width: min(420px, calc(100vw - 32px)) !important;
+  background: #1a110b !important;
+  border: 1px solid #3a2819 !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55) !important;
+  border-radius: 4px !important;
+  padding: 14px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  box-sizing: border-box !important;
+}
+.kosb-group-title {
+  color: #e0a97a !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  letter-spacing: 1px !important;
+  text-transform: uppercase !important;
+}
+.kosb-group-prompt .kosb-input {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  background: #0d0906 !important;
+  border: 1px solid #3a2819 !important;
+  color: #eadccb !important;
+  font-family: inherit !important;
+  font-size: 13px !important;
+  padding: 9px 10px !important;
+  outline: none !important;
+  border-radius: 2px !important;
+}
+.kosb-group-prompt .kosb-input:focus {
+  border-color: #e0a97a !important;
+}
+.kosb-group-colors {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 7px !important;
+}
+.kosb-group-color {
+  width: 22px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  border: 2px solid transparent !important;
+  cursor: pointer !important;
+  box-sizing: border-box !important;
+}
+.kosb-group-color.selected {
+  border-color: #eadccb !important;
+  box-shadow: 0 0 0 2px #1a110b inset !important;
+}
+.kosb-group-color-grey { background: #8a8a8a !important; }
+.kosb-group-color-blue { background: #5b8def !important; }
+.kosb-group-color-red { background: #d96a5f !important; }
+.kosb-group-color-yellow { background: #e0c05f !important; }
+.kosb-group-color-green { background: #7fbf7f !important; }
+.kosb-group-color-pink { background: #d97fb5 !important; }
+.kosb-group-color-purple { background: #a07fd9 !important; }
+.kosb-group-color-cyan { background: #5fc0d9 !important; }
+.kosb-group-color-orange { background: #e09a5f !important; }
+.kosb-group-actions {
+  display: flex !important;
+  gap: 8px !important;
+  justify-content: flex-end !important;
+}
+.kosb-group-ok,
+.kosb-group-cancel {
+  font-family: inherit !important;
+  font-size: 12px !important;
+  padding: 7px 12px !important;
+  border-radius: 2px !important;
+  cursor: pointer !important;
+}
+.kosb-group-ok {
+  background: #d98b5f !important;
+  color: #140b07 !important;
+  border: none !important;
+  font-weight: 700 !important;
+}
+.kosb-group-cancel {
+  background: transparent !important;
+  color: #a6927e !important;
+  border: 1px solid #3a2819 !important;
+}
+.kosb-group-cancel:hover {
+  color: #eadccb !important;
+  border-color: #e0a97a !important;
+}

@@ -21,6 +21,27 @@
   const statsLine = $('stats-line');
   const rulesInfo = $('rules-info');
 
+  // Приватность
+  const httpsOnlyEl = $('https-only');
+  const dohModeEl = $('doh-mode');
+  const dohProviderEl = $('doh-provider');
+  const dohTemplateEl = $('doh-template');
+  const dohTemplateRow = $('doh-template-row');
+  const dohProviderRow = $('doh-provider-row');
+  const dohFlagsEl = $('doh-flags');
+  const blockThirdPartyEl = $('block-third-party-cookies');
+  const fingerprintEl = $('fingerprint-protection');
+  const blockReferrerEl = $('block-referrer');
+  const clearOnExitEl = $('clear-on-exit');
+  const clearNowBtn = $('clear-now');
+  const showPrivacyCounterEl = $('show-privacy-counter');
+
+  // Вкладки
+  const verticalTabsEl = $('vertical-tabs');
+  const splitViewEl = $('split-view');
+  const openTabsBtn = $('open-tabs');
+  const openSplitBtn = $('open-split');
+
   let settings = { ...KOSB_DEFAULTS };
   let toastTimer = null;
 
@@ -41,10 +62,30 @@
     }
   }
 
+  function renderDohProviders() {
+    dohProviderEl.textContent = '';
+    for (const [id, info] of Object.entries(KOSB_DOH_PROVIDERS)) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = info.name;
+      dohProviderEl.appendChild(opt);
+    }
+  }
+
   function updateFontLabel() {
     const value = Number(fontSizeEl.value) || KOSB_DEFAULTS.fontSize;
     fontSizeValue.textContent = String(value);
     fontSizePreview.style.fontSize = Math.max(14, Math.round(value * 1.2)) + 'px';
+  }
+
+  function updateDohUi() {
+    const mode = dohModeEl.value;
+    const provider = dohProviderEl.value;
+    const custom = provider === 'custom';
+    dohTemplateRow.hidden = !custom;
+    dohProviderRow.style.opacity = mode === 'off' ? '.5' : '1';
+    const flags = kosbDohFlags({ dohMode: mode, dohProvider: provider, dohTemplate: dohTemplateEl.value });
+    dohFlagsEl.textContent = flags.length ? flags.join(' ') : 'DoH выключен';
   }
 
   function renderDomains() {
@@ -91,6 +132,20 @@
     readerEl.checked = settings.readerEnabled;
     fontSizeEl.value = String(settings.fontSize);
     updateFontLabel();
+
+    httpsOnlyEl.checked = settings.httpsOnly;
+    dohModeEl.value = settings.dohMode;
+    dohProviderEl.value = settings.dohProvider;
+    dohTemplateEl.value = settings.dohTemplate;
+    blockThirdPartyEl.checked = settings.blockThirdPartyCookies;
+    fingerprintEl.checked = settings.fingerprintProtection;
+    blockReferrerEl.checked = settings.blockReferrer;
+    clearOnExitEl.checked = settings.clearOnExit;
+    showPrivacyCounterEl.checked = settings.showPrivacyCounter;
+    verticalTabsEl.checked = settings.verticalTabs;
+    splitViewEl.checked = settings.splitView;
+    updateDohUi();
+
     renderDomains();
   }
 
@@ -111,14 +166,19 @@
   async function loadRulesInfo() {
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.getURL) return;
     try {
-      const [adsRes, trackersRes] = await Promise.all([
+      const [adsRes, trackersRes, httpsRes, referrerRes] = await Promise.all([
         fetch(chrome.runtime.getURL('rules/ads.json')),
-        fetch(chrome.runtime.getURL('rules/trackers.json'))
+        fetch(chrome.runtime.getURL('rules/trackers.json')),
+        fetch(chrome.runtime.getURL('rules/https.json')),
+        fetch(chrome.runtime.getURL('rules/referrer.json'))
       ]);
       const ads = await adsRes.json();
       const trackers = await trackersRes.json();
+      const https = await httpsRes.json();
+      const referrer = await referrerRes.json();
       rulesInfo.textContent = 'Встроенные списки: ' + ads.length + ' рекламных и ' +
-        trackers.length + ' трекерных правил. Сетевые правила и скрытие рекламных блоков.';
+        trackers.length + ' трекерных правил; HTTPS-only — ' + https.length +
+        ', запрет Referer — ' + referrer.length + ' правил DNR.';
     } catch (_) {}
   }
 
@@ -129,6 +189,35 @@
       statsLine.textContent = 'Всего заблокировано запросов и блоков: ' + total;
     } catch (_) {
       statsLine.textContent = 'Всего заблокировано: 0';
+    }
+  }
+
+  async function openTabsPanel() {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.sidePanel && chrome.sidePanel.open) {
+        const win = await kosbCall(chrome.windows, 'getCurrent', {});
+        if (win && win.id != null) {
+          const maybe = chrome.sidePanel.open({ windowId: win.id });
+          if (maybe && typeof maybe.then === 'function') await maybe;
+          toast('Панель вкладок открыта');
+          return;
+        }
+      }
+    } catch (_) {}
+    try {
+      await kosbCall(chrome.tabs, 'create', { url: chrome.runtime.getURL('tabs.html'), active: true });
+      toast('Страница вкладок открыта');
+    } catch (_) {
+      toast('Не удалось открыть вкладки');
+    }
+  }
+
+  async function openSplitPage() {
+    try {
+      await kosbCall(chrome.tabs, 'create', { url: chrome.runtime.getURL('split.html'), active: true });
+      toast('Сплит-вью открыто');
+    } catch (_) {
+      toast('Не удалось открыть сплит-вью');
     }
   }
 
@@ -154,6 +243,81 @@
     await save({ fontSize: size }, 'Размер шрифта: ' + size + ' px');
     await applyFontSize(size);
   });
+
+  httpsOnlyEl.addEventListener('change', () => {
+    save({ httpsOnly: httpsOnlyEl.checked }, httpsOnlyEl.checked ? 'HTTPS-only включён' : 'HTTPS-only выключен');
+  });
+
+  dohModeEl.addEventListener('change', () => {
+    save({ dohMode: dohModeEl.value }, 'DoH: ' + dohModeEl.value);
+  });
+
+  dohProviderEl.addEventListener('change', () => {
+    save({ dohProvider: dohProviderEl.value }, 'DoH-сервер сохранён');
+  });
+
+  dohTemplateEl.addEventListener('input', updateDohUi);
+  dohTemplateEl.addEventListener('change', () => {
+    save({ dohTemplate: dohTemplateEl.value }, 'DoH-шаблон сохранён');
+  });
+
+  blockThirdPartyEl.addEventListener('change', () => {
+    save({ blockThirdPartyCookies: blockThirdPartyEl.checked },
+      blockThirdPartyEl.checked ? 'Сторонние cookie заблокированы' : 'Сторонние cookie разрешены');
+  });
+
+  fingerprintEl.addEventListener('change', () => {
+    save({ fingerprintProtection: fingerprintEl.checked },
+      fingerprintEl.checked ? 'Защита от фингерпринтинга включена' : 'Защита от фингерпринтинга выключена');
+  });
+
+  blockReferrerEl.addEventListener('change', () => {
+    save({ blockReferrer: blockReferrerEl.checked },
+      blockReferrerEl.checked ? 'Запрет Referer включён' : 'Запрет Referer выключен');
+  });
+
+  clearOnExitEl.addEventListener('change', () => {
+    save({ clearOnExit: clearOnExitEl.checked },
+      clearOnExitEl.checked ? 'Данные будут очищаться при выходе' : 'Очистка при выходе выключена');
+  });
+
+  showPrivacyCounterEl.addEventListener('change', () => {
+    save({ showPrivacyCounter: showPrivacyCounterEl.checked },
+      showPrivacyCounterEl.checked ? 'Счётчик приватности включён' : 'Счётчик приватности выключен');
+  });
+
+  verticalTabsEl.addEventListener('change', () => {
+    save({ verticalTabs: verticalTabsEl.checked },
+      verticalTabsEl.checked ? 'Вертикальные вкладки включены' : 'Вертикальные вкладки выключены');
+  });
+
+  splitViewEl.addEventListener('change', () => {
+    save({ splitView: splitViewEl.checked },
+      splitViewEl.checked ? 'Сплит-вью включено' : 'Сплит-вью выключено');
+  });
+
+  clearNowBtn.addEventListener('click', async () => {
+    if (!confirm('Очистить кэш, cookie, историю, localStorage и IndexedDB? Настройки kOSb не тронутся.')) return;
+    try {
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'kosb-clear-data' }, (r) => {
+          if (chrome.runtime.lastError) resolve({ ok: false });
+          else resolve(r || { ok: false });
+        });
+      });
+      if (res && res.ok) {
+        toast('Данные браузера очищены');
+        loadStats();
+      } else {
+        toast('Не удалось очистить данные');
+      }
+    } catch (_) {
+      toast('Не удалось очистить данные');
+    }
+  });
+
+  openTabsBtn.addEventListener('click', openTabsPanel);
+  openSplitBtn.addEventListener('click', openSplitPage);
 
   domainForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -207,6 +371,7 @@
 
   async function init() {
     renderEngines();
+    renderDohProviders();
     settings = await kosbSettingsGet();
     render();
     applyFontSize(settings.fontSize);
