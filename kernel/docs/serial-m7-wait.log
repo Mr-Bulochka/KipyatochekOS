@@ -1,0 +1,51 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run -b counter
+run: started counter as pid 3
+> counter: pid=3, counting 1..10
+counter: 1
+counter: 2
+counter: 3
+counter: 4
+counter: 5
+counter: 6
+counter: 7
+counter: 8
+wacounter: 9
+itcounter: 10
+
+counter: done
+wait: pid 3 exited with code 0
+> run -b spin
+run: started spin as pid 4
+> spin: pid=4, busy loop in ring 3 (timer preemption keeps shell alive)
+kill 4
+kill: sent SIGTERM to pid 4
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  606      -
+1    idle     kernel ready    606      -
+2    demo     kernel ready    606      -
+3    counter  user   stopped  51       0
+4    spin     user   stopped  10       143
+demo task counter: 606
+> wait
+wait: pid 4 exited with code 143
+> run -b hello
+run: started hello as pid 5
+> hello: Hello from ring 3! pid=5, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+wait
+wait: pid 5 exited with code 0
+> 

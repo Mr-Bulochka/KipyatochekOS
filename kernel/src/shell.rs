@@ -61,8 +61,8 @@ pub fn run() -> ! {
 
 fn kprintln_banner() {
     crate::kprintln!();
-    crate::kprintln!("kOS experimental kernel (Rust) - milestone 6");
-    crate::kprintln!("{} commands, ring 3 user programs, syscalls, network, ATA/FAT32 disk", commands::COMMANDS.len());
+    crate::kprintln!("kOS experimental kernel (Rust) - milestone 7");
+    crate::kprintln!("{} commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk", commands::COMMANDS.len());
     crate::kprintln!("Type 'help' for commands.");
     crate::kprintln!();
 }

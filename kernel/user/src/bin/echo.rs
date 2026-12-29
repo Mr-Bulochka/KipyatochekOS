@@ -5,12 +5,15 @@
 use kos_user::*;
 
 #[no_mangle]
-#[link_section = ".text.entry"]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn user_main() -> ! {
     print("echo: type something and press Enter\n");
     let mut buf = [0u8; 64];
     loop {
         let n = read(0, &mut buf);
+        if n == EINTR {
+            print("echo: interrupted by signal\n");
+            exit(130);
+        }
         if n <= 0 {
             break;
         }

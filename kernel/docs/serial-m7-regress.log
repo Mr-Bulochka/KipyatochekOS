@@ -1,0 +1,63 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run forkdemo
+forkdemo: parent pid=3, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=4
+forkdemo: child pid=4, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 4, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> run hello
+hello: Hello from ring 3! pid=5, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 6 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000041
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  651      -
+1    idle     kernel ready    651      -
+2    demo     kernel ready    651      -
+3    forkdemo user   stopped  2        0
+4    forkdemo user   stopped  1        42
+5    hello    user   stopped  1        0
+6    bad      user   stopped  1        142
+demo task counter: 651
+> run -b spin
+run: started spin as pid 7
+> spin: pid=7, busy loop in ring 3 (timer preemption keeps shell alive)
+kill 7
+kill: sent SIGTERM to pid 7
+> wait
+wait: pid 7 exited with code 143
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  851      -
+1    idle     kernel ready    851      -
+2    demo     kernel ready    851      -
+3    forkdemo user   stopped  2        0
+4    forkdemo user   stopped  1        42
+5    hello    user   stopped  1        0
+6    bad      user   stopped  1        142
+7    spin     user   stopped  13       143
+demo task counter: 851
+> 

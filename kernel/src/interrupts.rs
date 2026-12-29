@@ -165,6 +165,7 @@ irq_table:
 /// Кадр, который общие заглушки кладут на стек перед вызовом Rust.
 /// Порядок полей совпадает с pusha + push ds/es/fs/gs + push vector/error.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TrapFrame {
     pub gs: u32,
     pub fs: u32,
@@ -367,6 +368,7 @@ pub extern "C" fn exception_handler(frame: *mut TrapFrame) -> ! {
 pub extern "C" fn irq_handler(frame: *mut TrapFrame) {
     let f = unsafe { &*frame };
     let irq = f.vector - 32;
+    let cs = f.cs;
     match irq {
         0 => pit::on_tick(),
         1 => keyboard::on_irq(),
@@ -378,10 +380,18 @@ pub extern "C" fn irq_handler(frame: *mut TrapFrame) {
     if preempt {
         crate::sched::yield_now();
     }
+    // Перед возвратом в ring 3 доставляем отложенные сигналы.
+    if cs & 3 == 3 {
+        crate::user::deliver_signals(frame);
+    }
 }
 
 /// Обработчик системных вызовов int 0x80.
 #[no_mangle]
 pub extern "C" fn syscall_handler(frame: *mut TrapFrame) {
     crate::user::syscall_dispatch(frame);
+    let cs = unsafe { (*frame).cs };
+    if cs & 3 == 3 {
+        crate::user::deliver_signals(frame);
+    }
 }

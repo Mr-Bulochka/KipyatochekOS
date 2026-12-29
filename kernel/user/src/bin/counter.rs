@@ -5,8 +5,7 @@
 use kos_user::*;
 
 #[no_mangle]
-#[link_section = ".text.entry"]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn user_main() -> ! {
     print("counter: pid=");
     print_i32(getpid());
     print(", counting 1..10\n");

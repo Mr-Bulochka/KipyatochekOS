@@ -137,6 +137,33 @@ pub fn unset(name: &str) -> bool {
     }
 }
 
+/// Количество установленных переменных окружения.
+pub fn var_count() -> usize {
+    unsafe {
+        let vars = &*core::ptr::addr_of!(VARS);
+        vars.iter().filter(|v| v.used).count()
+    }
+}
+
+/// Переменная окружения по индексу (для передачи envp пользовательским программам).
+pub fn var_at(index: usize) -> Option<(&'static str, &'static str)> {
+    unsafe {
+        let vars = &*core::ptr::addr_of!(VARS);
+        let mut n = 0usize;
+        for v in vars.iter() {
+            if v.used {
+                if n == index {
+                    let name = core::str::from_utf8_unchecked(&v.name[..v.name_len]);
+                    let val = core::str::from_utf8_unchecked(&v.val[..v.val_len]);
+                    return Some((name, val));
+                }
+                n += 1;
+            }
+        }
+        None
+    }
+}
+
 pub fn print_vars() {
     unsafe {
         let vars = &*core::ptr::addr_of!(VARS);

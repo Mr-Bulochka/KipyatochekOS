@@ -118,14 +118,25 @@ def main():
         cmd(f, {"execute": "qmp_capabilities"})
 
         for command in [c for c in args.cmds.split(args.sep) if c != ""]:
+            stripped = command.strip()
+            if stripped == "@ctrl-c":
+                hmp(f, "sendkey ctrl-c")
+                time.sleep(max(args.wait, 0.3))
+                continue
+            if stripped.startswith("@wait "):
+                try:
+                    time.sleep(float(stripped.split(None, 1)[1]))
+                except ValueError:
+                    pass
+                continue
             for ch in command:
                 hmp(f, "sendkey " + key_for(ch))
                 time.sleep(0.03)
             hmp(f, "sendkey ret")
             wait = args.wait
-            if command.strip().startswith("sleep"):
+            if stripped.startswith("sleep"):
                 wait = max(wait, 1.2)
-            if command.strip().startswith("ping"):
+            if stripped.startswith("ping"):
                 wait = max(wait, 3.5)
             time.sleep(wait)
 

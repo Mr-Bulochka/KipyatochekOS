@@ -1,0 +1,22 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run spin
+spin: pid=3, busy loop in ring 3 (timer preemption keeps shell alive)
+^C
+run: spin exited with code 130
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  480      -
+1    idle     kernel ready    480      -
+2    demo     kernel ready    480      -
+3    spin     user   stopped  7        130
+demo task counter: 480
+> 

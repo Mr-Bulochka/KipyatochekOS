@@ -1,0 +1,28 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run execdemo
+execdemo: pid=3, about to exec /bin/hello
+hello: Hello from ring 3! pid=3, argc=3
+hello: argv[0]=hello
+hello: argv[1]=from-execdemo
+hello: argv[2]=arg2
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: execdemo exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  503      -
+1    idle     kernel ready    503      -
+2    demo     kernel ready    503      -
+3    hello    user   stopped  1        0
+demo task counter: 503
+> 

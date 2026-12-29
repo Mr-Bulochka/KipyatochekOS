@@ -50,12 +50,25 @@ user_iret_stub:
     xor %ecx, %ecx
     xor %edx, %edx
     iret
+
+// Возврат из системного вызова для процесса-ребёнка после fork:
+// на стеке лежит копия TrapFrame (gs, fs, es, ds, pusha, vector, error, iret-кадр).
+.global user_syscall_return_stub
+user_syscall_return_stub:
+    pop %gs
+    pop %fs
+    pop %es
+    pop %ds
+    popa
+    add $8, %esp
+    iret
 "#
 );
 
 extern "C" {
     fn context_switch(old_esp: *mut u32, new_esp: u32);
     fn user_iret_stub();
+    fn user_syscall_return_stub();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +106,8 @@ struct Task {
     kernel_stack_top: u32,
     exit_code: i32,
     slice: u32,
+    parent: usize,
+    reaped: bool,
 }
 
 const EMPTY_TASK: Task = Task {
@@ -106,11 +121,14 @@ const EMPTY_TASK: Task = Task {
     kernel_stack_top: 0,
     exit_code: 0,
     slice: 0,
+    parent: 0,
+    reaped: true,
 };
 
 static mut TASKS: [Task; MAX_TASKS] = [EMPTY_TASK; MAX_TASKS];
 static mut CURRENT: usize = 0;
 static mut DEMO_COUNTER: u32 = 0;
+static mut FOREGROUND_PID: usize = 0;
 
 #[repr(align(16))]
 struct Stack([u8; STACK_SIZE]);
@@ -178,6 +196,8 @@ pub fn init() {
             kernel_stack_top: 0,
             exit_code: 0,
             slice: 0,
+            parent: 0,
+            reaped: true,
         };
         tasks[1] = Task {
             used: true,
@@ -190,6 +210,8 @@ pub fn init() {
             kernel_stack_top: 0,
             exit_code: 0,
             slice: 0,
+            parent: 0,
+            reaped: true,
         };
         tasks[2] = Task {
             used: true,
@@ -202,9 +224,51 @@ pub fn init() {
             kernel_stack_top: 0,
             exit_code: 0,
             slice: 0,
+            parent: 0,
+            reaped: true,
         };
         CURRENT = 0;
         DEMO_COUNTER = 0;
+        FOREGROUND_PID = 0;
+    }
+}
+
+/// Ищет свободный слот пользовательского процесса: сначала неиспользуемый,
+/// затем уже обработанный (reaped) остановленный, затем любой остановленный.
+fn alloc_user_slot() -> Option<usize> {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        for i in 3..MAX_TASKS {
+            if !tasks[i].used {
+                return Some(i);
+            }
+        }
+        for i in 3..MAX_TASKS {
+            if tasks[i].used
+                && tasks[i].kind == TaskKind::User
+                && tasks[i].state == TaskState::Stopped
+                && tasks[i].reaped
+            {
+                return Some(i);
+            }
+        }
+        for i in 3..MAX_TASKS {
+            if tasks[i].used
+                && tasks[i].kind == TaskKind::User
+                && tasks[i].state == TaskState::Stopped
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+fn user_kernel_stack_top(pid: usize) -> u32 {
+    let stack_idx = pid - 3;
+    unsafe {
+        let kstacks = &mut *core::ptr::addr_of_mut!(USER_KSTACKS);
+        ((kstacks[stack_idx].0.as_mut_ptr() as usize + USER_KSTACK_SIZE) & !15) as u32
     }
 }
 
@@ -215,30 +279,16 @@ pub fn spawn_user(
     page_dir: u32,
     entry: u32,
     user_stack_top: u32,
+    parent: usize,
 ) -> Result<usize, &'static str> {
     unsafe {
+        let pid = alloc_user_slot().ok_or("too many user processes")?;
+        if (*core::ptr::addr_of!(TASKS))[pid].used {
+            user::release_process(pid);
+        }
+        let top = user_kernel_stack_top(pid);
+        let esp = prepare_user_stack(top, entry, user_stack_top);
         let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
-        let mut slot = None;
-        for i in 3..MAX_TASKS {
-            if !tasks[i].used {
-                slot = Some(i);
-                break;
-            }
-        }
-        if slot.is_none() {
-            // Переиспользуем самый старый остановленный пользовательский слот.
-            for i in 3..MAX_TASKS {
-                if tasks[i].used && tasks[i].kind == TaskKind::User && tasks[i].state == TaskState::Stopped {
-                    slot = Some(i);
-                    break;
-                }
-            }
-        }
-        let pid = slot.ok_or("too many user processes")?;
-        let stack_idx = pid - 3;
-        let kstacks = &mut *core::ptr::addr_of_mut!(USER_KSTACKS);
-        let top = (kstacks[stack_idx].0.as_mut_ptr() as usize + USER_KSTACK_SIZE) & !15;
-        let esp = prepare_user_stack(top as u32, entry, user_stack_top);
         tasks[pid] = Task {
             used: true,
             name,
@@ -247,9 +297,60 @@ pub fn spawn_user(
             state: TaskState::Ready,
             switches: 0,
             page_dir,
-            kernel_stack_top: top as u32,
+            kernel_stack_top: top,
             exit_code: 0,
             slice: USER_SLICE_TICKS,
+            parent,
+            reaped: false,
+        };
+        Ok(pid)
+    }
+}
+
+/// Создаёт процесс-ребёнка после fork: копирует iret-кадр родителя на стек
+/// ядра ребёнка, но с eax = 0 (возврат fork в ребёнке).
+pub fn spawn_forked(
+    parent_pid: usize,
+    page_dir: u32,
+    frame: &interrupts::TrapFrame,
+) -> Result<usize, &'static str> {
+    unsafe {
+        let pid = alloc_user_slot().ok_or("too many user processes")?;
+        if (*core::ptr::addr_of!(TASKS))[pid].used {
+            user::release_process(pid);
+        }
+        let top = user_kernel_stack_top(pid);
+        // Кадр syscall_entry: 76 байт (gs..user_ss).
+        let frame_size = core::mem::size_of::<interrupts::TrapFrame>() as u32;
+        let frame_start = top - frame_size;
+        let child_frame = &mut *(frame_start as *mut interrupts::TrapFrame);
+        *child_frame = *frame;
+        child_frame.eax = 0;
+        // Адрес возврата для context_switch -> user_syscall_return_stub.
+        let ret_slot = frame_start - 4;
+        *(ret_slot as *mut u32) = user_syscall_return_stub as *const () as usize as u32;
+        // Сохраняемые регистры для context_switch: edi, esi, ebx, ebp.
+        let regs = ret_slot - 16;
+        let p = regs as *mut u32;
+        *p.add(0) = 0;
+        *p.add(1) = 0;
+        *p.add(2) = 0;
+        *p.add(3) = 0;
+        let name = task_name(parent_pid);
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        tasks[pid] = Task {
+            used: true,
+            name,
+            kind: TaskKind::User,
+            esp: regs,
+            state: TaskState::Ready,
+            switches: 0,
+            page_dir,
+            kernel_stack_top: top,
+            exit_code: 0,
+            slice: USER_SLICE_TICKS,
+            parent: parent_pid,
+            reaped: false,
         };
         Ok(pid)
     }
@@ -299,6 +400,103 @@ pub fn current_pid() -> usize {
     unsafe { *core::ptr::addr_of!(CURRENT) }
 }
 
+pub fn set_foreground(pid: usize) {
+    unsafe {
+        *core::ptr::addr_of_mut!(FOREGROUND_PID) = pid;
+    }
+}
+
+pub fn foreground_pid() -> usize {
+    unsafe { *core::ptr::addr_of!(FOREGROUND_PID) }
+}
+
+pub fn task_is_user(pid: usize) -> bool {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        pid < MAX_TASKS && tasks[pid].used && tasks[pid].kind == TaskKind::User
+    }
+}
+
+pub fn task_is_stopped(pid: usize) -> bool {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        pid < MAX_TASKS && tasks[pid].used && tasks[pid].state == TaskState::Stopped
+    }
+}
+
+pub fn task_exit_code(pid: usize) -> i32 {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        if pid < MAX_TASKS {
+            tasks[pid].exit_code
+        } else {
+            -1
+        }
+    }
+}
+
+pub fn task_parent(pid: usize) -> usize {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        if pid < MAX_TASKS {
+            tasks[pid].parent
+        } else {
+            0
+        }
+    }
+}
+
+pub fn task_reaped(pid: usize) -> bool {
+    unsafe {
+        let tasks = &*core::ptr::addr_of!(TASKS);
+        pid < MAX_TASKS && tasks[pid].reaped
+    }
+}
+
+pub fn mark_reaped(pid: usize) {
+    unsafe {
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        if pid < MAX_TASKS {
+            tasks[pid].reaped = true;
+        }
+    }
+}
+
+pub fn set_page_dir(pid: usize, page_dir: u32) {
+    unsafe {
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        if pid < MAX_TASKS {
+            tasks[pid].page_dir = page_dir;
+        }
+    }
+}
+
+pub fn set_task_name(pid: usize, name: &'static str) {
+    unsafe {
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        if pid < MAX_TASKS {
+            tasks[pid].name = name;
+        }
+    }
+}
+
+/// Дети завершившегося процесса: остановленные помечаются обработанными,
+/// а ещё живые переходят к shell (pid 0).
+pub fn reparent_children(pid: usize) {
+    unsafe {
+        let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
+        for i in 3..MAX_TASKS {
+            if tasks[i].used && tasks[i].kind == TaskKind::User && tasks[i].parent == pid {
+                if tasks[i].state == TaskState::Stopped {
+                    tasks[i].reaped = true;
+                } else {
+                    tasks[i].parent = 0;
+                }
+            }
+        }
+    }
+}
+
 pub fn task_name(pid: usize) -> &'static str {
     unsafe {
         let tasks = &*core::ptr::addr_of!(TASKS);
@@ -336,11 +534,13 @@ pub fn mark_stopped(pid: usize, code: i32) {
         if pid < MAX_TASKS {
             tasks[pid].state = TaskState::Stopped;
             tasks[pid].exit_code = code;
+            tasks[pid].reaped = false;
         }
     }
 }
 
 /// Ждёт завершения пользовательского процесса, отдавая процессор другим задачам.
+/// После ожидания слот помечается обработанным (reaped).
 pub fn wait_pid(pid: usize) -> i32 {
     if pid >= MAX_TASKS {
         return -1;
@@ -351,6 +551,7 @@ pub fn wait_pid(pid: usize) -> i32 {
             (tasks[pid].state, tasks[pid].exit_code)
         };
         if state == TaskState::Stopped {
+            mark_reaped(pid);
             return code;
         }
         yield_now();
@@ -402,14 +603,11 @@ pub fn kill(pid: usize) -> Result<(), &'static str> {
         return Err("already stopped");
     }
     if kind == TaskKind::User {
-        unsafe {
-            let tasks = &mut *core::ptr::addr_of_mut!(TASKS);
-            tasks[pid].state = TaskState::Stopped;
-            tasks[pid].exit_code = -9;
-        }
         if pid == current_pid() {
-            user::terminate_current(-9);
+            user::terminate_current(128 + 9);
         }
+        mark_stopped(pid, 128 + 9);
+        reparent_children(pid);
         user::release_process(pid);
         return Ok(());
     }

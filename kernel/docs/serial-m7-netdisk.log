@@ -1,0 +1,38 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> ping -c 2 10.0.2.2
+PING 10.0.2.2 (56 bytes of data)
+64 bytes from 10.0.2.2: icmp_seq=1 ttl=255 time=0 ms
+64 bytes from 10.0.2.2: icmp_seq=2 ttl=255 time=0 ms
+--- 10.0.2.2 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss
+> ls /disk
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  hello.txt  readme.txt
+> cat /disk/readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> run hello
+hello: Hello from ring 3! pid=3, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  895      -
+1    idle     kernel ready    895      -
+2    demo     kernel ready    895      -
+3    hello    user   stopped  1        0
+demo task counter: 895
+> 

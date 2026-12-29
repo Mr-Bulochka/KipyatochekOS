@@ -6,7 +6,7 @@ use crate::ramfs;
 use crate::rng;
 use crate::textutil;
 use crate::{allocator, commands, console, cpuid, errln, memory, oprint, oprintln, out};
-use crate::{pit, rtc, sched, shell, state};
+use crate::{pit, rtc, sched, shell, state, user};
 
 pub fn uptime(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
@@ -108,27 +108,86 @@ pub fn ps(_args: &[&str]) -> i32 {
     0
 }
 
-pub fn kill(args: &[&str]) -> i32 {
-    if args.len() != 1 {
-        errln!("usage: kill <pid>");
-        return 2;
+fn parse_signal(arg: &str) -> Option<u32> {
+    let name = arg.strip_prefix('-')?;
+    match name {
+        "9" | "KILL" | "kill" | "SIGKILL" => Some(user::SIGKILL),
+        "15" | "TERM" | "term" | "SIGTERM" => Some(user::SIGTERM),
+        "2" | "INT" | "int" | "SIGINT" => Some(user::SIGINT),
+        _ => None,
     }
-    let pid = match textutil::parse_i64(args[0]) {
-        Some(v) if v >= 0 => v as usize,
-        _ => {
-            errln!("kill: bad pid '{}'", args[0]);
+}
+
+pub fn kill(args: &[&str]) -> i32 {
+    let mut sig = user::SIGTERM;
+    let mut pid_arg = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i].starts_with('-') {
+            match parse_signal(args[i]) {
+                Some(s) => sig = s,
+                None => {
+                    errln!("kill: unknown signal '{}'", args[i]);
+                    return 2;
+                }
+            }
+        } else if pid_arg.is_none() {
+            pid_arg = Some(args[i]);
+        } else {
+            errln!("usage: kill [-SIG] <pid>");
+            return 2;
+        }
+        i += 1;
+    }
+    let pid_str = match pid_arg {
+        Some(p) => p,
+        None => {
+            errln!("usage: kill [-SIG] <pid>");
             return 2;
         }
     };
-    match sched::kill(pid) {
+    let pid = match textutil::parse_i64(pid_str) {
+        Some(v) if v >= 0 => v as usize,
+        _ => {
+            errln!("kill: bad pid '{}'", pid_str);
+            return 2;
+        }
+    };
+    if pid == 2 {
+        // demo — задача ядра, её просто останавливаем.
+        return match sched::kill(pid) {
+            Ok(()) => {
+                oprintln!("killed pid {}", pid);
+                0
+            }
+            Err(e) => {
+                errln!("kill: {}: {}", pid, e);
+                1
+            }
+        };
+    }
+    if pid == 0 || pid == 1 {
+        errln!("kill: {}: cannot kill {}", pid, if pid == 0 { "shell" } else { "idle" });
+        return 1;
+    }
+    match user::send_signal(pid, sig) {
         Ok(()) => {
-            oprintln!("killed pid {}", pid);
+            oprintln!("kill: sent {} to pid {}", signal_name(sig), pid);
             0
         }
         Err(e) => {
             errln!("kill: {}: {}", pid, e);
             1
         }
+    }
+}
+
+fn signal_name(sig: u32) -> &'static str {
+    match sig {
+        user::SIGINT => "SIGINT",
+        user::SIGKILL => "SIGKILL",
+        user::SIGTERM => "SIGTERM",
+        _ => "signal",
     }
 }
 
@@ -217,15 +276,15 @@ pub fn uname(args: &[&str]) -> i32 {
     let mut first = true;
     for &a in args {
         if a == "-a" {
-            oprintln!("kOS {} 0.6 i686 (Rust no_std, milestone 6)", state::get("HOSTNAME").unwrap_or("kos"));
+            oprintln!("kOS {} 0.7 i686 (Rust no_std, milestone 7)", state::get("HOSTNAME").unwrap_or("kos"));
             return 0;
         }
         let part = match a {
             "-s" | "-o" => "kOS",
             "-n" => state::get("HOSTNAME").unwrap_or("kos"),
-            "-r" => "0.6",
+            "-r" => "0.7",
             "-m" => "i686",
-            "-v" => "milestone 6",
+            "-v" => "milestone 7",
             _ => {
                 errln!("uname: unknown option {}", a);
                 return 2;
@@ -377,11 +436,11 @@ pub fn unset(args: &[&str]) -> i32 {
 }
 
 pub fn about(_args: &[&str]) -> i32 {
-    oprintln!("kOS experimental kernel, milestone 6");
+    oprintln!("kOS experimental kernel, milestone 7");
     oprintln!("Rust no_std, x86 32-bit protected mode, multiboot1");
     oprintln!("PIC 8259, PIT 100 Hz, IRQ1 keyboard, paging (identity 64 MiB)");
     oprintln!("Heap allocator (2 MiB), ramfs (64 entries, dirs), scheduler with ring 3 tasks");
-    oprintln!("User mode: GDT/TSS, int 0x80 syscalls, ELF32 loader, per-process page dirs");
+    oprintln!("User mode: GDT/TSS, int 0x80 syscalls, ELF32 loader, fork/exec/waitpid, signals");
     oprintln!("Network: e1000 (polling), Ethernet, ARP, IPv4, ICMP ping");
     oprintln!("Disk: ATA PIO (LBA28), FAT32 on /disk (read/write, LFN)");
     oprintln!("Shell: {} commands, quotes, pipes, > >> < redirection, aliases, env", commands::COMMANDS.len());
@@ -456,7 +515,7 @@ pub fn panic_cmd(_args: &[&str]) -> i32 {
 }
 
 pub fn version(_args: &[&str]) -> i32 {
-    oprintln!("kOS kernel 0.6 (milestone 6)");
+    oprintln!("kOS kernel 0.7 (milestone 7)");
     0
 }
 
@@ -468,7 +527,7 @@ pub fn motd(_args: &[&str]) -> i32 {
                 oprintln!();
             }
         }
-        None => oprintln!("Welcome to kOS kernel milestone 6!"),
+        None => oprintln!("Welcome to kOS kernel milestone 7!"),
     }
     0
 }
@@ -517,7 +576,7 @@ pub fn tty(_args: &[&str]) -> i32 {
 
 pub fn sysinfo(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
-    oprintln!("kOS 0.6 (milestone 6)");
+    oprintln!("kOS 0.7 (milestone 7)");
     oprintln!("uptime: {}.{:02} s", ms / 1000, (ms % 1000) / 10);
     oprintln!(
         "RAM: {} MiB, heap: {} KiB used / {} KiB, ramfs: {} entries",
