@@ -16,10 +16,13 @@
    - `tui` — текстовый рабочий стол;
    - `minimal` — чистая консоль.
 3. В графическом режиме `/usr/bin/kos-session` поднимает D-Bus и Sway.
-4. Sway запускает Waybar (верхняя панель, сайдбар, док), `kos-dash`
-   (чашка, имя, цитата), `kos-fetch` (сводка о системе), `kos-sys`
-   (монитор), `kos-arrange` (расстановка окон), `kos-daynight` (тема по
-   времени суток) и, если включено, kOSb.
+4. Sway запускает три окна Waybar (верхняя панель, левый сайдбар, нижний
+   таскбар), `kos-desktop` (пиксельный рабочий стол: обои, кружка, карточка
+   системы, монитор и ярлыки), `kos-arrange` (расстановка окон),
+   `kos-daynight` (тема по времени суток, обои и панели) и, если включено,
+   kOSb. Ярлыки таскбара собирает `kos-shortcuts render` из
+   `/persist/kos-shortcuts.conf`, позиции ярлыков рабочего стола хранит
+   `/persist/kos-desktop.conf`.
 
 ## Что где лежит
 
@@ -34,12 +37,20 @@ rootfs/                 базовый слой: init, TUI, пресеты, ко
 
 rootfs-gfx/             графический слой
   etc/kos/sway/         конфиг Sway (клавиши, столы, правила окон)
-  etc/kos/waybar/       верхняя панель, сайдбар, док
+  etc/kos/templates/waybar/  шаблоны Waybar (верхняя панель, сайдбар, таскбар)
+  etc/kos/waybar/       готовые панели по умолчанию (дневная палитра)
   etc/kos/theme.conf    палитра «день/ночь» по умолчанию
-  etc/kos/wallpapers/   24 кадра обоев (по часу)
-  etc/kos/ascii/        ASCII-чашка
+  etc/kos/wallpapers/   24 пиксельных кадра обоев (по часу)
+  etc/kos/wallpaper.png дневной запасной кадр обоев
+  etc/kos/ascii/        ASCII-арт (чашка для kos-fetch и старого kos-dash)
   etc/kosb/             стартовая страница и расширение kOSb
-  usr/bin/kos-dash      центральный виджет (чашка, имя, цитата)
+  usr/share/kos/apps/   реестр приложений (*.desktop)
+  usr/share/kos/icons/  21 пиксельная иконка (16/24/32/48/64)
+  usr/share/fonts/kos/  шрифт «kOS Pixel»
+  usr/bin/kos-desktop   пиксельный рабочий стол (Rust + SDL2)
+  usr/bin/kos-shortcuts ярлыки таскбара и рабочего стола
+  usr/bin/kos-launch    запуск приложения из реестра
+  usr/bin/kos-open      открыть папку или файл
   usr/bin/kos-fetch     сводка о системе (Rust)
   usr/bin/kos-sys       системный монитор
   usr/bin/kos-menu      меню по Super+Space
@@ -49,11 +60,11 @@ rootfs-gfx/             графический слой
   usr/bin/doom          оригинальный Doom (пасхалка)
   usr/bin/kos-snake     kOS Snake (Rust + SDL2)
 
-rust/                   исходники утилит на Rust (kos-fetch, kos-snake)
+rust/                   исходники на Rust (kos-fetch, kos-snake, kos-desktop)
 games/                  исходники игр (solitaire, doom)
 kernel/                 экспериментальное ядро на Rust
 kosb/                   браузер kOSb (Chromium + расширение)
-build/                  сборка образов, запуск и тесты в QEMU
+build/                  сборка образов, генераторы, запуск и тесты в QEMU
 docs/                   эта документация
 ```
 
@@ -68,8 +79,10 @@ docs/                   эта документация
   в памяти);
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
 - `build/mkfat.py` — диск `/persist` (FAT32);
-- `build/gen_wallpaper.py`, `gen_cup.py`, `gen_ui_assets.py`,
-  `gen_teapot.py`, `gen_theme_assets.py` — генераторы картинок и иконок.
+- `build/gen_wallpaper.py`, `gen_pixel_icons.py`, `gen_pixel_font.py`,
+  `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы
+  пиксельных обоев, иконок, шрифта, шаблонов Waybar и загрузочного чайника;
+- `rust/build-desktop.py` — сборка `kos-desktop` (Rust + SDL2).
 
 ## Проверка
 
@@ -83,5 +96,7 @@ docs/                   эта документация
 
 `kernel/` — отдельное ядро на Rust (не связано с Linux-альфой): multiboot,
 VGA-текст, serial, клавиатура, PIC/PIT, paging, аллокатор, ramfs,
-кооперативный планировщик, сеть (e1000, ARP, IP, ICMP), shell со 127+
-командами. Сборка — `kernel/build.ps1`, запуск — `kernel/run.ps1`.
+кооперативный планировщик, сеть (e1000, ARP, IP, ICMP), диск ATA PIO и FAT32,
+процессы (`fork`, `exec`, `waitpid`), сигналы (`SIGINT`, `SIGTERM`,
+`SIGKILL`, `Ctrl+C`), shell со 136 командами. Сборка — `kernel/build.ps1`,
+запуск — `kernel/run.ps1`.
