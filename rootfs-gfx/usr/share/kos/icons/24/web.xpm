@@ -1,0 +1,33 @@
+/* XPM */
+/* kOS — пиксельная иконка «web» 24x24. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_web[] = {
+"24 24 4 1",
+". c None",
+"B c #a8d0ec",
+"K c #2a1d13",
+"g c #9bb36a",
+"........................",
+"........................",
+"........KKKKKKKKK.......",
+".....KKKBBBBBBBBBKKK....",
+".....KKKBBBBBBBBBKKK....",
+"...KKBBBBBBBBBBBBBBBK...",
+"..KBBBBBBBBBBBBBBBBBBKK.",
+"..KBBBBBBBBBBBBBBBBBBKK.",
+"..KBBBBBgggBBBBBBBBBBKK.",
+"..KBBBggggggBBBgggBBBKK.",
+"..KBBBggggggBBBgggBBBKK.",
+"..KBBBgggggBBBBgggBBBKK.",
+"..KBBBBBBBBBBBBBBBBBBKK.",
+"..KBBBBBBBBBBBBBBBBBBKK.",
+"..KBBBgggggBBBBBBBBBBKK.",
+"..KBBBBBggggBBBBBBBBBKK.",
+"..KBBBBBggggBBBBBBBBBKK.",
+"...KKBBBBBBBBBBBBBBBK...",
+".....KKKBBBBBBBBBKKK....",
+".....KKKBBBBBBBBBKKK....",
+"........KKKKKKKKK.......",
+"........................",
+"........................",
+"........................"
+};

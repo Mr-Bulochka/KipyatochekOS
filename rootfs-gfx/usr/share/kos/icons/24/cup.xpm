@@ -1,0 +1,33 @@
+/* XPM */
+/* kOS — пиксельная иконка «cup» 24x24. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_cup[] = {
+"24 24 4 1",
+". c None",
+"K c #2a1d13",
+"O c #f0c79a",
+"w c #f1e8dd",
+"........................",
+"........................",
+".....OOO......OOO.......",
+"......OOO...OOO.........",
+"......OOO...OOO.........",
+".....OOO......OOO.......",
+"........................",
+"........................",
+"...KKKKKKKKKKKKKKKKK....",
+"...KKwwwwwwwwwwwwwKK....",
+"...KKwwwwwwwwwwwwwKK....",
+"...KKwKKKwwwwwKKKwKK....",
+"...KKwKKwwwwwwKKKwKK....",
+"...KKwKKwwwwwwKKKwKK....",
+"...KKwKKKwwwwwKKKwKK....",
+"...KKwwwwwwwwwwwwwKKKKK.",
+"...KKwwwwwwwwwwwwwKKKKK.",
+"...KKwwwwwwwwwwwwwKK.KKK",
+".....KwwwwwwwwwwwK..KKK.",
+".....KwwwwwwwwwwwK..KKK.",
+"......KKKKKKKKKKK...KKK.",
+"....................K...",
+"....................K...",
+"........................"
+};

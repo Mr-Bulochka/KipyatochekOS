@@ -1,0 +1,26 @@
+/* XPM */
+/* kOS — пиксельная иконка «trash» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_trash[] = {
+"16 16 5 1",
+". c None",
+"K c #2a1d13",
+"S c #c9bcae",
+"s c #a6927e",
+"t c #6b5a4a",
+"................",
+"....KKKKKKKK....",
+"...KssssssssK...",
+"...KKKKKKKKKK...",
+"..KSSSSSSSSSSK..",
+"..KSstSSstSSSK..",
+"..KSstSSstSSSK..",
+"..KSstSSstSSSK..",
+"..KSstSSstSSSK..",
+"..KSstSSstSSSK..",
+"..KSstSSstSSSK..",
+"...KStSSstSSK...",
+"...KKKKKKKKKK...",
+"................",
+"................",
+"................"
+};

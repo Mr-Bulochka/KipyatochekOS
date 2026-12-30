@@ -1,0 +1,27 @@
+/* XPM */
+/* kOS — пиксельная иконка «solitaire» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_solitaire[] = {
+"16 16 6 1",
+". c None",
+"K c #2a1d13",
+"R c #f08a70",
+"W c #fff6ea",
+"c c #eadccb",
+"r c #d95f4a",
+"................",
+"...KKKKKKKKKK...",
+"..KWWWWWWWWWWK..",
+"..KWccccccccWK..",
+"..KWccrrrrccWK..",
+"..KWcrRRRRrcWK..",
+"..KWcrRrrRrcWK..",
+"..KWcrRrrRrcWK..",
+"..KWcrRRRRrcWK..",
+"..KWccrrrrccWK..",
+"..KWccccccccWK..",
+"..KWWWWWWWWWWK..",
+"...KKKKKKKKKK...",
+"................",
+"................",
+"................"
+};

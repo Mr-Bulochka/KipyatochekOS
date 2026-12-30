@@ -1,0 +1,25 @@
+/* XPM */
+/* kOS — пиксельная иконка «power» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_power[] = {
+"16 16 4 1",
+". c None",
+"K c #2a1d13",
+"W c #fff6ea",
+"r c #d95f4a",
+"................",
+".....KKKKKK.....",
+"...KKrrrrrrKK...",
+"..KrrrrrrrrrrK..",
+"..KrrrrWrrrrrK..",
+".KrrrrrWrrrrrrK.",
+".KrrrrWWWrrrrrK.",
+".KrrrWWrWWrrrrK.",
+".KrrrWrrrWrrrrK.",
+".KrrrWr.rWrrrrK.",
+".KrrrrWrWrrrrrK.",
+"..KrrrrWrrrrrK..",
+"..KrrrrrrrrrrK..",
+"...KKrrrrrrKK...",
+".....KKKKKK.....",
+"................"
+};

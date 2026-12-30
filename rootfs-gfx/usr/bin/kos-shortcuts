@@ -1,0 +1,491 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — ярлыки: нижний таскбар и рабочий стол.
+# ==============================================================================
+# Приложения описаны в /usr/share/kos/apps/<id>.desktop (Name, Exec, Icon,
+# Workspace, Hidden, Requires). Что где закреплено — в /persist/kos-shortcuts.conf
+# (без диска — в /run/kos/kos-shortcuts.conf):
+#
+#   taskbar=app:term,app:files,app:web,app:settings
+#   desktop=app:term,app:files,app:web,app:settings
+#
+# Элемент — это app:<id> (программа из реестра), dir:<путь> (папка) или
+# file:<путь> (файл). Позиции ярлыков рабочего стола хранит kos-desktop.
+#
+# Команды:
+#   kos-shortcuts list                       приложения: id|имя|иконка|таскбар|стол
+#   kos-shortcuts get taskbar|desktop        список элементов
+#   kos-shortcuts add taskbar|desktop <что>  закрепить (id приложения или путь)
+#   kos-shortcuts remove taskbar|desktop <что>
+#   kos-shortcuts toggle taskbar|desktop <что>
+#   kos-shortcuts reset                      набор по умолчанию
+#   kos-shortcuts render [каталог]           собрать bottom.json и bottom.css
+#   kos-shortcuts icon <элемент>             имя пиксельной иконки
+#   kos-shortcuts name <элемент>             подпись элемента
+# ==============================================================================
+
+APPS_DIR="${KOS_APPS_DIR:-/usr/share/kos/apps}"
+ICONS_DIR="${KOS_ICONS_DIR:-/usr/share/kos/icons}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+DEFAULT_TASKBAR="app:term,app:files,app:web,app:settings"
+DEFAULT_DESKTOP="app:term,app:files,app:web,app:settings"
+
+if [ -n "$KOS_SHORTCUTS_USER" ]; then
+    USER_CONF="$KOS_SHORTCUTS_USER"
+elif grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    USER_CONF=/persist/kos-shortcuts.conf
+else
+    USER_CONF="$RUN_DIR/kos-shortcuts.conf"
+fi
+
+valid_app_id() {
+    case "$1" in
+        ''|*[!a-zA-Z0-9_-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+app_exists() { [ -f "$APPS_DIR/$1.desktop" ]; }
+
+app_field() { # $1 id, $2 ключ -> APP_FIELD
+    APP_FIELD=$(sed -n "s/^$2=//p" "$APPS_DIR/$1.desktop" 2>/dev/null | head -n 1 | tr -d '\r')
+}
+
+state_on() { # $1 — имя флага пасхалки (solitaire, doom)
+    if [ "$1" = "doom" ] && [ -x /usr/bin/kos-doom-enabled ]; then
+        /usr/bin/kos-doom-enabled
+        return $?
+    fi
+    f="$RUN_DIR/$1"
+    [ -f "$f" ] || f="/persist/$1"
+    [ "$(cat "$f" 2>/dev/null)" = "on" ]
+}
+
+app_visible() { # $1 id
+    app_exists "$1" || return 1
+    app_field "$1" Hidden
+    case "$APP_FIELD" in true|1|yes) return 1 ;; esac
+    app_field "$1" Requires
+    if [ -n "$APP_FIELD" ]; then
+        state_on "$APP_FIELD" || return 1
+    fi
+    return 0
+}
+
+# Нормализовать элемент: id приложения или путь -> app:id / dir:путь / file:путь
+normalize_item() { # $1 -> NORM_ITEM
+    raw="$1"
+    case "$raw" in
+        app:*)
+            id=${raw#app:}
+            valid_app_id "$id" || return 1
+            app_exists "$id" || return 1
+            NORM_ITEM="app:$id"
+            return 0
+            ;;
+        dir:*)
+            p=${raw#dir:}
+            [ -n "$p" ] || return 1
+            NORM_ITEM="dir:$p"
+            return 0
+            ;;
+        file:*)
+            p=${raw#file:}
+            [ -n "$p" ] || return 1
+            NORM_ITEM="file:$p"
+            return 0
+            ;;
+        */*)
+            if [ -d "$raw" ]; then NORM_ITEM="dir:$raw"; return 0; fi
+            if [ -e "$raw" ]; then NORM_ITEM="file:$raw"; return 0; fi
+            return 1
+            ;;
+        *)
+            valid_app_id "$raw" || return 1
+            app_exists "$raw" || return 1
+            NORM_ITEM="app:$raw"
+            return 0
+            ;;
+    esac
+}
+
+item_kind() { # $1 элемент -> KIND (app|dir|file), REST (id или путь)
+    case "$1" in
+        app:*) KIND=app; REST=${1#app:} ;;
+        dir:*) KIND=dir; REST=${1#dir:} ;;
+        file:*) KIND=file; REST=${1#file:} ;;
+        *) KIND=app; REST=$1 ;;
+    esac
+}
+
+item_valid() { # $1 элемент — показывать ли его сейчас
+    item_kind "$1"
+    case "$KIND" in
+        app) app_visible "$REST" ;;
+        dir) [ -d "$REST" ] ;;
+        file) [ -f "$REST" ] ;;
+    esac
+}
+
+item_name() { # $1 элемент -> ITEM_NAME
+    item_kind "$1"
+    case "$KIND" in
+        app)
+            app_field "$REST" Name
+            ITEM_NAME=${APP_FIELD:-$REST}
+            ;;
+        *)
+            ITEM_NAME=$(basename "$REST")
+            ;;
+    esac
+}
+
+item_icon() { # $1 элемент -> ITEM_ICON (имя файла в /usr/share/kos/icons)
+    item_kind "$1"
+    case "$KIND" in
+        app)
+            app_field "$REST" Icon
+            ITEM_ICON=${APP_FIELD:-app}
+            ;;
+        dir)
+            ITEM_ICON=folder
+            ;;
+        file)
+            low=$(printf '%s' "$REST" | tr 'A-Z' 'a-z')
+            case "$low" in
+                *.txt|*.md|*.conf|*.cfg|*.ini|*.log|*.json|*.sh|*.py|*.rs|*.c|*.h|*.toml|*.html|*.css|*.js|*.desktop)
+                    ITEM_ICON=file-text ;;
+                *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.webp|*.svg)
+                    ITEM_ICON=file-image ;;
+                *)
+                    ITEM_ICON=file ;;
+            esac
+            ;;
+    esac
+    if [ -d "$ICONS_DIR" ] && [ ! -f "$ICONS_DIR/$ITEM_ICON.xpm" ]; then
+        ITEM_ICON=app
+    fi
+}
+
+item_click() { # $1 элемент -> ITEM_CLICK (команда для on-click)
+    item_kind "$1"
+    case "$KIND" in
+        app) ITEM_CLICK="/usr/bin/kos-launch $REST" ;;
+        dir|file) ITEM_CLICK="/usr/bin/kos-open $REST" ;;
+    esac
+}
+
+# --- конфиг -------------------------------------------------------------------
+conf_read() { # -> CONF_TASKBAR, CONF_DESKTOP (как записано; без ключа — defaults)
+    CONF_TASKBAR=""
+    CONF_DESKTOP=""
+    have_tb=0
+    have_dt=0
+    if [ -f "$USER_CONF" ]; then
+        while IFS='=' read -r ck cv; do
+            cv=$(printf '%s' "$cv" | tr -d '\r')
+            case "$ck" in
+                taskbar) CONF_TASKBAR=$cv; have_tb=1 ;;
+                desktop) CONF_DESKTOP=$cv; have_dt=1 ;;
+            esac
+        done <<EOF
+$(awk '
+    { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    /^#/ || /^$/ { next }
+    {
+        i = index($0, "=")
+        if (i == 0) next
+        k = substr($0, 1, i - 1)
+        gsub(/[ \t]+$/, "", k)
+        v = substr($0, i + 1)
+        gsub(/^[ \t]+/, "", v)
+        print k "=" v
+    }' "$USER_CONF" 2>/dev/null)
+EOF
+    fi
+    [ "$have_tb" = "0" ] && CONF_TASKBAR="$DEFAULT_TASKBAR"
+    [ "$have_dt" = "0" ] && CONF_DESKTOP="$DEFAULT_DESKTOP"
+}
+
+conf_write() { # $1 taskbar $2 desktop
+    mkdir -p "$(dirname "$USER_CONF")" 2>/dev/null
+    tmp="$USER_CONF.tmp.$$"
+    {
+        echo "# kOS — ярлыки: что закреплено на нижнем таскбаре и на рабочем столе."
+        echo "# Меняйте через: kos shortcut add taskbar|desktop <приложение или путь>"
+        echo "# или в настройках. Приложения: /usr/share/kos/apps/<id>.desktop."
+        echo "taskbar=$1"
+        echo "desktop=$2"
+    } > "$tmp"
+    mv "$tmp" "$USER_CONF"
+    sync 2>/dev/null || true
+}
+
+filter_items() { # $1 список через запятую -> FILTERED (только видимые, без повторов)
+    out=""
+    old_ifs=$IFS
+    IFS=','
+    for raw in $1; do
+        raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        [ -z "$raw" ] && continue
+        normalize_item "$raw" || continue
+        item_valid "$NORM_ITEM" || continue
+        case ",$out," in *",$NORM_ITEM,"*) continue ;; esac
+        out="${out:+$out,}$NORM_ITEM"
+    done
+    IFS=$old_ifs
+    FILTERED=$out
+}
+
+list_has() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }
+
+raw_add() { # $1 список $2 элемент -> RESULT
+    if list_has "$1" "$2"; then RESULT=$1; else RESULT="${1:+$1,}$2"; fi
+}
+
+raw_remove() { # $1 список $2 элемент -> RESULT
+    out=""
+    old_ifs=$IFS
+    IFS=','
+    for x in $1; do
+        [ "$x" = "$2" ] && continue
+        out="${out:+$out,}$x"
+    done
+    IFS=$old_ifs
+    RESULT=$out
+}
+
+# --- отрисовка таскбара Waybar -------------------------------------------------
+render() {
+    out_dir="${1:-$RUN_DIR/waybar}"
+
+    BG="#0d0906"; BG_DEEP="#080503"; PANEL="#1a110b"; PANEL_ALT="#2a1d13"
+    BORDER="#3a2819"; BORDER_HI="#583f2a"; ACCENT="#e0a97a"; ACCENT2="#e7bc97"
+    TEXT="#eadccb"; TEXT_BRIGHT="#f1e8dd"; MUTED="#a6927e"; DIM="#5d4a3a"
+    URGENT="#d37e60"
+    if [ -f "$RUN_DIR/theme.env" ]; then
+        . "$RUN_DIR/theme.env"
+        BG=${KOS_BG:-$BG}; BG_DEEP=${KOS_BG_DEEP:-$BG_DEEP}
+        PANEL=${KOS_PANEL:-$PANEL}; PANEL_ALT=${KOS_PANEL_ALT:-$PANEL_ALT}
+        BORDER=${KOS_BORDER:-$BORDER}; BORDER_HI=${KOS_BORDER_HI:-$BORDER_HI}
+        ACCENT=${KOS_ACCENT:-$ACCENT}; ACCENT2=${KOS_ACCENT2:-$ACCENT2}
+        TEXT=${KOS_TEXT:-$TEXT}; TEXT_BRIGHT=${KOS_TEXT_BRIGHT:-$TEXT_BRIGHT}
+        MUTED=${KOS_MUTED:-$MUTED}; DIM=${KOS_DIM:-$DIM}; URGENT=${KOS_URGENT:-$URGENT}
+    fi
+
+    conf_read
+    filter_items "$CONF_TASKBAR"; tb_items=$FILTERED
+
+    mkdir -p "$out_dir" 2>/dev/null
+
+    mods_file="$out_dir/bottom.mods.$$"
+    body_file="$out_dir/bottom.body.$$"
+    sel_file="$out_dir/bottom.sel.$$"
+    : > "$mods_file"
+    : > "$body_file"
+    : > "$sel_file"
+    : > "$out_dir/bottom.icons.$$"
+
+    n=0
+    old_ifs=$IFS
+    IFS=','
+    for it in $tb_items; do
+        n=$((n + 1))
+        item_name "$it"; nm=$ITEM_NAME
+        item_icon "$it"; ic=$ITEM_ICON
+        item_click "$it"; clk=$ITEM_CLICK
+        if [ -s "$mods_file" ]; then
+            printf ', "image#pin-%d"' "$n" >> "$mods_file"
+        else
+            printf '"image#pin-%d"' "$n" >> "$mods_file"
+        fi
+        printf '  "image#pin-%d": {\n' "$n" >> "$body_file"
+        printf '    "path": "%s/32/%s.xpm",\n' "$ICONS_DIR" "$ic" >> "$body_file"
+        printf '    "size": 32,\n' >> "$body_file"
+        printf '    "tooltip": "%s",\n' "$nm" >> "$body_file"
+        printf '    "on-click": "%s"\n' "$clk" >> "$body_file"
+        printf '  },\n' >> "$body_file"
+        printf '%d|%s|%s\n' "$n" "$ic" "$nm" >> "$out_dir/bottom.icons.$$"
+    done
+    IFS=$old_ifs
+
+    mods=$(cat "$mods_file")
+    [ -n "$mods" ] && mods=", $mods"
+    {
+        echo "{"
+        echo '  "layer": "top",'
+        echo '  "position": "bottom",'
+        echo '  "height": 56,'
+        echo '  "spacing": 6,'
+        echo '  "modules-left": ["image#pin-menu"],'
+        printf '  "modules-center": [%s],\n' "${mods#, }"
+        echo '  "modules-right": ["custom/card"],'
+        echo '  "image#pin-menu": {'
+        echo "    \"path\": \"$ICONS_DIR/32/cup.xpm\","
+        echo '    "size": 32,'
+        echo '    "tooltip": "Меню kOS",'
+        echo '    "on-click": "/usr/bin/kos-menu-toggle"'
+        echo '  },'
+        cat "$body_file"
+        echo '  "custom/card": {'
+        printf "    \"format\": \"<span foreground='%s'>kOS</span>\\\\n<span foreground='%s'>Всё ещё кипяток.</span>\",\n" "$TEXT_BRIGHT" "$MUTED"
+        echo '    "tooltip": false,'
+        printf '    "on-click": "swaymsg -- workspace 1:home"\n'
+        echo '  }'
+        echo "}"
+    } > "$out_dir/bottom.json.tmp.$$"
+    mv "$out_dir/bottom.json.tmp.$$" "$out_dir/bottom.json"
+
+    {
+        cat <<EOF
+/* kOS — нижний таскбар (пиксельные иконки). Собирает kos-shortcuts render. */
+* {
+    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
+    font-size: 20px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: $PANEL;
+    color: $TEXT;
+    border-top: 2px solid $BORDER;
+}
+
+#image {
+    background-color: $PANEL;
+    border: 2px solid $BORDER;
+    margin: 6px 0;
+    padding: 4px;
+    box-shadow: 2px 2px 0 $BG_DEEP;
+}
+
+#image.pin-menu {
+    margin-left: 12px;
+    margin-right: 8px;
+    background-color: $PANEL_ALT;
+}
+
+#image:hover {
+    background-color: $PANEL_ALT;
+    border-color: $BORDER_HI;
+}
+EOF
+        cat <<EOF
+
+#custom-card {
+    background: $PANEL_ALT;
+    border: 2px solid $BORDER;
+    padding: 2px 12px;
+    margin: 0 20px 0 0;
+    color: $MUTED;
+    font-size: 20px;
+    box-shadow: 2px 2px 0 $BG_DEEP;
+}
+
+#custom-card:hover {
+    border-color: $BORDER_HI;
+}
+EOF
+    } > "$out_dir/bottom.css.tmp.$$"
+    mv "$out_dir/bottom.css.tmp.$$" "$out_dir/bottom.css"
+
+    rm -f "$mods_file" "$body_file" "$sel_file" "$out_dir/bottom.icons.$$"
+
+    if [ -z "$KOS_SHORTCUTS_NO_RELOAD" ]; then
+        pids=$(pidof waybar 2>/dev/null)
+        [ -n "$pids" ] && kill -USR2 $pids 2>/dev/null
+    fi
+    return 0
+}
+
+# --- команды -------------------------------------------------------------------
+cmd_list() {
+    conf_read
+    filter_items "$CONF_TASKBAR"; tb=$FILTERED
+    filter_items "$CONF_DESKTOP"; dt=$FILTERED
+    for f in "$APPS_DIR"/*.desktop; do
+        [ -f "$f" ] || continue
+        id=$(basename "$f" .desktop)
+        valid_app_id "$id" || continue
+        app_visible "$id" || continue
+        app_field "$id" Name; nm=${APP_FIELD:-$id}
+        app_field "$id" Icon; ic=${APP_FIELD:-app}
+        tb_f=0; dt_f=0
+        list_has "$tb" "app:$id" && tb_f=1
+        list_has "$dt" "app:$id" && dt_f=1
+        printf '%s|%s|%s|%s|%s\n' "$id" "$nm" "$ic" "$tb_f" "$dt_f"
+    done
+}
+
+cmd_get() {
+    case "$1" in taskbar|desktop) ;; *) echo "Использование: kos-shortcuts get taskbar|desktop" >&2; exit 2 ;; esac
+    conf_read
+    if [ "$1" = "taskbar" ]; then filter_items "$CONF_TASKBAR"; else filter_items "$CONF_DESKTOP"; fi
+    echo "$FILTERED"
+}
+
+usage() {
+    cat <<'EOF'
+kOS — ярлыки (нижний таскбар и рабочий стол)
+
+  kos-shortcuts list                          приложения и где закреплены
+  kos-shortcuts get taskbar|desktop           список закреплённых элементов
+  kos-shortcuts add taskbar|desktop <что>     закрепить (id приложения или путь)
+  kos-shortcuts remove taskbar|desktop <что>  открепить
+  kos-shortcuts toggle taskbar|desktop <что>  переключить
+  kos-shortcuts reset                         набор по умолчанию
+  kos-shortcuts render [каталог]              пересобрать конфиги таскбара
+
+Приложения: /usr/share/kos/apps/<id>.desktop
+Список ярлыков: /persist/kos-shortcuts.conf
+EOF
+}
+
+cmd_change() { # $1 add|remove|toggle, $2 taskbar|desktop, $3 что
+    act=$1
+    where=$2
+    raw=$3
+    case "$where" in taskbar|desktop) ;; *) echo "Куда: taskbar или desktop" >&2; exit 2 ;; esac
+    if [ -z "$raw" ]; then
+        echo "Что закрепить: id приложения (term) или путь (/root/Documents)" >&2
+        exit 2
+    fi
+    normalize_item "$raw" || { echo "Не найдено: $raw (см. kos shortcut list)" >&2; exit 1; }
+    item=$NORM_ITEM
+    if [ "$act" != "remove" ]; then
+        item_valid "$item" || { echo "Сейчас недоступно: $raw" >&2; exit 1; }
+    fi
+    item_name "$item"; disp=$ITEM_NAME
+    conf_read
+    if [ "$where" = "taskbar" ]; then cur=$CONF_TASKBAR; other=$CONF_DESKTOP; else cur=$CONF_DESKTOP; other=$CONF_TASKBAR; fi
+    case "$act" in
+        add) raw_add "$cur" "$item"; new=$RESULT ;;
+        remove) raw_remove "$cur" "$item"; new=$RESULT ;;
+        toggle)
+            if list_has "$cur" "$item"; then raw_remove "$cur" "$item"; new=$RESULT; act=remove; else raw_add "$cur" "$item"; new=$RESULT; act=add; fi
+            ;;
+    esac
+    if [ "$where" = "taskbar" ]; then conf_write "$new" "$other"; else conf_write "$other" "$new"; fi
+    render
+    if [ "$act" = "add" ]; then
+        echo "Закреплено ($where): $disp"
+    else
+        echo "Откреплено ($where): $disp"
+    fi
+}
+
+case "$1" in
+    list) cmd_list ;;
+    get) cmd_get "$2" ;;
+    add|remove|toggle) cmd_change "$1" "$2" "$3" ;;
+    icon) item_icon "$2"; echo "$ITEM_ICON" ;;
+    name) item_name "$2"; echo "$ITEM_NAME" ;;
+    reset)
+        conf_write "$DEFAULT_TASKBAR" "$DEFAULT_DESKTOP"
+        render
+        echo "Ярлыки сброшены к набору по умолчанию"
+        ;;
+    render) render "$2" ;;
+    ""|-h|--help|help) usage ;;
+    *) echo "kos-shortcuts: неизвестная команда '$1'" >&2; usage >&2; exit 2 ;;
+esac

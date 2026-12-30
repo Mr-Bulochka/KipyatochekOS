@@ -74,6 +74,8 @@ CMD=""
 if [ "$CUR_WS" != "1:home" ]; then
     CMD="workspace 1:home; "
 fi
+CMD="${CMD}[app_id=\"kos-desktop\"] move absolute position 0 0; "
+CMD="${CMD}[app_id=\"kos-desktop\"] resize set $W $H; "
 CMD="${CMD}[app_id=\"kos-dash\"] move absolute position $DASH_X $DASH_Y; "
 CMD="${CMD}[app_id=\"kos-dash\"] resize set $DASH_W $DASH_H; "
 CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "

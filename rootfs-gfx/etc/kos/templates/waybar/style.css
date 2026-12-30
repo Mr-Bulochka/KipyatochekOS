@@ -1,53 +1,65 @@
-/* kOS — верхняя панель: знак kOS, терминал в рамке, тихие иконки. */
+/* kOS — верхняя панель в пиксельном стиле: кружка, kOS, кнопки и часы. */
 * {
-    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
-    font-size: 13px;
+    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
+    font-size: 20px;
     min-height: 0;
 }
 
 window#waybar {
     background: @BG@;
     color: @TEXT@;
-    border-bottom: 1px solid @BORDER@;
+    border-bottom: 2px solid @BORDER@;
+}
+
+#image {
+    padding: 6px 4px;
+}
+
+#image.logo {
+    margin-left: 10px;
+}
+
+#image.power {
+    margin-right: 10px;
 }
 
 #custom-logo {
-    padding: 0 10px 0 16px;
-    font-size: 16px;
+    padding: 0 12px 0 4px;
     color: @TEXT_BRIGHT@;
 }
 
 #custom-termbox {
     color: @ACCENT@;
     background: @PANEL@;
-    border: 1px solid @BORDER@;
-    border-radius: 6px;
-    padding: 1px 9px;
-    margin: 5px 0 5px 2px;
-    font-size: 13px;
+    border: 2px solid @BORDER@;
+    box-shadow: 2px 2px 0 @BG_DEEP@;
+    padding: 0 10px;
+    margin: 4px 0;
 }
 
 #custom-termbox:hover {
     color: @ACCENT2@;
+    background: @PANEL_ALT@;
     border-color: @BORDER_HI@;
 }
 
 #custom-ip,
 #custom-volume,
-#custom-clock,
-#custom-power {
+#custom-clock {
     color: @MUTED@;
-    padding: 0 12px;
+    padding: 0 10px;
 }
 
-#custom-power {
-    color: @ACCENT@;
-    padding-right: 16px;
+#custom-clock {
+    color: @TEXT@;
 }
 
 #custom-ip:hover,
 #custom-volume:hover,
-#custom-clock:hover,
-#custom-power:hover {
+#custom-clock:hover {
     color: @ACCENT2@;
+}
+
+#image.power:hover {
+    background-color: @PANEL_ALT@;
 }

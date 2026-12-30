@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # ==============================================================================
-# kOS — генератор обоев «день/ночь» (тёплый кофейный фон, волны, солнце/луна)
+# kOS — пиксельные обои «день/ночь» (небо, море, солнце и луна).
 # ==============================================================================
-# Референс: почти чёрный фон, тонкие контурные волны в нижней трети и
-# светило в ясной части неба. Утром и днём солнце высоко (центр 0.34–0.40
-# высоты), к вечеру опускается к горизонту (до 0.62), но остаётся выше волн
-# (они начинаются с 0.69). Ночью вместо солнца — бледная луна.
+# Рисуем на маленьком холсте 320x200 (один пиксель = 4 пикселя на 1280x800),
+# затем увеличиваем в 4 раза без сглаживания — получается настоящий
+# пиксель-арт: полосатое небо с дизерингом, пиксельное море с бликами,
+# солнце с тенью и ореолом, луна с кратерами и звёзды.
 #
 # В образе нет Python, поэтому все 24 кадра (по часу) генерируются заранее
 # на этапе сборки и кладутся в rootfs-gfx/etc/kos/wallpapers/.
@@ -22,7 +22,7 @@ import math
 import os
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -30,122 +30,214 @@ if HERE not in sys.path:
 
 import kos_theme  # noqa: E402
 
-W, H = 1920, 1080
-SS = 2
+W, H = 1280, 800
+BLOCK = 4
+LW, LH = W // BLOCK, H // BLOCK
 
-# Геометрия волн: начинаются ниже вечернего солнца, чтобы диск не заходил
-# в полосу волн. Холм у солнца слегка приподнимает линии, но не задевает диск.
-WAVE_TOP = 0.69
+HORIZON = int(LH * 0.69)  # линия горизонта (как в прежних обоях)
 SUN_X = 0.451
 MOON_X = 0.451
-SUN_R = 0.0225
-MOON_R = 0.0200
-HILL_X = 0.443
+SUN_R = 8  # радиус в логических пикселях
+MOON_R = 6
+
+BAYER = (
+    (0, 8, 2, 10),
+    (12, 4, 14, 6),
+    (3, 11, 1, 9),
+    (15, 7, 13, 5),
+)
+
+
+def bayer(x, y):
+    return (BAYER[y & 3][x & 3] + 0.5) / 16.0
+
+
+def hash2(x, y, seed=0):
+    """Детерминированный «шум» 0..1 без random — кадры всегда одинаковые."""
+    v = (x * 374761393 + y * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+    v = (v ^ (v >> 13)) * 1274126177 & 0xFFFFFFFF
+    v = v ^ (v >> 16)
+    return (v & 0xFFFF) / 65535.0
+
+
+def c(rgb):
+    return (max(0, min(255, int(round(rgb[0])))),
+            max(0, min(255, int(round(rgb[1])))),
+            max(0, min(255, int(round(rgb[2])))))
+
+
+def mix(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return (a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t)
 
 
 def draw(hour, conf):
     pal = kos_theme.palette_at(hour, conf)
-    w, h = W * SS, H * SS
-    img = Image.new("RGB", (w, h))
-    d = ImageDraw.Draw(img)
-
-    bg_top = pal["bg"]
-    bg_bottom = pal["bg_deep"]
-
-    # Вертикальный градиент.
-    for y in range(h):
-        c = kos_theme.mix(bg_top, bg_bottom, y / h)
-        d.line([(0, y), (w, y)], fill=tuple(int(v) for v in c))
-
-    sun_x, sun_y = int(w * SUN_X), int(h * (kos_theme.sun_y(hour) or 0.5))
-    moon_x, moon_y = int(w * MOON_X), int(h * kos_theme.moon_y(hour))
+    n = pal["night"]
     sun_a = kos_theme.sun_alpha(hour)
     moon_a = kos_theme.moon_alpha(hour)
-    sun_r = int(w * SUN_R)
-    moon_r = int(w * MOON_R)
+    sun_col = pal["sun"]
+    moon_col = pal["moon"]
+    bg = pal["bg"]
+    bg_deep = pal["bg_deep"]
+    wave_hi = pal["wave_hi"]
 
-    # Мягкое свечение вокруг светила: размытый диск, а не кольца.
-    halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(halo)
-    if sun_a > 0:
-        halo_r = int(w * 0.13)
-        hd.ellipse([sun_x - halo_r, sun_y - halo_r, sun_x + halo_r, sun_y + halo_r],
-                   fill=tuple(int(v) for v in pal["sun_halo"]) + (int(70 * sun_a),))
+    sun_y = kos_theme.sun_y(hour)
+    moon_y = kos_theme.moon_y(hour)
+
+    # --- небо: полосатый градиент с дизерингом ------------------------------
+    sky_top = bg
+    sky_horizon = mix(bg, sun_col, 0.05 + 0.20 * sun_a)
+    if moon_a > 0 and sun_a <= 0:
+        sky_horizon = mix(sky_horizon, moon_col, 0.08 * moon_a)
+    SKY_BANDS = 12
+    sky_bands = [c(mix(sky_top, sky_horizon, k / (SKY_BANDS - 1))) for k in range(SKY_BANDS)]
+
+    px = [[None] * LW for _ in range(LH)]
+    for y in range(HORIZON):
+        t = (y / max(1, HORIZON - 1)) ** 1.6 * (SKY_BANDS - 1)
+        i = int(t)
+        frac = t - i
+        for x in range(LW):
+            k = i + (1 if frac > bayer(x, y) else 0)
+            if k > SKY_BANDS - 1:
+                k = SKY_BANDS - 1
+            px[y][x] = sky_bands[k]
+
+    # --- звёзды (только ночью) ------------------------------------------------
+    if n > 0.25:
+        for sy in range(4, int(HORIZON * 0.86)):
+            for sx in range(LW):
+                h = hash2(sx, sy, 7)
+                if h > 0.9945:
+                    bright = 0.35 + 0.65 * hash2(sx, sy, 13)
+                    star = mix(bg, moon_col, bright * n)
+                    px[sy][sx] = c(star)
+                    # у самых ярких звёзд — крестик из соседних пикселей
+                    if h > 0.998:
+                        dim = mix(bg, moon_col, bright * n * 0.45)
+                        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            if 0 <= sx + dx < LW and 0 <= sy + dy < HORIZON:
+                                px[sy + dy][sx + dx] = c(dim)
+
+    # --- море: градиент + пиксельные блики ------------------------------------
+    sea_top = mix(sky_horizon, pal["wave_near"], 0.42)
+    sea_bottom = bg_deep
+    SEA_BANDS = 10
+    sea_bands = [c(mix(sea_top, sea_bottom, k / (SEA_BANDS - 1))) for k in range(SEA_BANDS)]
+    sea_h = LH - HORIZON
+    for y in range(HORIZON, LH):
+        t = ((y - HORIZON) / max(1, sea_h - 1)) ** 1.15 * (SEA_BANDS - 1)
+        i = int(t)
+        frac = t - i
+        for x in range(LW):
+            k = i + (1 if frac > bayer(x, y) else 0)
+            if k > SEA_BANDS - 1:
+                k = SEA_BANDS - 1
+            px[y][x] = sea_bands[k]
+
+    # Линия горизонта — чуть светлее.
+    horizon_col = c(mix(sea_top, sky_horizon, 0.45))
+    for x in range(LW):
+        px[HORIZON][x] = horizon_col
+
+    # Волны-блики: короткие горизонтальные штрихи, гуще у горизонта.
+    for y in range(HORIZON + 2, LH):
+        depth = (y - HORIZON) / sea_h
+        density = 0.10 * (1.0 - depth * 0.75)
+        x = 0
+        while x < LW:
+            h = hash2(x, y, 3)
+            if h < density:
+                length = 2 + int(hash2(x, y, 5) * (7 - 4 * depth))
+                bright = 0.35 + 0.5 * hash2(x, y, 9)
+                col = c(mix(px[y][x], wave_hi, bright * (1.0 - depth * 0.5)))
+                for dx in range(length):
+                    if x + dx < LW:
+                        px[y][x + dx] = col
+                x += length + 3
+            else:
+                x += 1
+
+    # --- светило --------------------------------------------------------------
+    def put_disc(cx, cy, r, base, light, shade, glow_col, glow_strength, craters=False):
+        # Ореол: кольца с дизерингом, гаснут к краю.
+        for ring, (rr, dens) in enumerate(((r + 2, 0.55), (r + 5, 0.32), (r + 8, 0.16))):
+            for y in range(max(0, cy - rr - 1), min(LH, cy + rr + 2)):
+                for x in range(max(0, cx - rr - 1), min(LW, cx + rr + 2)):
+                    d = math.hypot(x - cx, y - cy)
+                    if r < d <= rr and bayer(x, y) < dens * glow_strength:
+                        px[y][x] = c(mix(px[y][x], glow_col, 0.75))
+        # Диск: светлее сверху-слева, тень снизу-справа.
+        for y in range(max(0, cy - r - 1), min(LH, cy + r + 2)):
+            for x in range(max(0, cx - r - 1), min(LW, cx + r + 2)):
+                d = math.hypot(x - cx, y - cy)
+                if d > r + 0.35:
+                    continue
+                lx = x - cx
+                ly = y - cy
+                # направление на свет (верх-лево)
+                lit = (-lx * 0.55 - ly * 0.75) / max(1.0, r)
+                if d > r - 0.9:
+                    col = shade
+                elif lit > 0.35:
+                    col = light
+                elif lit < -0.45:
+                    col = shade
+                else:
+                    col = base
+                if craters:
+                    hc = hash2(x, y, 21)
+                    if hc > 0.86 and d < r - 2.5:
+                        col = mix(col, shade, 0.7)
+                px[y][x] = c(col)
+
+    if sun_a > 0 and sun_y is not None:
+        sx = int(LW * SUN_X)
+        sy = int(LH * sun_y)
+        base = sun_col
+        light = kos_theme.lighten(sun_col, 0.35)
+        shade = mix(sun_col, bg, 0.35)
+        put_disc(sx, sy, SUN_R, base, light, shade, mix(bg, sun_col, 0.55), sun_a)
+        # Дорожка от солнца по воде.
+        for y in range(HORIZON + 1, LH):
+            t = (y - HORIZON) / sea_h
+            if t > 0.85:
+                break
+            width = 2 + int(t * 11)
+            if hash2(y, 1, 31) > 0.45 + t * 0.4:
+                continue
+            off = int((hash2(y, 2, 37) - 0.5) * 4)
+            for x in range(sx - width // 2 + off, sx + width // 2 + off + 1):
+                if 0 <= x < LW and (hash2(x, y, 41) > 0.25 + t * 0.35):
+                    col = mix(px[y][x], sun_col, (0.55 - 0.4 * t) * sun_a)
+                    px[y][x] = c(col)
+
     if moon_a > 0:
-        halo_r = int(w * 0.10)
-        hd.ellipse([moon_x - halo_r, moon_y - halo_r, moon_x + halo_r, moon_y + halo_r],
-                   fill=tuple(int(v) for v in pal["moon_halo"]) + (int(55 * moon_a),))
-    halo = halo.filter(ImageFilter.GaussianBlur(int(w * 0.022)))
-    img = Image.alpha_composite(img.convert("RGBA"), halo).convert("RGB")
+        mx = int(LW * MOON_X)
+        my = int(LH * moon_y)
+        base = moon_col
+        light = kos_theme.lighten(moon_col, 0.4)
+        shade = mix(moon_col, bg, 0.42)
+        put_disc(mx, my, MOON_R, base, light, shade, mix(bg, moon_col, 0.5), moon_a, craters=True)
+        # Лунная дорожка.
+        for y in range(HORIZON + 1, HORIZON + int(sea_h * 0.5)):
+            t = (y - HORIZON) / sea_h
+            if hash2(y, 5, 53) > 0.5 - t * 0.3:
+                continue
+            width = 1 + int(t * 5)
+            off = int((hash2(y, 6, 59) - 0.5) * 3)
+            for x in range(mx - width // 2 + off, mx + width // 2 + off + 1):
+                if 0 <= x < LW and hash2(x, y, 61) > 0.3:
+                    px[y][x] = c(mix(px[y][x], moon_col, (0.45 - 0.3 * t) * moon_a))
 
-    # Топографические волны. Каждая линия — сумма двух синусов плюс подъём
-    # у солнца; шаг между линиями неравномерный.
-    waves = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    wd = ImageDraw.Draw(waves)
-    lines = 58
-    wave_far = tuple(int(v) for v in pal["wave_far"])
-    wave_near = tuple(int(v) for v in pal["wave_near"])
-    wave_hi = tuple(int(v) for v in pal["wave_hi"])
-    for i in range(lines):
-        t = i / (lines - 1)
-        base = h * (WAVE_TOP + (1.0 - WAVE_TOP) * (t ** 1.05) + 0.006 * math.sin(t * 19.0))
-        amp1 = h * (0.010 + 0.038 * t)
-        f1 = 1.05 + 0.55 * math.sin(i * 0.73)
-        p1 = i * 0.62 + 1.6 * math.sin(i * 0.31)
-        amp2 = h * (0.004 + 0.014 * t)
-        f2 = 3.1 + 1.4 * math.sin(i * 0.41)
-        p2 = i * 0.95 + 2.2 * math.cos(i * 0.23)
-
-        # Холм у солнца: линии приподнимаются, но остаются ниже диска.
-        hill_amp = h * (0.010 + 0.022 * t)
-
-        color = kos_theme.mix(wave_far, wave_near, t)
-        if i % 9 == 3:
-            color = kos_theme.mix(color, wave_hi, 0.55)
-        color = tuple(int(v) for v in color)
-        alpha = int(132 + 105 * t)
-        width = SS if i % 5 else SS * 2
-        step = max(2, SS)
-        prev = None
-        for x in range(0, w + step, step):
-            xn = x / w
-            y = (base
-                 + amp1 * math.sin(2 * math.pi * f1 * xn + p1)
-                 + amp2 * math.sin(2 * math.pi * f2 * xn + p2)
-                 - hill_amp * math.exp(-(((xn - HILL_X) / 0.15) ** 2)))
-            if prev:
-                wd.line([prev, (x, y)], fill=color + (alpha,), width=width)
-            prev = (x, y)
-    img = Image.alpha_composite(img.convert("RGBA"), waves)
-
-    # Светила рисуем после волн, чтобы диск всегда был поверх гребней.
-    if sun_a > 0:
-        sun = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(sun)
-        sd.ellipse([sun_x - sun_r, sun_y - sun_r, sun_x + sun_r, sun_y + sun_r],
-                   fill=tuple(int(v) for v in pal["sun"]) + (int(255 * sun_a),))
-        sun = sun.filter(ImageFilter.GaussianBlur(SS * 1.2))
-        img = Image.alpha_composite(img, sun)
-
-    if moon_a > 0:
-        moon = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        md = ImageDraw.Draw(moon)
-        md.ellipse([moon_x - moon_r, moon_y - moon_r, moon_x + moon_r, moon_y + moon_r],
-                   fill=tuple(int(v) for v in pal["moon"]) + (int(255 * moon_a),))
-        moon = moon.filter(ImageFilter.GaussianBlur(SS * 1.0))
-        img = Image.alpha_composite(img, moon)
-
-    # Виньетка по краям.
-    vig = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    vd = ImageDraw.Draw(vig)
-    edge = int(min(w, h) * 0.22)
-    for i in range(edge):
-        a = int(46 * (1 - i / edge))
-        if a > 0:
-            vd.rectangle([i, i, w - i, h - i], outline=(0, 0, 0, a), width=1)
-    img = Image.alpha_composite(img, vig)
-
-    return img.resize((W, H), Image.LANCZOS).convert("RGB")
+    # --- собираем картинку и растягиваем без сглаживания ----------------------
+    small = Image.new("RGB", (LW, LH))
+    flat = [px[y][x] for y in range(LH) for x in range(LW)]
+    small.putdata(flat)
+    return small.resize((W, H), Image.NEAREST)
 
 
 def save_png(img, path):
@@ -156,10 +248,10 @@ def save_png(img, path):
 
 def make_contact_sheet(frames, path):
     """Сетка 6x4 из 24 кадров — быстро посмотреть весь цикл суток."""
-    tw, th = 320, 180
+    tw, th = 320, 200
     sheet = Image.new("RGB", (tw * 6, th * 4), (0, 0, 0))
     for hour, img in frames:
-        thumb = img.resize((tw, th), Image.LANCZOS)
+        thumb = img.resize((tw, th), Image.NEAREST)
         sheet.paste(thumb, ((hour % 6) * tw, (hour // 6) * th))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     sheet.save(path, "PNG", optimize=True)
@@ -188,8 +280,6 @@ def main():
         save_png(img, target)
         return
 
-    # Все 24 кадра + общий фон wallpaper.png (день, 12:00) для запасного
-    # варианта и превью.
     frames = []
     for hour in range(24):
         img = draw(hour, conf)
@@ -200,9 +290,8 @@ def main():
     save_png(day_img, os.path.join(root_etc, "wallpaper.png"))
     save_png(day_img, os.path.join(build_out, "wallpaper.png"))
 
-    preview = day_img.resize((1280, 800), Image.LANCZOS)
     os.makedirs(build_out, exist_ok=True)
-    preview.save(os.path.join(build_out, "wallpaper-preview.png"), "PNG")
+    day_img.save(os.path.join(build_out, "wallpaper-preview.png"), "PNG")
     print("preview:", os.path.join(build_out, "wallpaper-preview.png"))
     make_contact_sheet(frames, os.path.join(build_out, "wallpaper-contact.png"))
 

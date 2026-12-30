@@ -1,0 +1,51 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — запуск приложения из реестра /usr/share/kos/apps/<id>.desktop
+# ==============================================================================
+# Используется таскбаром и ярлыками рабочего стола. Если в .desktop задан
+# Workspace, сначала переключаемся на него, затем запускаем Exec.
+# Пасхалки (Requires=solitaire|doom) запускаются, только когда включены.
+# ==============================================================================
+
+APPS_DIR="${KOS_APPS_DIR:-/usr/share/kos/apps}"
+id="$1"
+if [ -z "$id" ]; then
+    echo "usage: kos-launch <app>" >&2
+    exit 2
+fi
+
+f="$APPS_DIR/$id.desktop"
+if [ ! -f "$f" ]; then
+    echo "kos-launch: приложение '$id' не найдено в $APPS_DIR" >&2
+    exit 1
+fi
+
+field() { sed -n "s/^$1=//p" "$f" | head -n 1 | tr -d '\r'; }
+
+exec_cmd=$(field Exec)
+ws=$(field Workspace)
+req=$(field Requires)
+
+if [ -n "$req" ]; then
+    case "$req" in
+        solitaire) st=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off) ;;
+        doom) st=$(cat /persist/doom 2>/dev/null || cat /run/kos/doom 2>/dev/null || echo off) ;;
+        *) st=on ;;
+    esac
+    if [ "$st" != "on" ]; then
+        echo "kos-launch: '$id' выключено" >&2
+        exit 1
+    fi
+fi
+
+if [ -z "$exec_cmd" ]; then
+    echo "kos-launch: у '$id' не задана команда Exec" >&2
+    exit 1
+fi
+
+if [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; then
+    swaymsg -- workspace "$ws" >/dev/null 2>&1 || true
+fi
+
+setsid sh -c "$exec_cmd" >/dev/null 2>&1 &
+exit 0

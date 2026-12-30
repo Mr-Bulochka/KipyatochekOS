@@ -1,0 +1,26 @@
+/* XPM */
+/* kOS — пиксельная иконка «calendar» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_calendar[] = {
+"16 16 5 1",
+". c None",
+"K c #2a1d13",
+"W c #fff6ea",
+"c c #eadccb",
+"r c #d95f4a",
+"................",
+".KKKKKKKKKKKKKK.",
+".KrrrrrrrrrrrrK.",
+".KrrrrrrrrrrrrK.",
+".KKKKKKKKKKKKKK.",
+".KWWWWWWWWWWWWK.",
+".KWccWccWccWccK.",
+".KWccWccWccWccK.",
+".KWWWWWWWWWWWWK.",
+".KWccWccWccWccK.",
+".KWccWccWccWccK.",
+".KWWWWWWWWWWWWK.",
+".KWccWccWccWccK.",
+".KKKKKKKKKKKKKK.",
+"................",
+"................"
+};

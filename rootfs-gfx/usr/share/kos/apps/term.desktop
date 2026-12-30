@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Терминал
+Exec=/usr/bin/kos-term
+Icon=term
+Category=Система
+Workspace=2:term

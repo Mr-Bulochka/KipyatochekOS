@@ -1,58 +1,45 @@
-/* kOS — нижний док-пилюля и карточка «Всё ещё кипяток». */
+/* kOS — нижний таскбар в пиксельном стиле (запасной вариант; живой собирает kos-shortcuts). */
 * {
-    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
-    font-size: 12px;
+    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
+    font-size: 20px;
     min-height: 0;
 }
 
 window#waybar {
-    background: transparent;
-    color: @TEXT@;
-}
-
-#custom-dock-term,
-#custom-dock-files,
-#custom-dock-web,
-#custom-dock-settings,
-#custom-dock-power {
-    color: @ACCENT@;
     background: @PANEL@;
-    border: 1px solid @BORDER@;
-    border-right: none;
-    border-radius: 0;
-    padding: 0 15px;
+    color: @TEXT@;
+    border-top: 2px solid @BORDER@;
+}
+
+#image {
+    background-color: @PANEL@;
+    border: 2px solid @BORDER@;
     margin: 6px 0;
-    font-size: 18px;
+    padding: 4px;
+    box-shadow: 2px 2px 0 @BG_DEEP@;
 }
 
-#custom-dock-term {
-    color: @ACCENT2@;
-    border-radius: 18px 0 0 18px;
-    padding-left: 18px;
+#image.pin-menu {
+    margin-left: 12px;
+    margin-right: 8px;
+    background-color: @PANEL_ALT@;
 }
 
-#custom-dock-power {
-    border-right: 1px solid @BORDER@;
-    border-radius: 0 18px 18px 0;
-    padding-right: 18px;
-}
-
-#custom-dock-term:hover,
-#custom-dock-files:hover,
-#custom-dock-web:hover,
-#custom-dock-settings:hover,
-#custom-dock-power:hover {
-    color: @PANEL@;
-    background: @ACCENT@;
-    border-color: @ACCENT@;
+#image:hover {
+    background-color: @PANEL_ALT@;
+    border-color: @BORDER_HI@;
 }
 
 #custom-card {
+    background: @PANEL_ALT@;
+    border: 2px solid @BORDER@;
+    padding: 2px 12px;
+    margin: 0 20px 0 0;
     color: @MUTED@;
-    background: @PANEL@;
-    border: 1px solid @BORDER@;
-    border-radius: 10px;
-    padding: 6px 16px;
-    margin: 5px 30px 5px 0;
-    font-size: 12px;
+    font-size: 20px;
+    box-shadow: 2px 2px 0 @BG_DEEP@;
+}
+
+#custom-card:hover {
+    border-color: @BORDER_HI@;
 }

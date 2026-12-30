@@ -1,0 +1,25 @@
+/* XPM */
+/* kOS — пиксельная иконка «settings» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_settings[] = {
+"16 16 4 1",
+". c None",
+"K c #2a1d13",
+"o c #e0a97a",
+"s c #a6927e",
+"................",
+"......KKKK......",
+"...KKKssssKKK...",
+"..KssssssssssK..",
+".KKssssKKssssKK.",
+".KsssKKKKKKsssK.",
+"KKsssKKooKKsssKK",
+"KssssKKooKKssssK",
+"KssssKKooKKssssK",
+"KKsssKKooKKsssKK",
+".KsssKKKKKKsssK.",
+".KKssssKKssssKK.",
+"..KssssssssssK..",
+"...KKKssssKKK...",
+"......KKKK......",
+"................"
+};

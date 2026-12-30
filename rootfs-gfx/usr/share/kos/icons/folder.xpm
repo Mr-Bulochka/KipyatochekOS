@@ -1,0 +1,26 @@
+/* XPM */
+/* kOS — пиксельная иконка «folder» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_folder[] = {
+"16 16 5 1",
+". c None",
+"K c #2a1d13",
+"O c #f0c79a",
+"Y c #f5dc8a",
+"d c #b8703f",
+"................",
+"................",
+"..KKKK..........",
+".KYYYYK.........",
+".KYYYYKKKKKKKKK.",
+".KYOOOOOOOOOOOK.",
+".KYOOOOOOOOOOOK.",
+".KYOOOOOOOOOOOK.",
+".KYOOOOOOOOOOOK.",
+".KYOOOOOOOOOOOK.",
+".KYOOOOOOOOOOOK.",
+".KdOOOOOOOOOOOK.",
+".KddddddddddddK.",
+"..KKKKKKKKKKKK..",
+"................",
+"................"
+};

@@ -104,6 +104,11 @@ kOS — команды
   kos coffee                  ASCII-чашка
   kos secret                  маленькая пасхалка
   kos solitaire [on|off|status] пасхалка «Косынка» (ярлык в сайдбаре)
+  kos shortcut list           приложения и где они закреплены
+  kos shortcut add taskbar|desktop <id|путь>   закрепить ярлык
+  kos shortcut remove taskbar|desktop <id|путь>  открепить ярлык
+  kos shortcut toggle taskbar|desktop <id|путь>  переключить ярлык
+  kos shortcut reset          ярлыки по умолчанию
 EOF
         ;;
     whoami)
@@ -292,6 +297,13 @@ EOF
         ;;
     secret)
         echo "Ты нашёл маленькую пасхалку. Всё ещё кипяток."
+        ;;
+    shortcut|shortcuts)
+        if [ -x /usr/bin/kos-shortcuts ]; then
+            exec /usr/bin/kos-shortcuts "$@"
+        else
+            echo "kos-shortcuts недоступен в этой сборке"
+        fi
         ;;
     solitaire)
         case "$1" in

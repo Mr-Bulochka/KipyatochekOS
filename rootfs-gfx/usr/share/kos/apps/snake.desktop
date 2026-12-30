@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=kOS Snake
+Exec=/usr/bin/kos-snake
+Icon=snake
+Category=Игры
+Workspace=7:games
+Hidden=true

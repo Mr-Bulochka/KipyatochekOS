@@ -1,0 +1,36 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — открыть файл или папку (ярлыки рабочего стола и таскбара)
+# ==============================================================================
+# Папка — файловый менеджер kos-files в этой папке.
+# Текстовый файл — просмотр в less (выход по q).
+# Картинка — файловый менеджер в папке с ней (просмотрщика пока нет).
+# ==============================================================================
+
+p="$1"
+if [ -z "$p" ]; then
+    echo "usage: kos-open <путь>" >&2
+    exit 2
+fi
+
+if [ -d "$p" ]; then
+    exec /usr/bin/kos-term -e /usr/bin/kos-files "$p"
+fi
+
+if [ -f "$p" ]; then
+    case "$(printf '%s' "$p" | tr 'A-Z' 'a-z')" in
+        *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.webp)
+            exec /usr/bin/kos-term -e /usr/bin/kos-files "$(dirname "$p")"
+            ;;
+        *)
+            exec /usr/bin/kos-term -e less "$p"
+            ;;
+    esac
+fi
+
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send "kOS" "Не найдено: $p"
+else
+    echo "kos-open: не найдено: $p" >&2
+fi
+exit 1

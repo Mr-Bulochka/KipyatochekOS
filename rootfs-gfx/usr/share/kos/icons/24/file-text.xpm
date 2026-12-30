@@ -1,0 +1,33 @@
+/* XPM */
+/* kOS — пиксельная иконка «file-text» 24x24. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_file_text[] = {
+"24 24 4 1",
+". c None",
+"K c #2a1d13",
+"W c #fff6ea",
+"c c #eadccb",
+"........................",
+"........................",
+".....KKKKKKKKKKKK.......",
+".....KWWWWWWWWWKKK......",
+".....KWWWWWWWWWKKK......",
+".....KWWWWWWWWWKKWKK....",
+".....KWWWWWWWWWKKWWWK...",
+".....KWWWWWWWWWKKWWWK...",
+".....KWWcccccccccWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWcccccccccWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWcccccccccWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWcccccccccWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KWWKKKKKKKKKWWWK...",
+".....KKKKKKKKKKKKKKKK...",
+"........................",
+"........................",
+"........................"
+};

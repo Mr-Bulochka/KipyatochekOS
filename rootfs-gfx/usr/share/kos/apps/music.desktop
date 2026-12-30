@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Музыка
+Exec=/usr/bin/kos-term -e /usr/bin/kos-music
+Icon=music
+Category=Мультимедиа
+Workspace=5:music

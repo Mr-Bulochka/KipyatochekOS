@@ -1,0 +1,26 @@
+/* XPM */
+/* kOS — пиксельная иконка «app» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_app[] = {
+"16 16 5 1",
+". c None",
+"K c #2a1d13",
+"O c #f0c79a",
+"c c #eadccb",
+"w c #f1e8dd",
+"................",
+".KKKKKKKKKKKKKK.",
+".KOOOOOOOOOOOOK.",
+".KOOOOOOOOOOOOK.",
+".KKKKKKKKKKKKKK.",
+".KwwwwwwwwwwwwK.",
+".KwccccccccccwK.",
+".KwccccccccccwK.",
+".KwccccccccccwK.",
+".KwccccccccccwK.",
+".KwccccccccccwK.",
+".KwccccccccccwK.",
+".KwwwwwwwwwwwwK.",
+".KKKKKKKKKKKKKK.",
+"................",
+"................"
+};

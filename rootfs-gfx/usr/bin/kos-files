@@ -7,7 +7,8 @@
 
 export TERM=xterm-256color
 . /usr/bin/kos-theme-env
-cd / 2>/dev/null || cd /
+# Можно открыть конкретную папку: kos-files /root/Documents
+cd "${1:-/}" 2>/dev/null || cd /
 page=0
 
 while :; do

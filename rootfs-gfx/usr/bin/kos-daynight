@@ -550,6 +550,9 @@ render_waybar() {
             -e "s|@URGENT@|$URGENT|g" \
             "$src" > "$tmp" && mv "$tmp" "$WAYBAR_DIR/$name"
     done
+    if [ -x /usr/bin/kos-shortcuts ]; then
+        KOS_SHORTCUTS_NO_RELOAD=1 /usr/bin/kos-shortcuts render "$WAYBAR_DIR" >/dev/null 2>&1
+    fi
 }
 
 foot_alpha() { # $1 файл -> FOOT_ALPHA

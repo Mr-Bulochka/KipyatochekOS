@@ -18,6 +18,8 @@ if (-not (Test-Path $list)) {
 
 Write-Host "[kOS] wallpaper + theme assets..." -ForegroundColor Cyan
 python (Join-Path $me 'gen_wallpaper.py') | Out-Null
+python (Join-Path $me 'gen_pixel_icons.py') | Out-Null
+python (Join-Path $me 'gen_pixel_font.py') | Out-Null
 python (Join-Path $me 'gen_theme_assets.py') | Out-Null
 python (Join-Path $me 'gen_cup.py') | Out-Null
 

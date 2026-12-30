@@ -1,0 +1,26 @@
+/* XPM */
+/* kOS — пиксельная иконка «games» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_games[] = {
+"16 16 5 1",
+". c None",
+"G c #cfe0a0",
+"K c #2a1d13",
+"n c #456b8c",
+"r c #d95f4a",
+"................",
+"................",
+"...KKKKKKKKKK...",
+"..KnnnnnnnnnnK..",
+".KnnnnnnnnnnnnK.",
+".KnnnKnnnnnrrnK.",
+".KnnKKKnnnnrrnK.",
+".KnnnKnnnnnGGnK.",
+".KnnnnnnnnnnnnK.",
+".KnnnnnnnnnnnnK.",
+"..KnnnKKKKnnnK..",
+"...KKKKKKKKKK...",
+"................",
+"................",
+"................",
+"................"
+};

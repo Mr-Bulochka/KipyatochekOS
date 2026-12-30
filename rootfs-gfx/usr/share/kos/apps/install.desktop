@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Установка
+Exec=/usr/bin/kos-term -e /usr/bin/kos-install
+Icon=install
+Category=Система
+Workspace=6:sys

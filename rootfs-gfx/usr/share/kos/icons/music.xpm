@@ -1,0 +1,24 @@
+/* XPM */
+/* kOS — пиксельная иконка «music» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_music[] = {
+"16 16 3 1",
+". c None",
+"K c #2a1d13",
+"Y c #f5dc8a",
+"................",
+"................",
+"...........KKK..",
+"..........KYYYK.",
+"..........KYYYK.",
+"..........KYYYK.",
+"..........KYYK..",
+"..........KYYK..",
+"..........KYYK..",
+"..........KYYK..",
+"..KKKK....KYYK..",
+".KYYYYK...KYYK..",
+".KYYYYK...KYYK..",
+".KYYYYK...KYYK..",
+"..KKKKKKKKKYYK..",
+".........KKKKK.."
+};

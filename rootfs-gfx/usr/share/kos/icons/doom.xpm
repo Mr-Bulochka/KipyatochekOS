@@ -1,0 +1,27 @@
+/* XPM */
+/* kOS — пиксельная иконка «doom» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_doom[] = {
+"16 16 6 1",
+". c None",
+"G c #cfe0a0",
+"K c #2a1d13",
+"g c #9bb36a",
+"k c #1a110b",
+"w c #f1e8dd",
+"...KKKKKKKKKK...",
+".KKggggggggggKK.",
+".KggGGGGGGGGggK.",
+"KgGGGGGGGGGGGGgK",
+"KgGGggggggggGGgK",
+"KggggggggggggggK",
+"KggKKKKKKKKKKggK",
+"KgKwwwwKKwwwwKgK",
+"KgKwkkwKKwkkwKgK",
+"KgKwwwwKKwwwwKgK",
+"KggKKKKKKKKKKggK",
+"KgggwwKwKwKwwggK",
+".KggggKKKKggggK.",
+"..KKKKKKKKKKKK..",
+"................",
+"................"
+};

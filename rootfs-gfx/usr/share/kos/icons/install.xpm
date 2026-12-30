@@ -1,0 +1,27 @@
+/* XPM */
+/* kOS — пиксельная иконка «install» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_install[] = {
+"16 16 6 1",
+". c None",
+"K c #2a1d13",
+"S c #c9bcae",
+"W c #fff6ea",
+"c c #eadccb",
+"u c #7aa8c9",
+"................",
+".KKKKKKKKKKKKKK.",
+".KuuuuuuuuuuuuK.",
+".KuuuuuuuuuuuuK.",
+".KuKKKKKKKKKKuK.",
+".KuKSSSSSSSSKuK.",
+".KuKSSSSSSSSKuK.",
+".KuKKKKKKKKKKuK.",
+".KuuuuuuuuuuuuK.",
+".KuuuuuuuuuuuuK.",
+".KuuuuuuuuuuuuK.",
+".KuWWWWWWWWWWuK.",
+".KuWccccccccWuK.",
+".KuWWWWWWWWWWuK.",
+".KKKKKKKKKKKKKK.",
+"................"
+};

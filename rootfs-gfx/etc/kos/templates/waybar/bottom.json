@@ -1,48 +1,49 @@
 {
   "layer": "top",
   "position": "bottom",
-  "height": 60,
-  "spacing": 0,
-  "margin-bottom": 16,
-  "modules-left": [],
+  "height": 56,
+  "spacing": 6,
+  "modules-left": ["image#pin-menu"],
   "modules-center": [
-    "custom/dock-term",
-    "custom/dock-files",
-    "custom/dock-web",
-    "custom/dock-settings",
-    "custom/dock-power"
+    "image#pin-1",
+    "image#pin-2",
+    "image#pin-3",
+    "image#pin-4"
   ],
-  "modules-right": [
-    "custom/card"
-  ],
-  "custom/dock-term": {
-    "format": "",
+  "modules-right": ["custom/card"],
+  "image#pin-menu": {
+    "path": "/usr/share/kos/icons/32/cup.xpm",
+    "size": 32,
+    "tooltip": "Меню kOS",
+    "on-click": "/usr/bin/kos-menu-toggle"
+  },
+  "image#pin-1": {
+    "path": "/usr/share/kos/icons/32/term.xpm",
+    "size": 32,
     "tooltip": "Терминал",
-    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
+    "on-click": "/usr/bin/kos-launch term"
   },
-  "custom/dock-files": {
-    "format": "",
+  "image#pin-2": {
+    "path": "/usr/share/kos/icons/32/files.xpm",
+    "size": 32,
     "tooltip": "Файлы",
-    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+    "on-click": "/usr/bin/kos-launch files"
   },
-  "custom/dock-web": {
-    "format": "",
+  "image#pin-3": {
+    "path": "/usr/share/kos/icons/32/web.xpm",
+    "size": 32,
     "tooltip": "Браузер",
-    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+    "on-click": "/usr/bin/kos-launch web"
   },
-  "custom/dock-settings": {
-    "format": "",
+  "image#pin-4": {
+    "path": "/usr/share/kos/icons/32/settings.xpm",
+    "size": 32,
     "tooltip": "Настройки",
-    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
-  },
-  "custom/dock-power": {
-    "format": "",
-    "tooltip": "Выход",
-    "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
+    "on-click": "/usr/bin/kos-launch settings"
   },
   "custom/card": {
-    "format": "<span foreground='@ACCENT@'></span>  <span foreground='@TEXT@'>kOS</span>\n<span foreground='@MUTED@'>Всё ещё кипяток.</span>",
+    "format": "<span foreground='@TEXT_BRIGHT@'>kOS</span>\n<span foreground='@MUTED@'>Всё ещё кипяток.</span>",
     "tooltip": false,
-    "on-click": "swaymsg workspace \"1:home\""
+    "on-click": "swaymsg -- workspace 1:home"
   }
 }

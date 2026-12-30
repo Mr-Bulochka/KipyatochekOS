@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Настройки
+Exec=/usr/bin/kos-term -e /usr/bin/kos-settings
+Icon=settings
+Category=Система
+Workspace=6:sys
