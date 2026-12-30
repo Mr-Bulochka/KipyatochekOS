@@ -30,12 +30,17 @@ body {
   padding: 32px 20px 72px;
 }
 .logo {
-  color: var(--mint);
-  font-size: 14px;
-  line-height: 1.1;
-  white-space: pre;
-  text-shadow: 0 0 14px rgba(224, 169, 122, .28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   user-select: none;
+}
+.logo svg {
+  display: block;
+  width: 192px;
+  height: auto;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 16px rgba(224, 169, 122, .22));
 }
 .tag { color: var(--dim); font-size: 11px; letter-spacing: 2px; text-transform: uppercase; }
 
@@ -229,4 +234,74 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   body { padding: 20px 14px 64px; gap: 14px; }
   .keys { font-size: 10px; }
   .status { right: 12px; bottom: 10px; font-size: 10px; }
+}
+
+/* ---------- Омнибокс: подсказки истории и закладок ---------- */
+.suggest {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: -4px;
+}
+.suggest[hidden] { display: none; }
+.suggest-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  border-bottom: 1px solid rgba(58, 40, 25, .55);
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.suggest-item:last-child { border-bottom: none; }
+.suggest-item:hover,
+.suggest-item.active {
+  background: var(--surface-2);
+  filter: none;
+}
+.suggest-type {
+  flex: none;
+  color: var(--dim);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.suggest-type-search { color: var(--mint); border-color: var(--mint); }
+.suggest-type-history { color: #b9c9a8; }
+.suggest-type-bookmark { color: #e0a97a; }
+.suggest-title {
+  flex: 0 1 auto;
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.suggest-url {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Строка приватности в статусе ---------- */
+.privacy-line {
+  color: var(--dim);
+  font-size: 10px;
+  margin-top: 2px;
 }

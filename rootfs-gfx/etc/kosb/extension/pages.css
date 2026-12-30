@@ -112,6 +112,7 @@ body {
   border-bottom: 1px dashed rgba(58, 40, 25, .7);
 }
 .row:last-child { border-bottom: none; }
+.row[hidden] { display: none; }
 .row-label {
   display: flex;
   flex-direction: column;

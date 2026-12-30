@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "kOSb Shield & Keyboard",
-  "version": "3.0",
-  "description": "Блокировка рекламы и трекеров, vim-навигация, поиск по странице и вкладкам, читалка, тёмная тема, история, закладки и настройки для kOSb.",
+  "version": "3.1",
+  "description": "Приватность (HTTPS-only, DoH, cookie, фингерпринтинг, очистка), блокировка рекламы и трекеров, vim-навигация, вертикальные вкладки, сплит-вью, группы, история, закладки и настройки для kOSb.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA377k8MvUP4vQ1WG4sgpQHL6lnK2Ui/oiB6GM47VHwFs8h9gucfNY0re5ofCq+9vDULtDsoaiOTR/S3P+yO6HfNr39HaG16scM71Jshr1lAGhSFlzkaVti18qEbRGK2jwoIpEnEZ7j03mWwZx9hQYne1qMlu+zOf1XsxqJCVXjftgqTA9308j1Bd92Yrub3DHvTcD6ouKyYY4XjXZs21Q4TIdiHmYCzcUJqJh6WQJm5tDKbQCLY01wIfQT6tpb8Wre2f1kgl+AAJBTz0kAqONL4pSoEWwYpaJiGPV+9ITp69g3rXqQlFcixGRcMqr4kRZ6nd9cWgKJhrYakr0A8Z/sQIDAQAB",
   "permissions": [
     "storage",
@@ -11,7 +11,13 @@
     "tabs",
     "history",
     "bookmarks",
-    "fontSettings"
+    "fontSettings",
+    "privacy",
+    "browsingData",
+    "tabGroups",
+    "scripting",
+    "sidePanel",
+    "sessions"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -38,6 +44,18 @@
         "default": "Alt+Shift+T"
       },
       "description": "Поиск по вкладкам"
+    },
+    "open-vertical-tabs": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
+      "description": "Открыть вертикальные вкладки (боковая панель)"
+    },
+    "reopen-closed-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+Z"
+      },
+      "description": "Восстановить недавно закрытую вкладку"
     }
   },
   "chrome_url_overrides": {
@@ -54,6 +72,16 @@
         "id": "trackers",
         "enabled": true,
         "path": "rules/trackers.json"
+      },
+      {
+        "id": "https",
+        "enabled": true,
+        "path": "rules/https.json"
+      },
+      {
+        "id": "referrer",
+        "enabled": true,
+        "path": "rules/referrer.json"
       }
     ]
   },
@@ -86,11 +114,24 @@
         "history.js",
         "bookmarks.html",
         "bookmarks.js",
+        "sidepanel.html",
+        "sidepanel.js",
+        "sidepanel.css",
+        "tabs.html",
+        "split.html",
+        "split.js",
+        "split.css",
         "pages.css"
       ],
       "matches": [
         "<all_urls>"
       ]
     }
-  ]
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "omnibox": {
+    "keyword": "kosb"
+  }
 }

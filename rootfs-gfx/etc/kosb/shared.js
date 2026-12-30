@@ -18,7 +18,21 @@ const KOSB_DEFAULTS = {
   darkSites: false,
   readerEnabled: true,
   fontSize: 16,
-  customBlockDomains: []
+  customBlockDomains: [],
+  // Приватность
+  httpsOnly: true,
+  blockThirdPartyCookies: true,
+  fingerprintProtection: true,
+  blockReferrer: true,
+  clearOnExit: false,
+  showPrivacyCounter: true,
+  dohMode: 'secure',
+  dohProvider: 'cloudflare',
+  dohTemplate: '',
+  // Вкладки
+  verticalTabs: false,
+  splitView: false,
+  omniboxSuggestions: true
 };
 
 const KOSB_ENGINES = {
@@ -28,6 +42,56 @@ const KOSB_ENGINES = {
   brave: { name: 'Brave', url: 'https://search.brave.com/search?q=' },
   wiki: { name: 'Википедия', url: 'https://ru.wikipedia.org/w/index.php?search=' }
 };
+
+// DoH-провайдеры: шаблон DNS-over-HTTPS и bootstrap-пин для имени сервера.
+// Те же значения продублированы в kOSb.ps1 и rootfs-gfx/usr/bin/kos-browser.
+const KOSB_DOH_PROVIDERS = {
+  cloudflare: {
+    name: 'Cloudflare',
+    template: 'https://cloudflare-dns.com/dns-query',
+    bootstrap: 'MAP cloudflare-dns.com 1.1.1.1, MAP cloudflare-dns.com 1.0.0.1'
+  },
+  quad9: {
+    name: 'Quad9',
+    template: 'https://dns.quad9.net/dns-query',
+    bootstrap: 'MAP dns.quad9.net 9.9.9.9, MAP dns.quad9.net 149.112.112.112'
+  },
+  google: {
+    name: 'Google',
+    template: 'https://dns.google/dns-query',
+    bootstrap: 'MAP dns.google 8.8.8.8, MAP dns.google 8.8.4.4'
+  },
+  adguard: {
+    name: 'AdGuard',
+    template: 'https://dns.adguard-dns.com/dns-query',
+    bootstrap: 'MAP dns.adguard-dns.com 94.140.14.14, MAP dns.adguard-dns.com 94.140.15.15'
+  },
+  custom: {
+    name: 'Свой шаблон',
+    template: '',
+    bootstrap: ''
+  }
+};
+
+const KOSB_DOH_MODES = ['secure', 'automatic', 'off'];
+
+// Собираем флаги DoH для показа в настройках и для проверки.
+function kosbDohFlags(settings) {
+  const src = settings || {};
+  const mode = KOSB_DOH_MODES.includes(src.dohMode) ? src.dohMode : KOSB_DEFAULTS.dohMode;
+  if (mode === 'off') return [];
+  const provider = KOSB_DOH_PROVIDERS[src.dohProvider] || KOSB_DOH_PROVIDERS[KOSB_DEFAULTS.dohProvider];
+  const template = src.dohProvider === 'custom'
+    ? String(src.dohTemplate || '').trim()
+    : provider.template;
+  if (!template) return [];
+  const flags = [
+    '--dns-over-https-mode=' + mode,
+    '--dns-over-https-templates=' + template
+  ];
+  if (provider.bootstrap) flags.push('--host-resolver-rules="' + provider.bootstrap + '"');
+  return flags;
+}
 
 const KOSB_DEFAULT_TILES = [
   { name: 'GitHub', url: 'https://github.com' },
@@ -153,13 +217,31 @@ function kosbSanitizeSettings(raw) {
   const domains = Array.isArray(src.customBlockDomains)
     ? src.customBlockDomains.map(kosbNormalizeDomain).filter(Boolean)
     : [];
+  const dohMode = KOSB_DOH_MODES.includes(src.dohMode) ? src.dohMode : KOSB_DEFAULTS.dohMode;
+  const dohProvider = Object.prototype.hasOwnProperty.call(KOSB_DOH_PROVIDERS, src.dohProvider)
+    ? src.dohProvider
+    : KOSB_DEFAULTS.dohProvider;
+  let dohTemplate = String(src.dohTemplate || '').trim().slice(0, 300);
+  if (!/^https:\/\/[^\s]+$/i.test(dohTemplate)) dohTemplate = '';
   return {
     engine,
     adblock: src.adblock !== false,
     darkSites: src.darkSites === true,
     readerEnabled: src.readerEnabled !== false,
     fontSize,
-    customBlockDomains: [...new Set(domains)].slice(0, 200)
+    customBlockDomains: [...new Set(domains)].slice(0, 200),
+    httpsOnly: src.httpsOnly !== false,
+    blockThirdPartyCookies: src.blockThirdPartyCookies !== false,
+    fingerprintProtection: src.fingerprintProtection !== false,
+    blockReferrer: src.blockReferrer !== false,
+    clearOnExit: src.clearOnExit === true,
+    showPrivacyCounter: src.showPrivacyCounter !== false,
+    dohMode,
+    dohProvider,
+    dohTemplate,
+    verticalTabs: src.verticalTabs === true,
+    splitView: src.splitView === true,
+    omniboxSuggestions: src.omniboxSuggestions !== false
   };
 }
 

@@ -54,6 +54,140 @@
   </section>
 
   <section class="card">
+    <h2>Приватность</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>HTTPS-only</b>
+        <span>Перенаправлять http:// на https:// (кроме localhost и 127.0.0.1). Правило declarativeNetRequest.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="https-only" aria-label="HTTPS-only">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>DNS-over-HTTPS (DoH)</b>
+        <span>Шифрует DNS-запросы. Применяется при следующем запуске через kOSb.ps1 (или /etc/kosb/doh.conf в kOS).</span>
+      </div>
+      <select id="doh-mode" aria-label="Режим DNS-over-HTTPS">
+        <option value="secure">Только HTTPS (secure)</option>
+        <option value="automatic">HTTPS, иначе обычный DNS (automatic)</option>
+        <option value="off">Выключено</option>
+      </select>
+    </div>
+    <div class="row" id="doh-provider-row">
+      <div class="row-label">
+        <b>DoH-сервер</b>
+        <span>Провайдер DNS-over-HTTPS.</span>
+      </div>
+      <select id="doh-provider" aria-label="DoH-сервер"></select>
+    </div>
+    <div class="row" id="doh-template-row" hidden>
+      <div class="row-label">
+        <b>Свой DoH-шаблон</b>
+        <span>Адрес вида https://dns.example/dns-query.</span>
+      </div>
+      <input type="text" id="doh-template" placeholder="https://dns.example/dns-query" aria-label="Свой DoH-шаблон">
+    </div>
+    <div class="row-label">
+      <b>Флаги запуска DoH</b>
+      <span id="doh-flags" class="hint">—</span>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Блокировать сторонние cookie</b>
+        <span>Запрет сторонних cookie через chrome.privacy. Может сломать входы и встраиваемые виджеты.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="block-third-party-cookies" aria-label="Блокировать сторонние cookie">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Защита от фингерпринтинга</b>
+        <span>Шум для canvas/audio, подмена WebGL и navigator через MAIN-world content script.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="fingerprint-protection" aria-label="Защита от фингерпринтинга">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Запрет Referer</b>
+        <span>Удалять заголовок Referer (правило DNR) и отключать referrersEnabled.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="block-referrer" aria-label="Запрет Referer">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Очищать данные при выходе</b>
+        <span>При закрытии последнего окна удалять кэш, cookie, историю, localStorage и IndexedDB.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="clear-on-exit" aria-label="Очищать данные при выходе">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Очистить данные сейчас</b>
+        <span>Кэш, cookie, история, localStorage, IndexedDB, service workers и данные форм. Настройки kOSb не трогаются.</span>
+      </div>
+      <button type="button" class="danger" id="clear-now">Очистить</button>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Счётчик приватности на странице</b>
+        <span>Небольшая плашка внизу справа: сколько заблокировано, HTTPS-перенаправлений и Referer убрано.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="show-privacy-counter" aria-label="Счётчик приватности на странице">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Вкладки</h2>
+    <div class="row">
+      <div class="row-label">
+        <b>Вертикальные вкладки</b>
+        <span>Клик по значку расширения и клавиша V открывают боковую панель вкладок; также страница «Вкладки».</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="vertical-tabs" aria-label="Вертикальные вкладки">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Сплит-вью</b>
+        <span>Клавиша \ открывает две страницы рядом (два окна). В панели вкладок есть и iframe-сплит.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="split-view" aria-label="Сплит-вью">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
+        <b>Панель вкладок</b>
+        <span>Группы, закреплённые вкладки и недавно закрытые. Ctrl+Shift+G — сгруппировать текущую вкладку, Ctrl+Shift+P — закрепить.</span>
+      </div>
+      <div class="form-row">
+        <button type="button" class="secondary" id="open-tabs">Открыть вкладки</button>
+        <button type="button" class="secondary" id="open-split">Открыть сплит-вью</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
     <h2>Сайты и чтение</h2>
     <div class="row">
       <div class="row-label">
@@ -92,7 +226,7 @@
     <div class="row">
       <div class="row-label">
         <b>Сбросить настройки kOSb</b>
-        <span>Вернуть поисковик, блокировку, тему, читалку и размер шрифта к значениям по умолчанию. Свои домены и настройки сайтов будут удалены. История и закладки не тронутся.</span>
+        <span>Вернуть поисковик, блокировку, приватность, вкладки, тему, читалку и размер шрифта к значениям по умолчанию. Свои домены и настройки сайтов будут удалены. История и закладки не тронутся.</span>
       </div>
       <button type="button" class="danger" id="reset">Сбросить</button>
     </div>
