@@ -1,6 +1,7 @@
 # kOS user programs - build script (ASCII only)
 #
-# Builds ring 3 ELF32 programs (hello, echo, counter, bad) and copies them
+# Builds ring 3 ELF32 programs (hello, echo, counter, bad, spin, forkdemo,
+# sigtest, execdemo) and copies them
 # to kernel\user\bin\*.elf for embedding into the kernel image.
 #
 # Usage:
@@ -47,7 +48,7 @@ try {
 
 $binDir = Join-Path $me 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-foreach ($name in @('hello', 'echo', 'counter', 'bad', 'spin')) {
+foreach ($name in @('hello', 'echo', 'counter', 'bad', 'spin', 'forkdemo', 'sigtest', 'execdemo')) {
     $src = Join-Path $me "target\i686-unknown-none\release\$name"
     if (-not (Test-Path $src)) {
         Write-Host "User program not found: $src" -ForegroundColor Red

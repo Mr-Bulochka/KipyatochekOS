@@ -1,0 +1,42 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run -b sigtest
+run: started sigtest as pid 3
+> sigtest: pid=3
+sigtest: catching SIGINT, ignoring SIGTERM, running ~10s
+kill 3
+kill: sent SIGTERM to pid 3
+> sigtest: sleep interrupted by signal
+kill -Isigtest: alive (tick 10)
+NT 3
+kill: sent SIGINT to pid 3
+> sigtest: caught SIGINT (2), continuing...
+sigtest: sleep interrupted by signal
+ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  610      -
+1    idle     kernel ready    610      -
+2    demo     kernel ready    610      -
+3    sigtest  user   ready    152      0
+demo task counter: 610
+> kill -sigtest: alive (tick 20)
+9 3
+kill: sent SIGKILL to pid 3
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  706      -
+1    idle     kernel ready    706      -
+2    demo     kernel ready    706      -
+3    sigtest  user   stopped  211      137
+demo task counter: 706
+> wait
+wait: pid 3 exited with code 137
+> 

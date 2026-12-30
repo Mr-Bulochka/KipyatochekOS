@@ -6,8 +6,7 @@
 use kos_user::*;
 
 #[no_mangle]
-#[link_section = ".text.entry"]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn user_main() -> ! {
     print("spin: pid=");
     print_i32(getpid());
     print(", busy loop in ring 3 (timer preemption keeps shell alive)\n");

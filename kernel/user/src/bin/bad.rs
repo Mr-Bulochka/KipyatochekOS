@@ -6,8 +6,7 @@
 use kos_user::*;
 
 #[no_mangle]
-#[link_section = ".text.entry"]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn user_main() -> ! {
     print("bad: trying to read kernel memory at 0x00100000...\n");
     let ptr = 0x0010_0000 as *const u8;
     let value = unsafe { core::ptr::read_volatile(ptr) };

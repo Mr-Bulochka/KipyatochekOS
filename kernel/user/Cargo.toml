@@ -2,7 +2,7 @@
 name = "kos-user"
 version = "0.1.0"
 edition = "2021"
-description = "kOS ring 3 user programs (milestone 5)"
+description = "kOS ring 3 user programs (milestone 7)"
 
 [workspace]
 
@@ -29,6 +29,18 @@ path = "src/bin/bad.rs"
 [[bin]]
 name = "spin"
 path = "src/bin/spin.rs"
+
+[[bin]]
+name = "forkdemo"
+path = "src/bin/forkdemo.rs"
+
+[[bin]]
+name = "sigtest"
+path = "src/bin/sigtest.rs"
+
+[[bin]]
+name = "execdemo"
+path = "src/bin/execdemo.rs"
 
 [profile.release]
 panic = "abort"

@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 // Состояние декодера скан-кодов (трогает только обработчик IRQ1).
 static mut SHIFT: bool = false;
+static mut CTRL: bool = false;
 static mut EXTENDED: bool = false;
 
 // Кольцевой буфер символов: IRQ1 пишет, shell читает.
@@ -64,6 +65,7 @@ pub fn on_irq() {
     let scancode = unsafe { inb(0x60) };
     unsafe {
         let shift = &mut *core::ptr::addr_of_mut!(SHIFT);
+        let ctrl = &mut *core::ptr::addr_of_mut!(CTRL);
         let extended = &mut *core::ptr::addr_of_mut!(EXTENDED);
 
         if scancode == 0xE0 {
@@ -79,6 +81,14 @@ pub fn on_irq() {
         }
 
         match scancode {
+            0x1D => {
+                *ctrl = true;
+                return;
+            }
+            0x9D => {
+                *ctrl = false;
+                return;
+            }
             0x2A | 0x36 => {
                 *shift = true;
                 return;
@@ -91,6 +101,12 @@ pub fn on_irq() {
         }
 
         if scancode & 0x80 != 0 {
+            return;
+        }
+
+        // Ctrl+C посылает SIGINT текущему foreground-процессу.
+        if *ctrl && scancode == 0x2E {
+            crate::user::on_ctrl_c();
             return;
         }
 

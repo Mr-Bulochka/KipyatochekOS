@@ -1,0 +1,30 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 15 entries (11 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 7
+136 commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk
+Type 'help' for commands.
+
+> run forkdemo
+forkdemo: parent pid=3, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=4
+forkdemo: child pid=4, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 4, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES EXIT
+0    shell    kernel running  455      -
+1    idle     kernel ready    455      -
+2    demo     kernel ready    455      -
+3    forkdemo user   stopped  2        0
+4    forkdemo user   stopped  1        42
+demo task counter: 455
+> 
