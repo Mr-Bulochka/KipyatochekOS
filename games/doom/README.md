@@ -13,7 +13,7 @@
   добавлены в `ROOTS` в `build/apkfetch.py`). Заголовки SDL2 лежат в
   `sdl2/include/SDL2/`.
 - **Сборка:** `zig cc -target x86_64-linux-musl` — компилятор не ставится в
-  систему, zig лежит в профиле пользователя (`~/.capy/work/zig`).
+  систему, zig можно положить в `~/zig` (или указать путь в переменной `ZIG`).
 
 ## Как пересобрать
 
@@ -31,7 +31,7 @@ powershell -ExecutionPolicy Bypass -File games\doom\build.ps1
 sh games/doom/build.sh
 ```
 
-Скрипт ищет zig в `PATH`, в переменной `ZIG` или в `~/.capy/work/zig/zig-*`.
+Скрипт ищет zig в `PATH`, в переменной `ZIG` или в `~/zig/zig-*`.
 Библиотеки SDL2 берутся из `build/pkgs/sdl2-*.apk` и `sdl2_mixer-*.apk`
 (распаковываются в `games/doom/.cache`).
 

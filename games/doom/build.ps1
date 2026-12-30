@@ -15,14 +15,14 @@ if (-not $zig) {
     if ($cmd) { $zig = $cmd.Source }
 }
 if (-not $zig) {
-    $zigDir = Join-Path $env:USERPROFILE '.capy\work\zig'
+    $zigDir = Join-Path $env:USERPROFILE 'zig'
     if (Test-Path $zigDir) {
         $found = Get-ChildItem $zigDir -Recurse -Filter 'zig.exe' -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if ($found) { $zig = $found.FullName }
     }
 }
-if (-not $zig) { throw "zig не найден: положи его в ~/.capy/work/zig или задай ZIG=..." }
+if (-not $zig) { throw "zig не найден: положи его в ~/zig или задай ZIG=..." }
 Write-Host "[doom] zig: $zig"
 
 # --- SDL2: библиотеки из apk-пакетов -----------------------------------------

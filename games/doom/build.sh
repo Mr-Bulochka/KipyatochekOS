@@ -6,7 +6,7 @@
 #   sh games/doom/build.sh
 #
 # Что нужно:
-#   - zig (в PATH, в переменной ZIG или в ~/.capy/work/zig/zig-*/zig[.exe]);
+#   - zig (в PATH, в переменной ZIG или в ~/zig/zig-*/zig[.exe]);
 #   - apk-пакеты sdl2 и sdl2_mixer в build/pkgs (их качает build/apkfetch.py).
 #     Если их нет, скрипт скачает пакеты с зеркала Alpine в games/doom/.cache.
 #
@@ -34,11 +34,11 @@ if [ -n "$ZIG" ]; then
 elif command -v zig >/dev/null 2>&1; then
     ZIG=$(command -v zig)
 else
-    for z in "$HOME"/.capy/work/zig/zig-*/zig.exe "$HOME"/.capy/work/zig/zig-*/zig; do
+    for z in "$HOME"/zig/zig-*/zig.exe "$HOME"/zig/zig-*/zig; do
         [ -x "$z" ] && ZIG="$z" && break
     done
 fi
-[ -n "$ZIG" ] || { echo "zig не найден: положи его в ~/.capy/work/zig или задай ZIG=..." >&2; exit 1; }
+[ -n "$ZIG" ] || { echo "zig не найден: положи его в ~/zig или задай ZIG=..." >&2; exit 1; }
 echo "[doom] zig: $ZIG"
 
 # --- SDL2: заголовки уже в sdl2/include, библиотеки берём из apk --------------

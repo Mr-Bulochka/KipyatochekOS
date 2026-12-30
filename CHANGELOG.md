@@ -67,4 +67,3 @@ Alpine-ядра со своим рабочим столом, браузером,
 - README простым русским языком, `docs/customization.md` (как настроить под
   себя), `docs/architecture.md` (как устроено).
 - Лицензия PolyForm Noncommercial 1.0.0.
-- Набор скиллов для агентов в `.agents/skills/`.
