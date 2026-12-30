@@ -10,3 +10,4 @@
 # Compiled ELF binaries — never apply line-ending conversion.
 rootfs-gfx/usr/bin/kos-fetch binary
 rootfs-gfx/usr/bin/kos-snake binary
+rootfs-gfx/usr/bin/kos-menu binary
