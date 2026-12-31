@@ -11,6 +11,13 @@
 
 export TERM=xterm-256color
 printf '\033[?25l\033[?7l'
+cleanup() {
+    printf '\033[0m\033[?25h\033[?7h'
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 . /usr/bin/kos-icons
 
 # Цвета — из /run/kos/theme.env (см. kos-theme-env).

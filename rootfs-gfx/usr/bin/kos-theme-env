@@ -60,7 +60,62 @@ _kos_unquote() {
     esac
 }
 
-if [ -f /run/kos/theme.env ]; then
+# Часовой пояс из темы: экспортируем TZ, чтобы date и дочерние программы
+# в терминале и виджетах показывали то же время, что и часы на панели.
+_kos_apply_tz() {
+    _kos_tz=${KOS_TIMEZONE:-}
+    case "$_kos_tz" in
+        '') return 0 ;;
+        local) unset TZ; return 0 ;;
+        +*|-*)
+            _kos_sign=${_kos_tz%"${_kos_tz#?}"}
+            _kos_rest=${_kos_tz#?}
+            case "$_kos_rest" in
+                *:*)
+                    _kos_hh=${_kos_rest%%:*}
+                    _kos_mm=${_kos_rest#*:}
+                    case "$_kos_hh" in ''|*[!0-9]*) return 0 ;; esac
+                    case "$_kos_mm" in ''|*[!0-9]*) return 0 ;; esac
+                    [ ${#_kos_hh} -le 2 ] || return 0
+                    [ ${#_kos_mm} -eq 2 ] || return 0
+                    ;;
+                [0-9][0-9][0-9][0-9])
+                    _kos_hh=${_kos_rest%??}
+                    _kos_mm=${_kos_rest#??}
+                    ;;
+                [0-9][0-9])
+                    _kos_hh=$_kos_rest
+                    _kos_mm=00
+                    ;;
+                *) return 0 ;;
+            esac
+            while [ -n "$_kos_hh" ] && [ "${_kos_hh#0}" != "$_kos_hh" ]; do _kos_hh=${_kos_hh#0}; done
+            [ -z "$_kos_hh" ] && _kos_hh=0
+            while [ -n "$_kos_mm" ] && [ "${_kos_mm#0}" != "$_kos_mm" ]; do _kos_mm=${_kos_mm#0}; done
+            [ -z "$_kos_mm" ] && _kos_mm=0
+            [ "$_kos_hh" -le 14 ] 2>/dev/null || return 0
+            [ "$_kos_mm" -le 59 ] 2>/dev/null || return 0
+            if [ "$_kos_sign" = "+" ]; then
+                _kos_inv="-"
+            else
+                _kos_inv="+"
+            fi
+            TZ=$(printf 'UTC%s%02d:%02d' "$_kos_inv" "$_kos_hh" "$_kos_mm")
+            export TZ
+            ;;
+        [A-Za-z]*)
+            case "$_kos_tz" in
+                *..*|*[!A-Za-z0-9_+/-]*|/*|*/|*//*) return 0 ;;
+            esac
+            TZ=$_kos_tz
+            export TZ
+            ;;
+    esac
+    return 0
+}
+
+_kos_env_file="${KOS_THEME_RUN:-/run/kos}/theme.env"
+if [ -f "$_kos_env_file" ]; then
     while IFS= read -r _kos_line || [ -n "$_kos_line" ]; do
         case "$_kos_line" in
             KOS_*=*)
@@ -73,9 +128,9 @@ if [ -f /run/kos/theme.env ]; then
                 eval "$_kos_key=\$_kos_u"
                 ;;
         esac
-    done < /run/kos/theme.env
+    done < "$_kos_env_file"
 fi
-unset _kos_line _kos_key _kos_val _kos_v _kos_out _kos_u _kos_bs _kos_next
+unset _kos_line _kos_key _kos_val _kos_v _kos_out _kos_u _kos_bs _kos_next _kos_env_file
 
 : "${KOS_MODE:=auto}"
 : "${KOS_PHASE:=day}"
@@ -113,3 +168,6 @@ unset _kos_line _kos_key _kos_val _kos_v _kos_out _kos_u _kos_bs _kos_next
 : "${KOS_SUN_RGB:=232;181;106}"
 : "${KOS_MOON:=#dbe7f5}"
 : "${KOS_MOON_RGB:=219;231;245}"
+
+_kos_apply_tz
+unset _kos_tz _kos_sign _kos_rest _kos_hh _kos_mm _kos_inv

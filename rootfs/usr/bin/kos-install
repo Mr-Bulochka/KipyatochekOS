@@ -141,14 +141,36 @@ human_size() {
 parent_disk() {
     dev="$1"
     case "$dev" in
-        /dev/sr*|/dev/loop*|/dev/ram*|/dev/zram*) return 0 ;;
+        /dev/sr*|/dev/loop*|/dev/ram*|/dev/zram*|/dev/nbd*|/dev/md*|/dev/dm-*) return 0 ;;
     esac
     pk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d ' ')
     if [ -n "$pk" ]; then
         printf '/dev/%s\n' "$pk"
-    else
-        printf '%s\n' "$dev"
+        return 0
     fi
+    case "$dev" in
+        /dev/mmcblk*p[0-9]*|/dev/nvme*n*p[0-9]*)
+            printf '%s\n' "${dev%p[0-9]*}"
+            ;;
+        /dev/sd[a-z][0-9]*|/dev/vd[a-z][0-9]*|/dev/hd[a-z][0-9]*)
+            printf '%s\n' "${dev%%[0-9]*}"
+            ;;
+        *)
+            printf '%s\n' "$dev"
+            ;;
+    esac
+}
+
+# Диск, на котором лежит каталог/файл (пусто, если это tmpfs/initramfs).
+disk_of_path() {
+    p="$1"
+    [ -d "$p" ] || p=$(dirname "$p" 2>/dev/null)
+    [ -n "$p" ] || return 0
+    fs=$(df -P "$p" 2>/dev/null | awk 'NR == 2 { print $1 }')
+    case "$fs" in
+        /dev/*) parent_disk "$fs" ;;
+        *) return 0 ;;
+    esac
 }
 
 # Проверяет, что путь — целый диск поддерживаемого семейства, а не раздел.
@@ -190,13 +212,33 @@ require_whole_disk() {
 # Диск, с которого загружена live-система (сравнение по родительскому диску).
 is_live_disk() {
     dev="$1"
-    [ -n "$SOURCE_DISK" ] || return 1
-    [ "$dev" = "$SOURCE_DISK" ] && return 0
-    src_parent=$(parent_disk "$SOURCE_DISK" 2>/dev/null)
-    [ -n "$src_parent" ] || src_parent="$SOURCE_DISK"
-    dev_parent=$(parent_disk "$dev" 2>/dev/null)
-    [ -n "$dev_parent" ] || dev_parent="$dev"
-    [ "$dev" = "$src_parent" ] || [ "$dev_parent" = "$SOURCE_DISK" ] || [ "$dev_parent" = "$src_parent" ]
+    [ -n "$dev" ] || return 1
+    if [ -n "$SOURCE_DISK" ]; then
+        [ "$dev" = "$SOURCE_DISK" ] && return 0
+        src_parent=$(parent_disk "$SOURCE_DISK" 2>/dev/null)
+        [ -n "$src_parent" ] || src_parent="$SOURCE_DISK"
+        dev_parent=$(parent_disk "$dev" 2>/dev/null)
+        [ -n "$dev_parent" ] || dev_parent="$dev"
+        [ "$dev" = "$src_parent" ] && return 0
+        [ "$dev_parent" = "$SOURCE_DISK" ] && return 0
+        [ "$dev_parent" = "$src_parent" ] && return 0
+    fi
+    # Диск, на котором лежит корень или /boot (если система не в initramfs).
+    for mp in / /boot; do
+        rootdev=$(awk -v mp="$mp" '$2 == mp { print $1; exit }' /proc/mounts 2>/dev/null)
+        case "$rootdev" in
+            /dev/*)
+                root_parent=$(parent_disk "$rootdev" 2>/dev/null)
+                [ -n "$root_parent" ] || root_parent="$rootdev"
+                [ "$dev" = "$rootdev" ] && return 0
+                [ "$dev" = "$root_parent" ] && return 0
+                dev_parent=$(parent_disk "$dev" 2>/dev/null)
+                [ -n "$dev_parent" ] || dev_parent="$dev"
+                [ "$dev_parent" = "$root_parent" ] && return 0
+                ;;
+        esac
+    done
+    return 1
 }
 
 # Имя раздела: /dev/vda + 1 -> /dev/vda1, /dev/nvme0n1 + 1 -> /dev/nvme0n1p1.
@@ -264,6 +306,7 @@ find_source() {
     if [ -n "$SOURCE_ARG" ]; then
         if [ -d "$SOURCE_ARG" ]; then
             check_source_dir "$SOURCE_ARG" || die "В каталоге $SOURCE_ARG нет vmlinuz и initramfs."
+            SOURCE_DISK=$(disk_of_path "$SOURCE_ARG")
             return 0
         fi
         try_mount_source "$SOURCE_ARG" || die "Не удалось смонтировать источник $SOURCE_ARG."
@@ -280,6 +323,7 @@ find_source() {
                 src="${a#kos.source=}"
                 if [ -d "$src" ]; then
                     if check_source_dir "$src"; then
+                        SOURCE_DISK=$(disk_of_path "$src")
                         found_source=1
                         break
                     fi
@@ -295,6 +339,7 @@ find_source() {
 
     # 3. Файлы уже лежат в live-системе (например, /boot).
     if check_source_dir /; then
+        SOURCE_DISK=$(disk_of_path /)
         return 0
     fi
 
@@ -376,7 +421,14 @@ select_disk() {
                 fi
                 ;;
             *)
-                DISK=$(sed -n "${choice}p" "$DISKS_TMP" | awk '{print $1}')
+                pick=$choice
+                while [ -n "$pick" ] && [ "${pick#0}" != "$pick" ]; do pick=${pick#0}; done
+                [ -z "$pick" ] && pick=0
+                if [ "${#pick}" -le 6 ] && [ "$pick" -ge 1 ] 2>/dev/null && [ "$pick" -le "$count" ] 2>/dev/null; then
+                    DISK=$(sed -n "${pick}p" "$DISKS_TMP" | awk '{print $1}')
+                else
+                    DISK=""
+                fi
                 if [ -n "$DISK" ]; then
                     break
                 fi
@@ -395,18 +447,18 @@ unmount_target() {
     for name in $(lsblk -ln -o NAME "$DISK" 2>/dev/null); do
         dev="/dev/$name"
         [ "$dev" = "$DISK" ] && continue
-        if grep -q "^$dev " /proc/mounts 2>/dev/null; then
+        if awk -v dev="$dev" '$1 == dev { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null; then
             log "Отмонтирую $dev..."
             run_or_die umount "$dev"
         fi
-        if grep -q "^$dev " /proc/swaps 2>/dev/null; then
+        if awk -v dev="$dev" '$1 == dev { found = 1 } END { exit !found }' /proc/swaps 2>/dev/null; then
             run swapoff "$dev" || true
         fi
     done
 }
 
 write_syslinux_cfg() {
-    cat > "$1" <<'EOF'
+    if ! cat > "$1" <<'EOF'
 # kOS — загрузчик syslinux
 SERIAL 0 115200
 NOHALT 1
@@ -426,6 +478,10 @@ LABEL minimal
     COM32 linux.c32
     APPEND /boot/vmlinuz initrd=/boot/initrd.gz console=ttyS0 quiet kos.mode=minimal
 EOF
+    then
+        return 1
+    fi
+    return 0
 }
 
 main() {
@@ -446,10 +502,15 @@ main() {
                 shift
                 [ $# -gt 0 ] || die "Параметр --source требует устройство или каталог."
                 SOURCE_ARG="$1"
+                [ -n "$SOURCE_ARG" ] || die "Параметр --source не может быть пустым."
                 ;;
-            --source=*) SOURCE_ARG="${1#--source=}" ;;
+            --source=*)
+                SOURCE_ARG="${1#--source=}"
+                [ -n "$SOURCE_ARG" ] || die "Параметр --source не может быть пустым."
+                ;;
             --list) LIST_ONLY=1 ;;
             --help|-h) usage; exit 0 ;;
+            /dev/*) DISK="$1" ;;
             *) die "Неизвестный параметр: $1 (см. kos install --help)" ;;
         esac
         shift
@@ -565,9 +626,10 @@ main() {
 
     # 4. Загрузочный раздел: ядро, initramfs, syslinux и конфиг.
     mkdir -p "$BOOT_MNT"
-    run_or_die mount -t vfat -o rw,umask=022 "$PART1" "$BOOT_MNT"
+    run_or_die mount -t vfat -o rw,umask=022,utf8=1 "$PART1" "$BOOT_MNT"
 
     avail_mb=$(df -Pm "$BOOT_MNT" 2>/dev/null | awk 'NR==2 {print $4}')
+    case "$avail_mb" in ''|*[!0-9]*) avail_mb="" ;; esac
     if [ -n "$avail_mb" ] && [ "$avail_mb" -lt $((kernel_mb + initrd_mb + 16)) ]; then
         die "На загрузочном разделе мало места: свободно ${avail_mb} МБ, нужно $((kernel_mb + initrd_mb + 16)) МБ."
     fi
@@ -588,7 +650,7 @@ main() {
     if [ -f "$SYSLINUX_DIR/libutil.c32" ]; then
         run_or_die cp "$SYSLINUX_DIR/libutil.c32" "$BOOT_MNT/libutil.c32"
     fi
-    write_syslinux_cfg "$BOOT_MNT/syslinux.cfg"
+    write_syslinux_cfg "$BOOT_MNT/syslinux.cfg" || die "Не удалось записать $BOOT_MNT/syslinux.cfg."
 
     UEFI_OK=1
     for f in efi64/syslinux.efi efi64/ldlinux.e64 efi64/linux.c32 efi64/libcom32.c32; do
@@ -602,7 +664,7 @@ main() {
         if [ -f "$SYSLINUX_DIR/efi64/libutil.c32" ]; then
             run_or_die cp "$SYSLINUX_DIR/efi64/libutil.c32" "$BOOT_MNT/EFI/BOOT/libutil.c32"
         fi
-        write_syslinux_cfg "$BOOT_MNT/EFI/BOOT/syslinux.cfg"
+        write_syslinux_cfg "$BOOT_MNT/EFI/BOOT/syslinux.cfg" || die "Не удалось записать $BOOT_MNT/EFI/BOOT/syslinux.cfg."
     fi
 
     run_or_die sync
@@ -621,25 +683,34 @@ main() {
 
     # 6. Раздел /persist.
     mkdir -p "$PERSIST_MNT"
-    run_or_die mount -t vfat -o rw,umask=022 "$PART2" "$PERSIST_MNT"
+    run_or_die mount -t vfat -o rw,umask=077,utf8=1 "$PART2" "$PERSIST_MNT"
     run_or_die mkdir -p "$PERSIST_MNT/presets" "$PERSIST_MNT/logs"
-    : > "$PERSIST_MNT/.kos-persist"
+    if ! : > "$PERSIST_MNT/.kos-persist" 2>/dev/null; then
+        die "Не удалось создать маркер /persist/.kos-persist."
+    fi
 
     # Переносим настройки с текущего /persist, если он смонтирован с другого диска.
-    if mount 2>/dev/null | grep -q ' /persist '; then
-        for f in theme superpreset.conf last-preset.conf; do
-            [ -f "/persist/$f" ] && run cp "/persist/$f" "$PERSIST_MNT/$f"
+    if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+        for f in theme superpreset.conf last-preset.conf kos-theme.conf kos-shortcuts.conf kos-desktop.conf doom solitaire snake.best; do
+            if [ -f "/persist/$f" ]; then
+                run cp "/persist/$f" "$PERSIST_MNT/$f" || log "Предупреждение: не удалось скопировать /persist/$f"
+            fi
         done
         for f in /persist/presets/*.conf; do
-            [ -f "$f" ] && run cp "$f" "$PERSIST_MNT/presets/"
+            [ -f "$f" ] || continue
+            run cp "$f" "$PERSIST_MNT/presets/" || log "Предупреждение: не удалось скопировать $f"
         done
     fi
-    [ -f "$PERSIST_MNT/theme" ] || echo mint > "$PERSIST_MNT/theme"
+    if [ ! -f "$PERSIST_MNT/theme" ]; then
+        if ! echo mint > "$PERSIST_MNT/theme" 2>/dev/null; then
+            die "Не удалось записать /persist/theme."
+        fi
+    fi
     for f in /etc/kos/presets/*.conf; do
         [ -f "$f" ] || continue
-        [ -f "$PERSIST_MNT/presets/${f##*/}" ] || run cp "$f" "$PERSIST_MNT/presets/"
+        [ -f "$PERSIST_MNT/presets/${f##*/}" ] || run_or_die cp "$f" "$PERSIST_MNT/presets/"
     done
-    run cp "$LOG" "$PERSIST_MNT/logs/install.log" || true
+    run cp "$LOG" "$PERSIST_MNT/logs/install.log" || log "Предупреждение: не удалось скопировать лог установки."
     run_or_die sync
     run_or_die umount "$PERSIST_MNT"
 

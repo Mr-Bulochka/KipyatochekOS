@@ -51,6 +51,11 @@ else
     fi
 fi
 
+if ! command -v chromium >/dev/null 2>&1; then
+    echo "kos-browser: Chromium не найден в системе" >&2
+    exit 127
+fi
+
 DOH_MODE="secure"
 DOH_PROVIDER="cloudflare"
 DOH_TEMPLATE=""

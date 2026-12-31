@@ -3,7 +3,7 @@
 # kOS — показать/спрятать нижнюю панель
 # ==============================================================================
 
-BOTTOM_PAT='foot .*-a kos-bottom'
+BOTTOM_PAT='^foot .*-a kos-bottom '
 
 if pgrep -f "$BOTTOM_PAT" >/dev/null 2>&1; then
     pkill -f "$BOTTOM_PAT" 2>/dev/null

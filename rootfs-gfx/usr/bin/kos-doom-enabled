@@ -8,4 +8,4 @@
 
 state=/persist/doom
 [ -f "$state" ] || state=/run/kos/doom
-[ "$(cat "$state" 2>/dev/null)" = "on" ]
+[ "$(cat "$state" 2>/dev/null | tr -d '\r')" = "on" ]

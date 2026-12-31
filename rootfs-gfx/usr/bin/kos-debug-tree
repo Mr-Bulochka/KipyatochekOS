@@ -8,6 +8,8 @@
 # Вызов: SUPER+Shift+I   (или /usr/bin/kos-debug-tree)
 # ==============================================================================
 
+out=/dev/ttyS0
+[ -e "$out" ] || out=/dev/console
 {
     echo "=== kOS tree ==="
     swaymsg -t get_tree 2>/dev/null \
@@ -15,4 +17,4 @@
         | grep -E '"(name|app_id|layout|type|width|height|x|y)"' \
         | head -n 300
     echo "=== end tree ==="
-} > /dev/ttyS0 2>&1
+} > "$out" 2>&1

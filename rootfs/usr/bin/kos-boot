@@ -15,19 +15,35 @@ C=$(printf '\033[1;36m')   # циан
 R=$(printf '\033[0m')
 WORD=KIPYATOCHEKOS
 
+# Ширина строки в колонках: busybox ash считает ${#s} в байтах, а кириллица
+# и тире занимают по два-три байта. Убираем байты-продолжения UTF-8.
+text_width() {
+    printf '%s' "$1" | tr -d '\200-\277' | wc -c | tr -d ' '
+}
+
 center() {
     s="$1"
-    p=$(( (W - ${#s}) / 2 ))
+    w=$(text_width "$s")
+    p=$(( (W - w) / 2 ))
     [ $p -lt 0 ] && p=0
     printf "%${p}s%s\n" "" "$s"
 }
 
 center_c() {
     s="$1"; c="$2"
-    p=$(( (W - ${#s}) / 2 ))
+    w=$(text_width "$s")
+    p=$(( (W - w) / 2 ))
     [ $p -lt 0 ] && p=0
     printf "%${p}s%s%s%s\n" "" "$c" "$s" "$R"
 }
+
+restore_cursor() {
+    printf '\033[?25h'
+}
+trap restore_cursor EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 printf '\033[?25l'
 

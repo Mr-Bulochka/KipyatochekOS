@@ -11,9 +11,13 @@ if [ "$cur" = "on" ]; then
 else
     new=on
 fi
-echo "$new" > /run/kos/solitaire 2>/dev/null
-if [ -d /persist ] && [ -w /persist ]; then
-    echo "$new" > /persist/solitaire 2>/dev/null
+mkdir -p /run/kos 2>/dev/null
+if ! printf '%s\n' "$new" > /run/kos/solitaire 2>/dev/null; then
+    echo "kos-solitaire-toggle: не удалось записать /run/kos/solitaire" >&2
+    exit 1
+fi
+if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    printf '%s\n' "$new" > /persist/solitaire 2>/dev/null || true
     sync
 fi
 if [ "$new" = "on" ]; then

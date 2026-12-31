@@ -57,7 +57,7 @@ while :; do
 
     key=$(/usr/bin/kos-readkey)
     case "$key" in
-        q) exit 0 ;;
+        ""|q) exit 0 ;;
         b) cd .. 2>/dev/null || cd /; page=0 ;;
         n) [ "$end" -lt "$total" ] && page=$((page + 1)) ;;
         p) [ "$page" -gt 0 ] && page=$((page - 1)) ;;

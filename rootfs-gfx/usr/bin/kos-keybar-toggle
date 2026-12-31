@@ -3,14 +3,14 @@
 # kOS — переключатель нижней полосы подсказок
 # ==============================================================================
 
-KEYBAR_PAT='foot .*-a kos-keybar'
+KEYBAR_PAT='^foot .*-a kos-keybar '
 
 if pgrep -f "$KEYBAR_PAT" >/dev/null 2>&1; then
     pkill -f "$KEYBAR_PAT" 2>/dev/null
 else
     FOOT_DIR=/run/kos/foot
-[ -f "$FOOT_DIR/bar.ini" ] || FOOT_DIR=/etc/xdg/foot
-setsid foot -c "$FOOT_DIR/bar.ini" -a kos-keybar -e /usr/bin/kos-keybar >/dev/null 2>&1 &
+    [ -f "$FOOT_DIR/bar.ini" ] || FOOT_DIR=/etc/xdg/foot
+    setsid foot -c "$FOOT_DIR/bar.ini" -a kos-keybar -e /usr/bin/kos-keybar >/dev/null 2>&1 &
     sleep 0.4
     /usr/bin/kos-arrange-once
 fi

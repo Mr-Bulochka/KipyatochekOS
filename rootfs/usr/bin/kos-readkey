@@ -19,6 +19,7 @@ if tty_state=$(stty -g 2>/dev/null); then
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    trap 'exit 129' HUP
     stty raw -echo 2>/dev/null
     key=$(dd bs=1 count=1 2>/dev/null)
     cleanup

@@ -35,7 +35,7 @@ hidden=$(field Hidden)
 req=$(field Requires)
 
 case "$hidden" in
-    true|1|yes)
+    true|True|TRUE|1|yes|Yes|YES)
         echo "kos-launch: приложение '$id' скрыто" >&2
         exit 1
         ;;
@@ -63,7 +63,12 @@ if ! command -v setsid >/dev/null 2>&1; then
     echo "kos-launch: не найдена утилита setsid" >&2
     exit 127
 fi
-if ! command -v sh >/dev/null 2>&1 && [ ! -x /bin/sh ]; then
+sh_bin=""
+if [ -x /bin/sh ]; then
+    sh_bin=/bin/sh
+elif command -v sh >/dev/null 2>&1; then
+    sh_bin=$(command -v sh)
+else
     echo "kos-launch: не найден sh" >&2
     exit 127
 fi
@@ -90,5 +95,5 @@ if [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; the
     swaymsg -- workspace "$ws" >/dev/null 2>&1 || true
 fi
 
-setsid sh -c "$exec_cmd" >/dev/null 2>&1 &
+setsid "$sh_bin" -c "$exec_cmd" >/dev/null 2>&1 &
 exit 0

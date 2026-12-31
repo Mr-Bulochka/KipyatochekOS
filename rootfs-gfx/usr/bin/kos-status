@@ -19,10 +19,11 @@ while :; do
     i=2
     while [ "$i" -le 9 ]; do
         eval "v=\${$i}"
+        [ -n "$v" ] || break
         total=$((total + v))
         i=$((i + 1))
     done
-    idle=$5
+    idle=${5:-0}
 
     if [ "$prev_total" -gt 0 ]; then
         dt=$((total - prev_total))
@@ -47,8 +48,8 @@ while :; do
         alert) accent="#ff5555" ;;
         *)     accent="#e0a97a" ;;
     esac
-    if [ -f /run/kos/theme.env ]; then
-        . /run/kos/theme.env
+    if [ -f /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env
         accent=${KOS_ACCENT:-$accent}
     fi
 

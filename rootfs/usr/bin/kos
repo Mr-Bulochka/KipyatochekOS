@@ -63,11 +63,20 @@ apply_preset() {
     name="$2"
     [ -f "$file" ] || { echo "Пресет не найден: $name"; return 1; }
     load_preset "$file"
-    [ -n "$preset_theme" ] && printf '%s\n' "$preset_theme" > /run/kos/theme
+    mkdir -p /run/kos 2>/dev/null
+    if [ -n "$preset_theme" ]; then
+        printf '%s\n' "$preset_theme" > /run/kos/theme 2>/dev/null || {
+            echo "Не удалось записать тему в /run/kos/theme" >&2
+            return 1
+        }
+    fi
     [ -n "$preset_hostname" ] && hostname "$preset_hostname" 2>/dev/null
     printf '%s\n' "$name" > /run/kos/preset 2>/dev/null
     cp "$file" /run/kos/last-preset.conf 2>/dev/null
-    if [ -w /persist ]; then cp "$file" /persist/last-preset.conf 2>/dev/null; sync; fi
+    if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+        cp "$file" /persist/last-preset.conf 2>/dev/null || true
+        sync
+    fi
     echo "Пресет применён: $name"
     echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
 }
@@ -123,8 +132,10 @@ EOF
         echo "Хост: $(hostname)"
         echo "Тема: $(cat /run/kos/theme 2>/dev/null || echo mint)"
         if [ -f /run/kos/theme.env ]; then
-            . /run/kos/theme.env
-            echo "День/ночь: $KOS_MODE, фаза $KOS_PHASE (ночь ${KOS_NIGHT}‰)"
+            info_mode=$(sed -n 's/^KOS_MODE=//p' /run/kos/theme.env 2>/dev/null | head -n 1)
+            info_phase=$(sed -n 's/^KOS_PHASE=//p' /run/kos/theme.env 2>/dev/null | head -n 1)
+            info_night=$(sed -n 's/^KOS_NIGHT=//p' /run/kos/theme.env 2>/dev/null | head -n 1 | tr -dc '0-9')
+            echo "День/ночь: ${info_mode:-auto}, фаза ${info_phase:-day} (ночь ${info_night:-0}‰)"
         fi
         echo "Диск: $(mount 2>/dev/null | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live')"
         ;;
@@ -134,9 +145,13 @@ EOF
     theme)
         case "$1" in
             mint|dark|alert)
-                echo "$1" > /run/kos/theme
-                sync
-                echo "Тема: $1"
+                if printf '%s\n' "$1" > /run/kos/theme 2>/dev/null; then
+                    sync
+                    echo "Тема: $1"
+                else
+                    echo "Не удалось записать тему в /run/kos/theme" >&2
+                    exit 1
+                fi
                 ;;
             auto|day|night|off)
                 if [ -x /usr/bin/kos-daynight ]; then
@@ -167,6 +182,9 @@ EOF
         ;;
     daynight)
         if [ -x /usr/bin/kos-daynight ]; then
+            if [ $# -eq 0 ]; then
+                exec /usr/bin/kos-daynight help
+            fi
             exec /usr/bin/kos-daynight "$@"
         else
             echo "kos-daynight недоступен в этой сборке"
@@ -227,10 +245,18 @@ EOF
                     elif [ -L "/etc/kos/presets/$base" ]; then
                         echo "Нельзя перезаписать ссылку: /etc/kos/presets/$base"
                         exit 1
-                    else
-                        cp "$f" "/etc/kos/presets/$base"
+                    elif [ -d "/etc/kos/presets/$base" ]; then
+                        echo "Нельзя перезаписать каталог: /etc/kos/presets/$base"
+                        exit 1
+                    elif [ "$f" = "/etc/kos/presets/$base" ]; then
                         sync
                         echo "Импортирован: $f"
+                    elif cp "$f" "/etc/kos/presets/$base" 2>/dev/null; then
+                        sync
+                        echo "Импортирован: $f"
+                    else
+                        echo "Не удалось импортировать: $f" >&2
+                        exit 1
                     fi
                 fi
                 ;;
@@ -244,7 +270,11 @@ EOF
             browser_log=/run/kos/kosb.log
             mkdir -p /run/kos 2>/dev/null || true
             : > "$browser_log" 2>/dev/null || browser_log=/dev/null
-            setsid /usr/bin/kos-browser "$1" >"$browser_log" 2>&1 &
+            if command -v setsid >/dev/null 2>&1; then
+                setsid /usr/bin/kos-browser "$1" >"$browser_log" 2>&1 &
+            else
+                /usr/bin/kos-browser "$1" >"$browser_log" 2>&1 &
+            fi
             echo "kOSb запущен: ${1:-стартовая страница}"
         else
             echo "kOSb (текстовый режим) — $1"
@@ -256,6 +286,10 @@ EOF
         # С именем пакета — старое поведение: apk add.
         case "$1" in
             ""|-*|/dev/*)
+                if [ ! -x /usr/bin/kos-install ]; then
+                    echo "kos-install недоступен в этой сборке" >&2
+                    exit 127
+                fi
                 exec /usr/bin/kos-install "$@"
                 ;;
             *)
@@ -295,7 +329,12 @@ EOF
         poweroff -f
         ;;
     selftest)
-        /usr/bin/kos-selftest
+        if [ -x /usr/bin/kos-selftest ]; then
+            /usr/bin/kos-selftest
+        else
+            echo "kos-selftest недоступен в этой сборке" >&2
+            exit 127
+        fi
         ;;
     coffee)
         cat /etc/kos/ascii/cup.txt
@@ -313,9 +352,13 @@ EOF
     solitaire)
         case "$1" in
             on|off)
-                echo "$1" > /run/kos/solitaire 2>/dev/null
-                if [ -d /persist ] && [ -w /persist ]; then
-                    echo "$1" > /persist/solitaire 2>/dev/null
+                mkdir -p /run/kos 2>/dev/null
+                if ! printf '%s\n' "$1" > /run/kos/solitaire 2>/dev/null; then
+                    echo "Не удалось записать /run/kos/solitaire" >&2
+                    exit 1
+                fi
+                if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+                    printf '%s\n' "$1" > /persist/solitaire 2>/dev/null || true
                     sync
                 fi
                 echo "Косынка: $1"

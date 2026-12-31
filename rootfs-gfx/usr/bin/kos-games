@@ -19,6 +19,7 @@ cleanup() {
         rm -f -- "$snake_log"
         snake_log=""
     fi
+    printf '\033[0m\033[?25h\033[?7h'
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -93,6 +94,6 @@ while :; do
     case "$key" in
         1) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-snake >"$snake_log" 2>&1 & ;;
         2) swaymsg workspace "7:games" >/dev/null 2>&1; setsid foot -e nethack >/dev/null 2>&1 & ;;
-        q) exit 0 ;;
+        ""|q) exit 0 ;;
     esac
 done

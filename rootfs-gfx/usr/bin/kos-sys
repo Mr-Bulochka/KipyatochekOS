@@ -40,9 +40,17 @@ bar() {
 }
 
 cpu_sample() {
-    set -- $(grep -m1 '^cpu ' /proc/stat)
-    total=$(( $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9 + $10 ))
-    idle=$(( $5 + $6 ))
+    set -- $(grep -m1 '^cpu ' /proc/stat 2>/dev/null)
+    [ "$#" -ge 5 ] || { printf '0 0\n'; return 0; }
+    shift
+    total=0
+    i=1
+    for v in "$@"; do
+        [ "$i" -le 8 ] || break
+        total=$((total + v))
+        i=$((i + 1))
+    done
+    idle=$(( $4 + $5 ))
     printf '%s %s\n' "$total" "$idle"
 }
 
@@ -66,6 +74,7 @@ cleanup() {
     [ -z "$right" ] || rm -f -- "$right"
     left=""
     right=""
+    printf '\033[0m\033[?25h\033[?7h'
 }
 trap cleanup EXIT
 trap 'exit 130' INT

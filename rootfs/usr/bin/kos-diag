@@ -9,8 +9,18 @@ echo "--- kOS diag ---"
 echo "kernel:   $(uname -a)"
 echo "busybox:  $(busybox 2>&1 | head -n 1)"
 echo "musl:     $(ls -l /lib/ld-musl-x86_64.so.1 2>&1)"
-echo "sway:     $(command -v sway || echo NO) $(sway --version 2>&1 | head -n 1)"
-echo "chromium: $(command -v chromium || echo NO) $(chromium --version 2>&1)"
+sway_bin=$(command -v sway 2>/dev/null)
+if [ -n "$sway_bin" ]; then
+    echo "sway:     $sway_bin $("$sway_bin" --version 2>&1 | head -n 1)"
+else
+    echo "sway:     NO"
+fi
+chromium_bin=$(command -v chromium 2>/dev/null)
+if [ -n "$chromium_bin" ]; then
+    echo "chromium: $chromium_bin $("$chromium_bin" --version 2>&1)"
+else
+    echo "chromium: NO"
+fi
 echo "foot:     $(command -v foot || echo NO)"
 echo "apk:      $(command -v apk || echo NO)"
 echo "dbus:     $(command -v dbus-daemon || echo NO)"

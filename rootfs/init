@@ -134,17 +134,30 @@ FALLBACK=""
 try_persist_dev() {
     pdev="$1"
     [ -b "$pdev" ] || return 1
+    # Сначала только чтение: чужой vfat (флешка, загрузочный раздел) не трогаем.
     # /persist — только данные: без исполнения файлов, устройств и setuid.
-    mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$pdev" /persist 2>/dev/null || return 1
+    mount -t vfat -o ro,umask=077,nosuid,nodev,noexec,utf8=1 "$pdev" /persist 2>/dev/null || return 1
     label=$(blkid -o value -s LABEL "$pdev" 2>/dev/null)
+    is_persist=0
     if [ "$label" = "KOSDATA" ] || [ -f /persist/.kos-persist ] || \
        [ -f /persist/theme ] || [ -f /persist/boot.count ]; then
-        PERSIST="$pdev"
-        return 0
+        is_persist=1
+    fi
+    boot_like=0
+    [ "$label" = "KOSBOOT" ] && boot_like=1
+    [ -f /persist/boot/vmlinuz ] && boot_like=1
+    umount /persist 2>/dev/null
+    if [ "$is_persist" = "1" ]; then
+        if mount -t vfat -o rw,umask=077,nosuid,nodev,noexec,utf8=1 "$pdev" /persist 2>/dev/null; then
+            PERSIST="$pdev"
+            return 0
+        fi
+        return 1
     fi
     # Это не /persist (например, загрузочный KOSBOOT) — ищем дальше.
-    umount /persist 2>/dev/null
-    [ -z "$FALLBACK" ] && FALLBACK="$pdev"
+    if [ "$boot_like" = "0" ] && [ -z "$FALLBACK" ]; then
+        FALLBACK="$pdev"
+    fi
     return 1
 }
 # Сначала ищем раздел KOSDATA (установленная система или persist.img), затем
@@ -167,7 +180,7 @@ if [ -z "$PERSIST" ]; then
     done
 fi
 if [ -z "$PERSIST" ] && [ -n "$FALLBACK" ]; then
-    if mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$FALLBACK" /persist 2>/dev/null; then
+    if mount -t vfat -o rw,umask=077,nosuid,nodev,noexec,utf8=1 "$FALLBACK" /persist 2>/dev/null; then
         PERSIST="$FALLBACK"
     fi
 fi

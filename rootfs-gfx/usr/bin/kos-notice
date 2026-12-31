@@ -11,6 +11,9 @@ last_pick=""
 while :; do
     if [ $((i % 2)) -eq 0 ]; then d='*'; else d='-'; fi
 
+    # Тема и часовой пояс — до первых date в кадре.
+    . /usr/bin/kos-theme-env
+
     # Сигналы системы: дешёвые, один swaymsg на цикл.
     hour=$(date '+%H')
     up=$(cut -d. -f1 /proc/uptime 2>/dev/null); up=${up:-0}
@@ -61,7 +64,6 @@ while :; do
     # Не дёргаем текст каждую секунду без причины: меняем только при смене смысла.
     [ -n "$msg" ] && last_pick="$msg"
 
-    . /usr/bin/kos-theme-env
     ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
     DOT=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
     MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")

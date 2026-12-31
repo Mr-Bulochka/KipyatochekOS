@@ -71,6 +71,7 @@ CUR_WS=$(swaymsg -t get_workspaces 2>/dev/null | awk '
     /^    "focused": true/ { if (name != "") { print name; exit } }
 ')
 [ -z "$CUR_WS" ] && CUR_WS="1:home"
+CUR_WS_ESC=$(printf '%s' "$CUR_WS" | sed 's/\\/\\\\/g; s/"/\\"/g')
 
 # Окно игры kOS Snake (800x600) — по центру экрана.
 SNAKE_X=$(( (W - 800) / 2 ))
@@ -98,7 +99,7 @@ CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H; "
 CMD="${CMD}[app_id=\"kos-cal-pixel\"] move absolute position $CAL_X $CAL_Y; "
 CMD="${CMD}[app_id=\"kos-cal-pixel\"] resize set 420 380"
 if [ "$CUR_WS" != "1:home" ]; then
-    CMD="$CMD; workspace \"$CUR_WS\""
+    CMD="$CMD; workspace \"$CUR_WS_ESC\""
 fi
 swaymsg "$CMD" >/dev/null 2>&1
 

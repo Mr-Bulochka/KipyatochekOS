@@ -4,7 +4,7 @@
 # ==============================================================================
 # Шаблон не должен встречаться в имени этого скрипта, иначе pkill -f убьёт
 # сам kos-games-toggle. Ищем окно foot с app_id=kos-games.
-MENU_PAT='foot .*-a kos-games'
+MENU_PAT='^foot .*-a kos-games '
 
 if pgrep -f "$MENU_PAT" >/dev/null 2>&1; then
     pkill -f "$MENU_PAT" 2>/dev/null

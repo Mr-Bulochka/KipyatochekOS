@@ -30,7 +30,10 @@ cleanup() {
     stty sane 2>/dev/null
     printf '\033[?25h\033[2J\033[H'
 }
-trap cleanup INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Неблокирующий ввод
 stty -icanon -echo min 0 time 0 2>/dev/null
@@ -186,6 +189,7 @@ while :; do
 
     key=""
     key=$(/usr/bin/kos-readkey)
+    [ -z "$key" ] && break
 
     case "$key" in
         1) view=home;     msg="Дом" ;;
@@ -211,5 +215,3 @@ while :; do
 
     sleep 0.15
 done
-
-cleanup

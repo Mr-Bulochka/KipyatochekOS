@@ -11,6 +11,13 @@
 
 export TERM=xterm-256color
 printf '\033[?25l'
+cleanup() {
+    printf '\033[0m\033[?25h\033[?7h'
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 . /usr/bin/kos-icons
 
 # Цвета — из /run/kos/theme.env (см. kos-theme-env).
@@ -100,6 +107,6 @@ while :; do
         8) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-settings >/dev/null 2>&1 & ;;
         9) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-install >/dev/null 2>&1 & ;;
         0) setsid swaynag -t warning -m 'Выйти из kOS в консоль?' -B 'Да, выйти' 'swaymsg exit' >/dev/null 2>&1 & ;;
-        q) exit 0 ;;
+        ""|q) exit 0 ;;
     esac
 done

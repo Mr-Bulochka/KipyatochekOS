@@ -21,12 +21,24 @@ KOS_READKEY="${KOS_READKEY:-/usr/bin/kos-readkey}"
 KOS_CLI="${KOS_CLI:-/usr/bin/kos}"
 KOS_DAYNIGHT="${KOS_DAYNIGHT:-/usr/bin/kos-daynight}"
 
+# Запуск без терминала (например, из ярлыка рабочего стола) — откроем себя
+# в окне kos-term, иначе TUI некуда рисовать и неоткуда читать клавиши.
+if [ ! -t 1 ] && [ "$KOS_READKEY" = "/usr/bin/kos-readkey" ] &&
+   [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
+    exec /usr/bin/kos-term -e /usr/bin/kos-settings "$@"
+fi
+
 reveal=0
 msg=""
 theme_msg=""
 
-# Сбросить цвета терминала при выходе.
-trap 'printf "\033[0m"' 0
+cleanup() {
+    printf '\033[0m'
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # ------------------------------------------------------------------------------
 # Общие помощники.
@@ -190,8 +202,11 @@ theme_mode_menu() {
                     3) m=night ;;
                     4) m=off ;;
                 esac
-                out=$(daynight mode "$m" 2>&1)
-                theme_msg="Режим: $m. $out"
+                if out=$(daynight mode "$m" 2>&1); then
+                    theme_msg="Режим: $m. $out"
+                else
+                    theme_msg="Не удалось: $out"
+                fi
                 return
                 ;;
             q|Q|"") return ;;
@@ -488,7 +503,7 @@ secret_section() {
                     /usr/bin/kos-doom-set on
                 fi
                 ;;
-            q|"") return ;;
+            q|Q|"") return ;;
         esac
     done
 }
@@ -550,6 +565,6 @@ while :; do
             ;;
         7) /usr/bin/kos-install ;;
         k|K) reveal=1 ;;
-        q) exit 0 ;;
+        q|Q|"") exit 0 ;;
     esac
 done

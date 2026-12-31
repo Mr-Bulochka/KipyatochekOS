@@ -51,7 +51,7 @@ while :; do
     printf '\n  [s] СУПЕР-пресет\n  [q] назад\n\n  > '
     k=$(/usr/bin/kos-readkey)
     case "$k" in
-        q) exit 0 ;;
+        ""|q|Q) exit 0 ;;
         s) kos preset super; printf '\n\n  Enter...'; read x ;;
         [1-9])
             name=$(preset_name_at "$k")

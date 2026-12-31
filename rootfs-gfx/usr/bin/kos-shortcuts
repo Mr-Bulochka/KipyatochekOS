@@ -64,13 +64,23 @@ app_field() { # $1 id, $2 ключ -> APP_FIELD
 }
 
 state_on() { # $1 — имя флага пасхалки (solitaire, doom)
+    case "$1" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
     if [ "$1" = "doom" ] && [ -x /usr/bin/kos-doom-enabled ]; then
         /usr/bin/kos-doom-enabled
         return $?
     fi
     f="$RUN_DIR/$1"
     [ -f "$f" ] || f="/persist/$1"
-    [ "$(cat "$f" 2>/dev/null)" = "on" ]
+    [ "$(cat "$f" 2>/dev/null | tr -d '\r')" = "on" ]
+}
+
+valid_item_path() {
+    case "$1" in
+        ''|*,*|*[[:cntrl:]]*) return 1 ;;
+    esac
+    return 0
 }
 
 app_visible() { # $1 id
@@ -97,17 +107,18 @@ normalize_item() { # $1 -> NORM_ITEM
             ;;
         dir:*)
             p=${raw#dir:}
-            [ -n "$p" ] || return 1
+            valid_item_path "$p" || return 1
             NORM_ITEM="dir:$p"
             return 0
             ;;
         file:*)
             p=${raw#file:}
-            [ -n "$p" ] || return 1
+            valid_item_path "$p" || return 1
             NORM_ITEM="file:$p"
             return 0
             ;;
         */*)
+            valid_item_path "$raw" || return 1
             if [ -d "$raw" ]; then NORM_ITEM="dir:$raw"; return 0; fi
             if [ -e "$raw" ]; then NORM_ITEM="file:$raw"; return 0; fi
             return 1
@@ -174,6 +185,9 @@ item_icon() { # $1 элемент -> ITEM_ICON (имя файла в /usr/share/
             esac
             ;;
     esac
+    case "$ITEM_ICON" in
+        ''|*[!A-Za-z0-9_-]*) ITEM_ICON=app ;;
+    esac
     if [ -d "$ICONS_DIR" ] && [ ! -f "$ICONS_DIR/32/$ITEM_ICON.xpm" ]; then
         ITEM_ICON=app
     fi
@@ -223,17 +237,24 @@ EOF
 }
 
 conf_write() { # $1 taskbar $2 desktop
-    mkdir -p "$(dirname "$USER_CONF")" 2>/dev/null
+    mkdir -p "$(dirname "$USER_CONF")" 2>/dev/null || return 1
     tmp="$USER_CONF.tmp.$$"
-    {
+    if ! {
         echo "# kOS — ярлыки: что закреплено на нижнем таскбаре и на рабочем столе."
         echo "# Меняйте через: kos shortcut add taskbar|desktop <приложение или путь>"
         echo "# или в настройках. Приложения: /usr/share/kos/apps/<id>.desktop."
         echo "taskbar=$1"
         echo "desktop=$2"
-    } > "$tmp"
-    mv "$tmp" "$USER_CONF"
+    } > "$tmp" 2>/dev/null; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$USER_CONF" 2>/dev/null; then
+        rm -f -- "$tmp"
+        return 1
+    fi
     sync 2>/dev/null || true
+    return 0
 }
 
 filter_items() { # $1 список через запятую -> FILTERED (только видимые, без повторов)
@@ -283,13 +304,40 @@ render() {
     URGENT="#d37e60"
     theme_file="${KOS_THEME_RUN:-$RUN_DIR}/theme.env"
     if [ -f "$theme_file" ]; then
-        . "$theme_file"
-        BG=${KOS_BG:-$BG}; BG_DEEP=${KOS_BG_DEEP:-$BG_DEEP}
-        PANEL=${KOS_PANEL:-$PANEL}; PANEL_ALT=${KOS_PANEL_ALT:-$PANEL_ALT}
-        BORDER=${KOS_BORDER:-$BORDER}; BORDER_HI=${KOS_BORDER_HI:-$BORDER_HI}
-        ACCENT=${KOS_ACCENT:-$ACCENT}; ACCENT2=${KOS_ACCENT2:-$ACCENT2}
-        TEXT=${KOS_TEXT:-$TEXT}; TEXT_BRIGHT=${KOS_TEXT_BRIGHT:-$TEXT_BRIGHT}
-        MUTED=${KOS_MUTED:-$MUTED}; DIM=${KOS_DIM:-$DIM}; URGENT=${KOS_URGENT:-$URGENT}
+        _cr=$(printf '\r')
+        while IFS= read -r _tline || [ -n "$_tline" ]; do
+            _tline=${_tline%"$_cr"}
+            case "$_tline" in
+                KOS_*=*) ;;
+                *) continue ;;
+            esac
+            _tkey=${_tline%%=*}
+            _tval=${_tline#*=}
+            case "$_tkey" in
+                *[!A-Z0-9_]*) continue ;;
+            esac
+            case "$_tval" in
+                \'*\') _tval=${_tval#\'}; _tval=${_tval%\'} ;;
+                \"*\") _tval=${_tval#\"}; _tval=${_tval%\"} ;;
+            esac
+            [ -n "$_tval" ] || continue
+            case "$_tkey" in
+                KOS_BG) BG=$_tval ;;
+                KOS_BG_DEEP) BG_DEEP=$_tval ;;
+                KOS_PANEL) PANEL=$_tval ;;
+                KOS_PANEL_ALT) PANEL_ALT=$_tval ;;
+                KOS_BORDER) BORDER=$_tval ;;
+                KOS_BORDER_HI) BORDER_HI=$_tval ;;
+                KOS_ACCENT) ACCENT=$_tval ;;
+                KOS_ACCENT2) ACCENT2=$_tval ;;
+                KOS_TEXT) TEXT=$_tval ;;
+                KOS_TEXT_BRIGHT) TEXT_BRIGHT=$_tval ;;
+                KOS_MUTED) MUTED=$_tval ;;
+                KOS_DIM) DIM=$_tval ;;
+                KOS_URGENT) URGENT=$_tval ;;
+            esac
+        done < "$theme_file"
+        unset _cr _tline _tkey _tval
     fi
 
     conf_read
@@ -303,10 +351,16 @@ render() {
     mods_file="$out_dir/bottom.mods.$$"
     body_file="$out_dir/bottom.body.$$"
     sel_file="$out_dir/bottom.sel.$$"
-    : > "$mods_file"
-    : > "$body_file"
-    : > "$sel_file"
-    : > "$out_dir/bottom.icons.$$"
+    cleanup_render_tmp() {
+        rm -f -- "$mods_file" "$body_file" "$sel_file" "$out_dir/bottom.icons.$$" \
+            "$out_dir/bottom.json.tmp.$$" "$out_dir/bottom.css.tmp.$$" 2>/dev/null
+    }
+    if ! : > "$mods_file" 2>/dev/null || ! : > "$body_file" 2>/dev/null || \
+       ! : > "$sel_file" 2>/dev/null || ! : > "$out_dir/bottom.icons.$$" 2>/dev/null; then
+        cleanup_render_tmp
+        echo "Не удалось записать файлы таскбара в $out_dir" >&2
+        return 1
+    fi
 
     n=0
     old_ifs=$IFS
@@ -334,7 +388,7 @@ render() {
 
     mods=$(cat "$mods_file")
     [ -n "$mods" ] && mods=", $mods"
-    {
+    if ! {
         echo "{"
         echo '  "layer": "top",'
         echo '  "position": "bottom",'
@@ -355,10 +409,18 @@ render() {
         printf '    "on-click": "swaymsg -- workspace 1:home"\n'
         echo '  }'
         echo "}"
-    } > "$out_dir/bottom.json.tmp.$$"
-    mv "$out_dir/bottom.json.tmp.$$" "$out_dir/bottom.json"
+    } > "$out_dir/bottom.json.tmp.$$" 2>/dev/null; then
+        cleanup_render_tmp
+        echo "Не удалось записать $out_dir/bottom.json" >&2
+        return 1
+    fi
+    if ! mv "$out_dir/bottom.json.tmp.$$" "$out_dir/bottom.json" 2>/dev/null; then
+        cleanup_render_tmp
+        echo "Не удалось записать $out_dir/bottom.json" >&2
+        return 1
+    fi
 
-    {
+    if ! {
         cat <<EOF
 /* kOS — нижний таскбар (пиксельные иконки). Собирает kos-shortcuts render. */
 * {
@@ -430,10 +492,18 @@ EOF
     border-color: $BORDER_HI;
 }
 EOF
-    } > "$out_dir/bottom.css.tmp.$$"
-    mv "$out_dir/bottom.css.tmp.$$" "$out_dir/bottom.css"
+    } > "$out_dir/bottom.css.tmp.$$" 2>/dev/null; then
+        cleanup_render_tmp
+        echo "Не удалось записать $out_dir/bottom.css" >&2
+        return 1
+    fi
+    if ! mv "$out_dir/bottom.css.tmp.$$" "$out_dir/bottom.css" 2>/dev/null; then
+        cleanup_render_tmp
+        echo "Не удалось записать $out_dir/bottom.css" >&2
+        return 1
+    fi
 
-    rm -f "$mods_file" "$body_file" "$sel_file" "$out_dir/bottom.icons.$$"
+    rm -f -- "$mods_file" "$body_file" "$sel_file" "$out_dir/bottom.icons.$$"
 
     if [ -z "$KOS_SHORTCUTS_NO_RELOAD" ]; then
         # Перезагружаем только нижний таскбар: верхняя панель и сайдбар не
@@ -516,8 +586,12 @@ cmd_change() { # $1 add|remove|toggle, $2 taskbar|desktop, $3 что
             if list_has "$cur" "$item"; then raw_remove "$cur" "$item"; new=$RESULT; act=remove; else raw_add "$cur" "$item"; new=$RESULT; act=add; fi
             ;;
     esac
-    if [ "$where" = "taskbar" ]; then conf_write "$new" "$other"; else conf_write "$other" "$new"; fi
-    render
+    if [ "$where" = "taskbar" ]; then
+        conf_write "$new" "$other" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
+    else
+        conf_write "$other" "$new" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
+    fi
+    render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
     if [ "$act" = "add" ]; then
         echo "Закреплено ($where): $disp"
     else
@@ -532,8 +606,8 @@ case "$1" in
     icon) item_icon "$2"; echo "$ITEM_ICON" ;;
     name) item_name "$2"; echo "$ITEM_NAME" ;;
     reset)
-        conf_write "$DEFAULT_TASKBAR" "$DEFAULT_DESKTOP"
-        render
+        conf_write "$DEFAULT_TASKBAR" "$DEFAULT_DESKTOP" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
+        render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
         echo "Ярлыки сброшены к набору по умолчанию"
         ;;
     render) render "$2" ;;

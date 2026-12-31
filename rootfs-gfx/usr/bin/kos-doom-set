@@ -13,10 +13,16 @@ case "$1" in
 esac
 
 if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
-    echo "$1" > /persist/doom
+    if ! printf '%s\n' "$1" > /persist/doom 2>/dev/null; then
+        echo "kos-doom-set: не удалось записать /persist/doom" >&2
+        exit 1
+    fi
 else
-    mkdir -p /run/kos
-    echo "$1" > /run/kos/doom
+    mkdir -p /run/kos 2>/dev/null
+    if ! printf '%s\n' "$1" > /run/kos/doom 2>/dev/null; then
+        echo "kos-doom-set: не удалось записать /run/kos/doom" >&2
+        exit 1
+    fi
 fi
 sync
 

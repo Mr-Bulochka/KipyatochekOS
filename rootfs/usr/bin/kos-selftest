@@ -21,13 +21,28 @@ echo "chromium:       $(command -v chromium || echo no)"
 echo "gpu:            $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
 echo "input:          $(ls /dev/input 2>/dev/null | tr '\n' ' ')"
 
-date +%s > /persist/.selftest 2>/dev/null
-sync
-echo "marker-after:   $(cat /persist/.selftest 2>/dev/null || echo -)"
+persist_ok=0
+mountpoint -q /persist 2>/dev/null && persist_ok=1
+if [ "$persist_ok" = "1" ]; then
+    date +%s > /persist/.selftest 2>/dev/null
+    sync
+fi
+marker_after=$(cat /persist/.selftest 2>/dev/null)
+[ -n "$marker_after" ] || marker_after="-"
+echo "marker-after:   $marker_after"
 
 # Проверка записи темы на диск (потом возвращаем mint).
-kos theme dark >/dev/null 2>&1
-echo "theme-after:    $(cat /persist/theme 2>/dev/null || echo -)"
-kos preset apply mint >/dev/null 2>&1
-echo "theme-back:     $(cat /persist/theme 2>/dev/null || echo -)"
+if [ "$persist_ok" = "1" ]; then
+    kos theme dark >/dev/null 2>&1
+    theme_after=$(cat /persist/theme 2>/dev/null)
+    [ -n "$theme_after" ] || theme_after="-"
+    echo "theme-after:    $theme_after"
+    kos preset apply mint >/dev/null 2>&1
+    theme_back=$(cat /persist/theme 2>/dev/null)
+    [ -n "$theme_back" ] || theme_back="-"
+    echo "theme-back:     $theme_back"
+else
+    echo "theme-after:    -"
+    echo "theme-back:     -"
+fi
 echo "--- end selftest ---"
