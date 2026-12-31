@@ -47,6 +47,9 @@
   `±HHMM`, безопасное чтение и экранирование `theme.env`, сброс ключа,
   понятные коды выхода.
 - `kos-cal` (текстовый календарь): исправлены месяцы 01–09.
+- Версия в интерфейсе (`kos-desktop`, `kos-settings-pixel`, `kos-fetch`) теперь
+  читается из `/etc/kos/version`: alpha показывает `0.2.0-alpha`, бета —
+  `0.2.0-beta`.
 - Исправления окружения Waybar: `update-mime-database /usr/share/mime` в
   `init`, пакеты `glycin-loaders-all` и `mount` в `apkfetch.py`, `rbind`+
   `chroot` в `kos-session` — иконки и панели снова рисуются.
