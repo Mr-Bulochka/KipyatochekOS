@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -203,8 +203,21 @@ impl Default for Theme {
     }
 }
 
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn parse_hex(s: &str) -> Option<Rgb> {
-    let s = s.trim().trim_matches('"').trim_start_matches('#');
+    let s = unquote(s).trim().trim_start_matches('#');
     if s.len() != 6 || !s.is_ascii() {
         return None;
     }
@@ -215,7 +228,7 @@ fn parse_hex(s: &str) -> Option<Rgb> {
 }
 
 fn parse_night(v: &str) -> Option<bool> {
-    let v = v.trim().trim_matches('"');
+    let v = unquote(v);
     match v.to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" => Some(true),
         "false" | "no" | "off" => Some(false),
@@ -223,36 +236,41 @@ fn parse_night(v: &str) -> Option<bool> {
     }
 }
 
-fn load_theme() -> Theme {
+fn parse_theme(text: &str) -> Theme {
     let mut t = Theme::default();
-    if let Ok(text) = fs::read_to_string(THEME_ENV) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                match k.trim() {
-                    "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
-                    "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
-                    "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
-                    "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
-                    "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
-                    "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
-                    "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
-                    "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
-                    "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
-                    "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
-                    "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
-                    "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
-                    "KOS_NIGHT" => if let Some(n) = parse_night(v) { t.night = n },
-                    _ => {}
-                }
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
+                "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
+                "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
+                "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
+                "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
+                "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
+                "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
+                "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
+                "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
+                "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
+                "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
+                "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
+                "KOS_NIGHT" => if let Some(n) = parse_night(v) { t.night = n },
+                _ => {}
             }
         }
     }
     t
+}
+
+fn load_theme() -> Theme {
+    match fs::read_to_string(THEME_ENV) {
+        Ok(text) => parse_theme(&text),
+        Err(_) => Theme::default(),
+    }
 }
 
 // --- реестр приложений --------------------------------------------------------
@@ -284,13 +302,26 @@ fn app_field(text: &str, key: &str) -> String {
     String::new()
 }
 
+fn valid_flag_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn requires_ok(req: &str) -> bool {
     match req {
         "doom" => Command::new("/usr/bin/kos-doom-enabled")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false),
         other => {
+            if !valid_flag_name(other) {
+                return false;
+            }
             read_trim(&format!("/run/kos/{}", other)) == "on"
                 || read_trim(&format!("/persist/{}", other)) == "on"
         }
@@ -409,6 +440,22 @@ impl Fonts {
     }
 }
 
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.f20.is_null() {
+                TTF_CloseFont(self.f20);
+            }
+            if !self.f30.is_null() {
+                TTF_CloseFont(self.f30);
+            }
+            if self.inited {
+                TTF_Quit();
+            }
+        }
+    }
+}
+
 fn sanitize_icon(name: &str) -> &str {
     if name.is_empty()
         || !name
@@ -495,6 +542,16 @@ impl Icons {
         if name != "app" {
             let fallback = format!("{}/app.png", ICONS_DIR);
             self.draw_path(renderer, &fallback, x, y, size);
+        }
+    }
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        for (_, tex) in self.textures.drain() {
+            if !tex.is_null() {
+                unsafe { SDL_DestroyTexture(tex) };
+            }
         }
     }
 }
@@ -921,6 +978,42 @@ fn restore_sdl_env(saved: &[(&'static str, Option<OsString>)]) {
 }
 
 // --- цикл приложения ----------------------------------------------------------
+struct SdlGuard;
+
+impl Drop for SdlGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_Quit() };
+    }
+}
+
+struct ImgGuard {
+    inited: bool,
+}
+
+impl Drop for ImgGuard {
+    fn drop(&mut self) {
+        if self.inited {
+            unsafe { IMG_Quit() };
+        }
+    }
+}
+
+struct WindowGuard(*mut c_void);
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyWindow(self.0) };
+    }
+}
+
+struct RendererGuard(*mut c_void);
+
+impl Drop for RendererGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyRenderer(self.0) };
+    }
+}
+
 fn run(saved_env: &[(&'static str, Option<OsString>)]) -> Result<(), String> {
     // Имя приложения для Wayland (app_id окна в Sway) и X11.
     for (k, v) in [
@@ -935,12 +1028,12 @@ fn run(saved_env: &[(&'static str, Option<OsString>)]) -> Result<(), String> {
         }
     }
 
-    unsafe {
-        if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
-            return Err(format!("SDL_Init: {}", sdl_error()));
-        }
-        let _ = IMG_Init(IMG_INIT_PNG);
+    if unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) } != 0 {
+        return Err(format!("SDL_Init: {}", sdl_error()));
     }
+    let _sdl = SdlGuard;
+    let img_inited = unsafe { IMG_Init(IMG_INIT_PNG) } != 0;
+    let _img = ImgGuard { inited: img_inited };
 
     let fonts = Fonts::open();
 
@@ -958,16 +1051,15 @@ fn run(saved_env: &[(&'static str, Option<OsString>)]) -> Result<(), String> {
     if window.is_null() {
         return Err(format!("окно не создано: {}", sdl_error()));
     }
+    let _window = WindowGuard(window);
     let mut renderer = unsafe { SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) };
     if renderer.is_null() {
         renderer = unsafe { SDL_CreateRenderer(window, -1, 0) };
     }
     if renderer.is_null() {
-        unsafe {
-            SDL_DestroyWindow(window);
-        }
         return Err(format!("рендерер не создан: {}", sdl_error()));
     }
+    let _renderer = RendererGuard(renderer);
     unsafe {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
@@ -1112,36 +1204,15 @@ fn run(saved_env: &[(&'static str, Option<OsString>)]) -> Result<(), String> {
         }
     }
 
-    for tex in icons.textures.values() {
-        unsafe {
-            SDL_DestroyTexture(*tex);
-        }
-    }
-    if !fonts.f20.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f20);
-        }
-    }
-    if !fonts.f30.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f30);
-        }
-    }
-    if fonts.inited {
-        unsafe {
-            TTF_Quit();
-        }
-    }
-    unsafe {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        IMG_Quit();
-        SDL_Quit();
-    }
     Ok(())
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-menu-pixel — пиксельное меню приложений (SDL2)");
+        println!("Управление: стрелки/WASD/мышь — выбор, Enter/ЛКМ/1..9 — запуск, Esc/ПКМ — закрыть");
+        return;
+    }
     // В kOS окно рисует Wayland (Sway). Если драйвер не задан, выбираем по
     // окружению. SDL_VIDEO_WAYLAND_WMCLASS (и SDL_APP_NAME для sdl2-compat)
     // задают app_id=kos-menu для Sway. Исходное окружение вернём после
@@ -1159,5 +1230,133 @@ fn main() {
     if let Err(e) = run(&saved_env) {
         eprintln!("kos-menu: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_field_reads_trimmed_values_and_skips_comments() {
+        let text = "# comment\n[Desktop Entry]\nName = kOS Files \nIcon=files\nHidden=true\n";
+        assert_eq!(app_field(text, "Name"), "kOS Files");
+        assert_eq!(app_field(text, "Icon"), "files");
+        assert_eq!(app_field(text, "Hidden"), "true");
+        assert_eq!(app_field(text, "Missing"), "");
+    }
+
+    #[test]
+    fn sanitize_icon_rejects_path_traversal() {
+        assert_eq!(sanitize_icon("files"), "files");
+        assert_eq!(sanitize_icon("app-2_x"), "app-2_x");
+        assert_eq!(sanitize_icon("../secret"), "app");
+        assert_eq!(sanitize_icon("a/b"), "app");
+        assert_eq!(sanitize_icon("a.png"), "app");
+        assert_eq!(sanitize_icon(""), "app");
+    }
+
+    #[test]
+    fn flag_names_are_restricted() {
+        assert!(valid_flag_name("doom"));
+        assert!(valid_flag_name("solitaire-2_x"));
+        assert!(!valid_flag_name(""));
+        assert!(!valid_flag_name("../doom"));
+        assert!(!valid_flag_name("a b"));
+        assert!(!valid_flag_name("a/b"));
+    }
+
+    #[test]
+    fn theme_parsing_supports_quotes_and_night_threshold() {
+        let t = parse_theme(
+            "KOS_BG=\"#010203\"\nKOS_ACCENT='#a0b0c0'\nKOS_NIGHT=700\nKOS_MUTED=bad\n",
+        );
+        assert_eq!(t.bg, (1, 2, 3));
+        assert_eq!(t.accent, (0xa0, 0xb0, 0xc0));
+        assert!(t.night);
+        assert_eq!(t.muted, Theme::default().muted);
+        assert!(!parse_theme("KOS_NIGHT=499").night);
+        assert!(parse_theme("KOS_NIGHT=true").night);
+        assert_eq!(parse_hex("\"#ffffff\""), Some((255, 255, 255)));
+        assert_eq!(parse_hex("#12345"), None);
+    }
+
+    #[test]
+    fn layout_centers_tiles_and_fits_default_apps() {
+        let l = compute_layout(340, 420, 10);
+        assert_eq!(l.rows, 5);
+        assert!(l.tile_h >= TILE_MIN_H && l.tile_h <= TILE_MAX_H);
+        assert!(l.y0 >= 2 + HEADER_H + 2 + 4);
+        let (x0, y0, w, h) = cell_rect(&l, 0);
+        assert_eq!((x0, y0), (MARGIN_X, l.y0));
+        assert_eq!((w, h), (l.tile_w, l.tile_h));
+        let (x1, y1, _, _) = cell_rect(&l, 1);
+        assert_eq!(x1, MARGIN_X + l.tile_w + COL_GAP);
+        assert_eq!(y1, l.y0);
+        let (x2, y2, _, _) = cell_rect(&l, 2);
+        assert_eq!(x2, MARGIN_X);
+        assert_eq!(y2, l.y0 + l.tile_h + ROW_GAP);
+    }
+
+    #[test]
+    fn empty_menu_layout_has_one_row_and_no_crash() {
+        let l = compute_layout(340, 420, 0);
+        assert_eq!(l.rows, 1);
+        assert!(hit_test(&l, 0, 20, 60).is_none());
+    }
+
+    #[test]
+    fn hit_test_checks_tiles_and_gaps() {
+        let l = compute_layout(340, 420, 10);
+        let (x, y, w, h) = cell_rect(&l, 0);
+        assert_eq!(hit_test(&l, 10, x + 1, y + 1), Some(0));
+        assert_eq!(hit_test(&l, 10, x + w - 1, y + h - 1), Some(0));
+        let (x1, y1, _, _) = cell_rect(&l, 1);
+        assert_eq!(hit_test(&l, 10, x1 + 1, y1 + 1), Some(1));
+        assert_eq!(hit_test(&l, 10, x + w + COL_GAP / 2, y + 1), None);
+        assert_eq!(hit_test(&l, 10, x, y + h + ROW_GAP / 2), None);
+        assert_eq!(hit_test(&l, 10, x, y - 1), None);
+        assert_eq!(hit_test(&l, 10, x - 1, y), None);
+        let (xl, yl, _, _) = cell_rect(&l, 9);
+        assert_eq!(hit_test(&l, 10, xl + 1, yl + 1), Some(9));
+        assert_eq!(hit_test(&l, 9, xl + 1, yl + 1), None);
+    }
+
+    #[test]
+    fn move_selection_handles_edges_and_axis_moves() {
+        assert_eq!(move_selection(None, 0, 1, 0), None);
+        assert_eq!(move_selection(None, 5, 1, 0), Some(0));
+        assert_eq!(move_selection(None, 5, 0, -1), Some(4));
+        assert_eq!(move_selection(None, 5, -1, 0), Some(4));
+        assert_eq!(move_selection(Some(0), 5, 1, 0), Some(1));
+        assert_eq!(move_selection(Some(4), 5, 1, 0), Some(4));
+        assert_eq!(move_selection(Some(0), 5, 0, 1), Some(2));
+        assert_eq!(move_selection(Some(3), 5, 0, -1), Some(1));
+        assert_eq!(move_selection(Some(4), 5, 0, 1), Some(4));
+        assert_eq!(move_selection(Some(5), 5, 0, 1), Some(0));
+    }
+
+    #[test]
+    fn keyboard_navigation_maps_arrows_wasd_and_russian_layout() {
+        assert_eq!(nav_key(SDLK_UP), Some((0, -1)));
+        assert_eq!(nav_key('w' as i32), Some((0, -1)));
+        assert_eq!(nav_key('ц' as i32), Some((0, -1)));
+        assert_eq!(nav_key('S' as i32), Some((0, 1)));
+        assert_eq!(nav_key('ы' as i32), Some((0, 1)));
+        assert_eq!(nav_key('a' as i32), Some((-1, 0)));
+        assert_eq!(nav_key('ф' as i32), Some((-1, 0)));
+        assert_eq!(nav_key('d' as i32), Some((1, 0)));
+        assert_eq!(nav_key('в' as i32), Some((1, 0)));
+        assert_eq!(nav_key('x' as i32), None);
+    }
+
+    #[test]
+    fn digits_map_regular_and_keypad_without_zero() {
+        assert_eq!(digit_of('1' as i32), Some(1));
+        assert_eq!(digit_of('9' as i32), Some(9));
+        assert_eq!(digit_of('0' as i32), None);
+        assert_eq!(digit_of(0x4000_0059), Some(1));
+        assert_eq!(digit_of(0x4000_0061), Some(9));
+        assert_eq!(digit_of(0x4000_0058), None);
     }
 }

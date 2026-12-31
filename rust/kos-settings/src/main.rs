@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
@@ -240,8 +240,21 @@ impl Default for Theme {
     }
 }
 
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn parse_hex(s: &str) -> Option<Rgb> {
-    let s = s.trim().trim_matches('"').trim_start_matches('#');
+    let s = unquote(s).trim().trim_start_matches('#');
     if s.len() != 6 || !s.is_ascii() {
         return None;
     }
@@ -251,47 +264,55 @@ fn parse_hex(s: &str) -> Option<Rgb> {
     Some((r, g, b))
 }
 
-fn load_theme() -> Theme {
+fn parse_night_value(v: &str) -> i32 {
+    let v = unquote(v);
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => 1000,
+        "false" | "no" | "off" => 0,
+        _ => v.parse::<i32>().unwrap_or(0).clamp(0, 1000),
+    }
+}
+
+fn parse_theme(text: &str) -> Theme {
     let mut t = Theme::default();
-    if let Ok(text) = fs::read_to_string(THEME_ENV) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                match k.trim() {
-                    "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
-                    "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
-                    "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
-                    "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
-                    "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
-                    "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
-                    "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
-                    "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
-                    "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
-                    "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
-                    "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
-                    "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
-                    "KOS_URGENT" => if let Some(c) = parse_hex(v) { t.urgent = c },
-                    "KOS_MODE" => t.mode = v.trim_matches('"').to_string(),
-                    "KOS_PHASE" => t.phase = v.trim_matches('"').to_string(),
-                    "KOS_HOUR" => t.hour = v.trim_matches('"').to_string(),
-                    "KOS_MIN" => t.min = v.trim_matches('"').to_string(),
-                    "KOS_NIGHT" => {
-                        t.night = v
-                            .trim_matches('"')
-                            .parse::<i32>()
-                            .unwrap_or(0)
-                            .clamp(0, 1000);
-                    }
-                    _ => {}
-                }
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
+                "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
+                "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
+                "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
+                "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
+                "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
+                "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
+                "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
+                "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
+                "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
+                "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
+                "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
+                "KOS_URGENT" => if let Some(c) = parse_hex(v) { t.urgent = c },
+                "KOS_MODE" => t.mode = unquote(v).to_string(),
+                "KOS_PHASE" => t.phase = unquote(v).to_string(),
+                "KOS_HOUR" => t.hour = unquote(v).to_string(),
+                "KOS_MIN" => t.min = unquote(v).to_string(),
+                "KOS_NIGHT" => t.night = parse_night_value(v),
+                _ => {}
             }
         }
     }
     t
+}
+
+fn load_theme() -> Theme {
+    match fs::read_to_string(THEME_ENV) {
+        Ok(text) => parse_theme(&text),
+        Err(_) => Theme::default(),
+    }
 }
 
 fn mode_ru(m: &str) -> &'static str {
@@ -374,6 +395,22 @@ impl Fonts {
     }
 }
 
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.f20.is_null() {
+                TTF_CloseFont(self.f20);
+            }
+            if !self.f40.is_null() {
+                TTF_CloseFont(self.f40);
+            }
+            if self.inited {
+                TTF_Quit();
+            }
+        }
+    }
+}
+
 fn sanitize_icon(name: &str) -> &str {
     if name.is_empty()
         || !name
@@ -440,8 +477,10 @@ impl Icons {
             self.draw_path(renderer, &fb, x, y, size);
         }
     }
+}
 
-    fn destroy(&mut self) {
+impl Drop for Icons {
+    fn drop(&mut self) {
         for (_, tex) in self.textures.drain() {
             if !tex.is_null() {
                 unsafe {
@@ -505,33 +544,73 @@ fn run_tool(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn load_shortcuts() -> Vec<AppEntry> {
-    let mut apps = Vec::new();
-    let out = match Command::new(SHORTCUTS).arg("list").output() {
-        Ok(o) if o.status.success() => o,
-        _ => return apps,
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let parts: Vec<&str> = line.split('|').collect();
-        if parts.len() < 5 {
-            continue;
+fn run_tool_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+    let program_owned = program.to_string();
+    let args_owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let arg_refs: Vec<&str> = args_owned.iter().map(String::as_str).collect();
+        let _ = tx.send(run_tool(&program_owned, &arg_refs));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("{} не ответил вовремя", program)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(format!("{} завершился аварийно", program))
         }
-        let id = parts[0].trim();
+    }
+}
+
+fn tool_succeeds(program: &str, timeout: Duration) -> bool {
+    let program_owned = program.to_string();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let ok = Command::new(&program_owned)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = tx.send(ok);
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
+fn parse_shortcuts_list(text: &str) -> Vec<AppEntry> {
+    let mut apps = Vec::new();
+    for line in text.lines() {
+        let mut right = line.rsplitn(4, '|');
+        let (Some(desktop), Some(taskbar), Some(icon), Some(id_name)) =
+            (right.next(), right.next(), right.next(), right.next())
+        else {
+            continue;
+        };
+        let Some((id, name)) = id_name.split_once('|') else {
+            continue;
+        };
+        let id = id.trim();
         if id.is_empty() {
             continue;
         }
-        let name = parts[1].trim();
-        let icon = parts[2].trim();
+        let name = name.trim();
+        let icon = icon.trim();
         apps.push(AppEntry {
             id: id.to_string(),
             name: if name.is_empty() { id.to_string() } else { name.to_string() },
             icon: if icon.is_empty() { "app".to_string() } else { icon.to_string() },
-            taskbar: parts[3].trim() == "1",
-            desktop: parts[4].trim() == "1",
+            taskbar: taskbar.trim() == "1",
+            desktop: desktop.trim() == "1",
         });
     }
     apps
+}
+
+fn load_shortcuts() -> Vec<AppEntry> {
+    match run_tool_timeout(SHORTCUTS, &["list"], Duration::from_secs(5)) {
+        Ok(text) => parse_shortcuts_list(&text),
+        Err(_) => Vec::new(),
+    }
 }
 
 fn solitaire_on() -> bool {
@@ -543,10 +622,7 @@ fn solitaire_on() -> bool {
 }
 
 fn doom_on() -> bool {
-    Command::new(DOOM_ENABLED)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    tool_succeeds(DOOM_ENABLED, Duration::from_secs(3))
 }
 
 fn load_eggs() -> EggsState {
@@ -578,11 +654,7 @@ fn read_kernel() -> String {
     }
 }
 
-fn read_mem() -> String {
-    let text = match fs::read_to_string("/proc/meminfo") {
-        Ok(t) => t,
-        Err(_) => return "нет данных".to_string(),
-    };
+fn parse_meminfo(text: &str) -> String {
     let mut total_kb: u64 = 0;
     let mut avail_kb: u64 = 0;
     let mut free_kb: u64 = 0;
@@ -605,10 +677,17 @@ fn read_mem() -> String {
         return "нет данных".to_string();
     }
     if avail_kb == 0 {
-        avail_kb = free_kb + buffers_kb + cached_kb;
+        avail_kb = free_kb.saturating_add(buffers_kb).saturating_add(cached_kb);
     }
     let used_kb = total_kb.saturating_sub(avail_kb);
     format!("{} из {} МиБ", used_kb / 1024, total_kb / 1024)
+}
+
+fn read_mem() -> String {
+    match fs::read_to_string("/proc/meminfo") {
+        Ok(text) => parse_meminfo(&text),
+        Err(_) => "нет данных".to_string(),
+    }
 }
 
 fn format_uptime(secs: u64) -> String {
@@ -759,7 +838,7 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hot {
     None,
     Menu(usize),
@@ -891,7 +970,7 @@ fn max_scroll(l: &Layout, count: usize) -> i32 {
     }
     let n = count as i32;
     let total = n * l.row_h + (n - 1) * l.row_gap;
-    let view = l.list_bottom - l.list_top;
+    let view = (l.list_bottom - l.list_top).max(0);
     (total - view).max(0)
 }
 
@@ -967,6 +1046,7 @@ struct State {
     last_info_check: Instant,
     mode_rx: Option<Receiver<Result<String, String>>>,
     mode_label: &'static str,
+    mode_started: Instant,
 }
 
 impl State {
@@ -988,6 +1068,7 @@ impl State {
             last_info_check: Instant::now(),
             mode_rx: None,
             mode_label: "",
+            mode_started: Instant::now(),
         }
     }
 
@@ -1042,6 +1123,7 @@ impl State {
         });
         self.mode_rx = Some(rx);
         self.mode_label = label;
+        self.mode_started = Instant::now();
         self.notice = "Применяется...".to_string();
         self.notice_ok = true;
     }
@@ -1050,7 +1132,13 @@ impl State {
         let outcome = match &self.mode_rx {
             Some(rx) => match rx.try_recv() {
                 Ok(res) => Some(Some(res)),
-                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Empty) => {
+                    if self.mode_started.elapsed() > Duration::from_secs(15) {
+                        Some(None)
+                    } else {
+                        None
+                    }
+                }
                 Err(TryRecvError::Disconnected) => Some(None),
             },
             None => None,
@@ -1086,7 +1174,11 @@ impl State {
         let where_ru = if which == 0 { "таскбар" } else { "стол" };
         let was = if which == 0 { app.taskbar } else { app.desktop };
         let item = format!("app:{}", app.id);
-        match run_tool(SHORTCUTS, &["toggle", where_arg, &item]) {
+        match run_tool_timeout(
+            SHORTCUTS,
+            &["toggle", where_arg, &item],
+            Duration::from_secs(8),
+        ) {
             Ok(_) => {
                 self.notice = if was {
                     format!("Откреплено ({}): {}", where_ru, app.name)
@@ -1106,7 +1198,7 @@ impl State {
     }
 
     fn reset_shortcuts(&mut self, l: &Layout) {
-        match run_tool(SHORTCUTS, &["reset"]) {
+        match run_tool_timeout(SHORTCUTS, &["reset"], Duration::from_secs(8)) {
             Ok(out) => {
                 self.notice = if out.is_empty() {
                     "Ярлыки сброшены к набору по умолчанию".to_string()
@@ -1128,7 +1220,7 @@ impl State {
 
     fn toggle_egg(&mut self, idx: usize, l: &Layout) {
         if idx == 0 {
-            match run_tool(SOLITAIRE_TOGGLE, &[]) {
+            match run_tool_timeout(SOLITAIRE_TOGGLE, &[], Duration::from_secs(8)) {
                 Ok(out) => {
                     self.notice = if out.is_empty() {
                         "Косынка переключена".to_string()
@@ -1144,7 +1236,7 @@ impl State {
             }
         } else {
             let target = if doom_on() { "off" } else { "on" };
-            match run_tool(DOOM_SET, &[target]) {
+            match run_tool_timeout(DOOM_SET, &[target], Duration::from_secs(8)) {
                 Ok(_) => {
                     self.notice = if target == "on" {
                         "Doom: включён".to_string()
@@ -1732,7 +1824,7 @@ fn draw_shortcuts(
         x: CONTENT_X,
         y: l.list_top,
         w: content_w(l),
-        h: l.list_bottom - l.list_top,
+        h: (l.list_bottom - l.list_top).max(0),
     };
     unsafe {
         SDL_RenderSetClipRect(renderer, &view);
@@ -1793,14 +1885,18 @@ fn draw_shortcuts(
     }
 
     let ms = max_scroll(l, st.apps.len());
-    if ms > 0 && !st.apps.is_empty() {
+    let track_h = l.list_bottom - l.list_top;
+    if ms > 0 && !st.apps.is_empty() && track_h > 0 {
         let track_x = l.sw - 9;
         let track_y = l.list_top;
-        let track_h = l.list_bottom - l.list_top;
         fill(renderer, track_x, track_y, 4, track_h, t.panel_alt, 255);
         let n = st.apps.len() as i32;
         let total = (n * l.row_h + (n - 1) * l.row_gap).max(1);
-        let thumb_h = ((track_h * track_h) / total).clamp(24, track_h);
+        let thumb_h = if track_h <= 24 {
+            track_h
+        } else {
+            ((track_h * track_h) / total).clamp(24, track_h)
+        };
         let thumb_y = track_y + ((track_h - thumb_h) * st.scroll) / ms;
         fill(renderer, track_x, thumb_y, 4, thumb_h, t.accent, 255);
     }
@@ -2016,6 +2112,42 @@ fn draw_ui(
 }
 
 // --- цикл приложения ----------------------------------------------------------
+struct SdlGuard;
+
+impl Drop for SdlGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_Quit() };
+    }
+}
+
+struct ImgGuard {
+    inited: bool,
+}
+
+impl Drop for ImgGuard {
+    fn drop(&mut self) {
+        if self.inited {
+            unsafe { IMG_Quit() };
+        }
+    }
+}
+
+struct WindowGuard(*mut c_void);
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyWindow(self.0) };
+    }
+}
+
+struct RendererGuard(*mut c_void);
+
+impl Drop for RendererGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyRenderer(self.0) };
+    }
+}
+
 fn run() -> Result<(), String> {
     for (k, v) in [
         ("SDL_APP_NAME", "kos-settings-pixel"),
@@ -2029,12 +2161,12 @@ fn run() -> Result<(), String> {
         }
     }
 
-    unsafe {
-        if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
-            return Err(format!("SDL_Init: {}", sdl_error()));
-        }
-        let _ = IMG_Init(IMG_INIT_PNG);
+    if unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) } != 0 {
+        return Err(format!("SDL_Init: {}", sdl_error()));
     }
+    let _sdl = SdlGuard;
+    let img_inited = unsafe { IMG_Init(IMG_INIT_PNG) } != 0;
+    let _img = ImgGuard { inited: img_inited };
 
     let fonts = Fonts::open();
 
@@ -2052,16 +2184,15 @@ fn run() -> Result<(), String> {
     if window.is_null() {
         return Err(format!("окно не создано: {}", sdl_error()));
     }
+    let _window = WindowGuard(window);
     let mut renderer = unsafe { SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) };
     if renderer.is_null() {
         renderer = unsafe { SDL_CreateRenderer(window, -1, 0) };
     }
     if renderer.is_null() {
-        unsafe {
-            SDL_DestroyWindow(window);
-        }
         return Err(format!("рендерер не создан: {}", sdl_error()));
     }
+    let _renderer = RendererGuard(renderer);
     unsafe {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
@@ -2164,7 +2295,10 @@ fn run() -> Result<(), String> {
                         if state.section == Section::Shortcuts && dy != 0 {
                             let step = layout.row_h + layout.row_gap;
                             let ms = max_scroll(&layout, state.apps.len());
-                            state.scroll = (state.scroll - dy * step).clamp(0, ms);
+                            state.scroll = state
+                                .scroll
+                                .saturating_sub(dy.saturating_mul(step))
+                                .clamp(0, ms);
                             state.hot = hit_test(&layout, &state, mouse.0, mouse.1);
                             dirty = true;
                         }
@@ -2221,28 +2355,6 @@ fn run() -> Result<(), String> {
         }
     }
 
-    icons.destroy();
-    if !fonts.f20.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f20);
-        }
-    }
-    if !fonts.f40.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f40);
-        }
-    }
-    if fonts.inited {
-        unsafe {
-            TTF_Quit();
-        }
-    }
-    unsafe {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        IMG_Quit();
-        SDL_Quit();
-    }
     Ok(())
 }
 
@@ -2258,6 +2370,11 @@ fn kos_version() -> &'static str {
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-settings-pixel — пиксельные настройки kOS (SDL2)");
+        println!("Управление: мышь/колесо, стрелки или 1..4 — разделы, 5/Esc/q — выход");
+        return;
+    }
     // В kOS окно рисует Wayland (Sway). Если драйвер не задан, выбираем по
     // окружению. SDL_APP_NAME задаёт app_id=kos-settings-pixel для Sway.
     if std::env::var_os("SDL_VIDEODRIVER").is_none()
@@ -2272,5 +2389,257 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("kos-settings-pixel: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_parsing_reads_values_and_clamps_night() {
+        let t = parse_theme(
+            "KOS_BG=\"#010203\"\nKOS_ACCENT='#a0b0c0'\nKOS_MODE=night\nKOS_PHASE='evening'\nKOS_HOUR=\"07\"\nKOS_MIN=09\nKOS_NIGHT=1200\nKOS_URGENT=#ff0000\n",
+        );
+        assert_eq!(t.bg, (1, 2, 3));
+        assert_eq!(t.accent, (0xa0, 0xb0, 0xc0));
+        assert_eq!(t.mode, "night");
+        assert_eq!(t.phase, "evening");
+        assert_eq!(t.hour, "07");
+        assert_eq!(t.min, "09");
+        assert_eq!(t.night, 1000);
+        assert_eq!(t.urgent, (255, 0, 0));
+        assert_eq!(parse_night_value("true"), 1000);
+        assert_eq!(parse_night_value("off"), 0);
+        assert_eq!(parse_night_value("-5"), 0);
+        assert_eq!(parse_hex("#12345"), None);
+    }
+
+    #[test]
+    fn russian_labels_and_time_helpers() {
+        assert_eq!(mode_ru("auto"), "авто");
+        assert_eq!(mode_ru("day"), "день");
+        assert_eq!(mode_ru("night"), "ночь");
+        assert_eq!(mode_ru("off"), "выкл");
+        assert_eq!(mode_ru("???"), "авто");
+        assert_eq!(phase_ru("morning"), "утро");
+        assert_eq!(phase_ru("day"), "день");
+        assert_eq!(phase_ru("evening"), "вечер");
+        assert_eq!(phase_ru("night"), "ночь");
+        assert_eq!(phase_ru("???"), "день");
+
+        let t = parse_theme("KOS_HOUR=5\nKOS_MIN=7\n");
+        assert_eq!(time_text(&t), "05:07");
+        let bad = parse_theme("KOS_HOUR=x\nKOS_MIN=y\n");
+        assert_eq!(time_text(&bad), "x:y");
+    }
+
+    #[test]
+    fn night_percent_rounds_and_clamps() {
+        assert_eq!(night_percent(-10), 0);
+        assert_eq!(night_percent(0), 0);
+        assert_eq!(night_percent(4), 0);
+        assert_eq!(night_percent(5), 1);
+        assert_eq!(night_percent(500), 50);
+        assert_eq!(night_percent(995), 100);
+        assert_eq!(night_percent(1000), 100);
+        assert_eq!(night_percent(5000), 100);
+        assert_eq!(rgb_hex((0x0d, 0x09, 0x06)), "#0d0906");
+    }
+
+    #[test]
+    fn clean_text_flattens_newlines_and_trims() {
+        assert_eq!(clean_text("  a\nb\r\nc  "), "a b  c");
+        assert_eq!(clean_text(""), "");
+    }
+
+    #[test]
+    fn meminfo_parsing_uses_available_or_fallback() {
+        let with_avail = "MemTotal:        2048000 kB\nMemAvailable:     512000 kB\nMemFree:  100000 kB\n";
+        assert_eq!(parse_meminfo(with_avail), "1500 из 2000 МиБ");
+        let without_avail =
+            "MemTotal: 4096000 kB\nMemFree: 1024000 kB\nBuffers: 512000 kB\nCached: 512000 kB\n";
+        assert_eq!(parse_meminfo(without_avail), "2000 из 4000 МиБ");
+        let over = "MemTotal: 1024000 kB\nMemAvailable: 999999999 kB\n";
+        assert_eq!(parse_meminfo(over), "0 из 1000 МиБ");
+        assert_eq!(parse_meminfo("MemFree: 10 kB\n"), "нет данных");
+    }
+
+    #[test]
+    fn uptime_formatting() {
+        assert_eq!(format_uptime(0), "0 с");
+        assert_eq!(format_uptime(59), "59 с");
+        assert_eq!(format_uptime(60), "1 мин 0 с");
+        assert_eq!(format_uptime(3661), "1 ч 1 мин");
+        assert_eq!(format_uptime(90061), "1 д 1 ч 1 мин");
+    }
+
+    #[test]
+    fn byte_formatting() {
+        assert_eq!(format_bytes(0), "0 КиБ");
+        assert_eq!(format_bytes(1023), "0 КиБ");
+        assert_eq!(format_bytes(1024), "1 КиБ");
+        assert_eq!(format_bytes(1024 * 1024), "1 МиБ");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3 МиБ");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 ГиБ");
+    }
+
+    #[test]
+    fn shortcuts_list_parsing() {
+        let text = "term|Терминал|term|1|1\nfiles|Files||0|1\nbad|line\n|noname|app|1|0\ndoom|Doom|doom|1|0\npipe|A|B|icon|0|1\n";
+        let apps = parse_shortcuts_list(text);
+        assert_eq!(apps.len(), 4);
+        assert_eq!(apps[3].id, "pipe");
+        assert_eq!(apps[3].name, "A|B");
+        assert_eq!(apps[3].icon, "icon");
+        assert!(!apps[3].taskbar && apps[3].desktop);
+        assert_eq!(apps[0].id, "term");
+        assert_eq!(apps[0].name, "Терминал");
+        assert_eq!(apps[0].icon, "term");
+        assert!(apps[0].taskbar && apps[0].desktop);
+        assert_eq!(apps[1].icon, "app");
+        assert!(!apps[1].taskbar && apps[1].desktop);
+        assert_eq!(apps[2].name, "Doom");
+    }
+
+    #[test]
+    fn tool_timeout_reports_missing_binary() {
+        let res = run_tool_timeout("/nonexistent/kos-tool", &[], Duration::from_millis(200));
+        assert!(res.is_err());
+        assert!(!tool_succeeds("/nonexistent/kos-tool", Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn layout_geometry_and_scroll_limits() {
+        let l = compute_layout(760, 520);
+        assert_eq!(content_w(&l), 760 - CONTENT_R_MARGIN - CONTENT_X);
+        assert_eq!(l.menu[0].y, 16);
+        assert_eq!(l.menu[4].y, 16 + 4 * 60);
+        assert_eq!(l.list_top, BODY_TOP + 24);
+        assert_eq!(l.list_bottom, 520 - 80 - 8);
+        assert_eq!(max_scroll(&l, 0), 0);
+        let total = 12 * l.row_h + 11 * l.row_gap;
+        assert_eq!(max_scroll(&l, 12), total - (l.list_bottom - l.list_top));
+        let small = compute_layout(760, 100);
+        assert!(max_scroll(&small, 12) >= 0);
+
+        let row = row_rect(&l, 0, 0);
+        assert_eq!(row.y, l.list_top);
+        let tb = row_tb_rect(row);
+        let dt = row_dt_rect(row);
+        assert!(tb.x >= row.x && tb.x + tb.w <= row.x + row.w);
+        assert!(dt.x >= tb.x + tb.w && dt.x + dt.w <= row.x + row.w);
+        assert!(tb.y >= row.y && tb.y + tb.h <= row.y + row.h);
+    }
+
+    fn test_state(section: Section, apps: usize, scroll: i32) -> State {
+        State {
+            section,
+            theme: Theme::default(),
+            apps: (0..apps)
+                .map(|i| AppEntry {
+                    id: format!("app{}", i),
+                    name: format!("App {}", i),
+                    icon: "app".to_string(),
+                    taskbar: false,
+                    desktop: false,
+                })
+                .collect(),
+            eggs: EggsState { solitaire: false, doom: false },
+            info: SysInfo {
+                host: String::new(),
+                kernel: String::new(),
+                mem: String::new(),
+                uptime: String::new(),
+                disk: String::new(),
+                version: String::new(),
+            },
+            scroll,
+            hot: Hot::None,
+            notice: String::new(),
+            notice_ok: true,
+            last_theme_mtime: None,
+            last_shortcuts_mtimes: Vec::new(),
+            last_eggs_mtimes: Vec::new(),
+            last_theme_check: Instant::now(),
+            last_info_check: Instant::now(),
+            mode_rx: None,
+            mode_label: "",
+            mode_started: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn hit_test_covers_sections_buttons_and_scroll() {
+        let l = compute_layout(760, 520);
+
+        for i in 0..5 {
+            let r = l.menu[i];
+            let st = test_state(Section::Theme, 0, 0);
+            assert_eq!(hit_test(&l, &st, r.x + 2, r.y + 2), Hot::Menu(i));
+        }
+
+        let st = test_state(Section::Theme, 0, 0);
+        let b = l.mode_btns[2];
+        assert_eq!(hit_test(&l, &st, b.x + 2, b.y + 2), Hot::Mode(2));
+        assert_eq!(hit_test(&l, &st, CONTENT_X, BODY_TOP), Hot::None);
+
+        let st = test_state(Section::System, 0, 0);
+        assert_eq!(
+            hit_test(&l, &st, l.close_btn.x + 2, l.close_btn.y + 2),
+            Hot::CloseApp
+        );
+
+        let st = test_state(Section::Eggs, 0, 0);
+        assert_eq!(
+            hit_test(&l, &st, l.egg_switches[0].x + 2, l.egg_switches[0].y + 2),
+            Hot::Egg(0)
+        );
+        assert_eq!(
+            hit_test(&l, &st, l.egg_cards[1].x + 2, l.egg_cards[1].y + 2),
+            Hot::Egg(1)
+        );
+
+        let st = test_state(Section::Shortcuts, 12, 0);
+        let row0 = row_rect(&l, 0, 0);
+        let tb0 = row_tb_rect(row0);
+        let dt0 = row_dt_rect(row0);
+        assert_eq!(
+            hit_test(&l, &st, tb0.x + 2, tb0.y + 2),
+            Hot::Shortcut(0, 0)
+        );
+        assert_eq!(
+            hit_test(&l, &st, dt0.x + 2, dt0.y + 2),
+            Hot::Shortcut(0, 1)
+        );
+        assert_eq!(
+            hit_test(&l, &st, l.reset_btn.x + 2, l.reset_btn.y + 2),
+            Hot::ResetShortcuts
+        );
+        let row11 = row_rect(&l, 11, 0);
+        assert!(row11.y >= l.list_bottom);
+        assert_eq!(
+            hit_test(&l, &st, CONTENT_X + 10, l.list_bottom + 2),
+            Hot::None
+        );
+
+        let scrolled = test_state(Section::Shortcuts, 12, max_scroll(&l, 12));
+        let row11 = row_rect(&l, 11, scrolled.scroll);
+        let tb11 = row_tb_rect(row11);
+        assert_eq!(
+            hit_test(&l, &scrolled, tb11.x + 2, tb11.y + 2),
+            Hot::Shortcut(11, 0)
+        );
+    }
+
+    #[test]
+    fn clamp_scroll_bounds_scroll_position() {
+        let l = compute_layout(760, 520);
+        let mut st = test_state(Section::Shortcuts, 12, 999);
+        st.clamp_scroll(&l);
+        assert_eq!(st.scroll, max_scroll(&l, 12));
+        let mut st = test_state(Section::Shortcuts, 12, -50);
+        st.clamp_scroll(&l);
+        assert_eq!(st.scroll, 0);
     }
 }

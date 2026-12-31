@@ -14,6 +14,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::thread;
@@ -46,7 +47,7 @@ fn terminal_size() -> (i64, i64) {
         ws_ypixel: 0,
     };
     let ok = unsafe { ioctl(0, TIOCGWINSZ, &mut ws) } == 0;
-    if ok {
+    if ok && ws.ws_row > 0 && ws.ws_col > 0 {
         (ws.ws_row as i64, ws.ws_col as i64)
     } else {
         (18, 60)
@@ -71,14 +72,14 @@ fn kernel_release() -> String {
     }
 }
 
-fn uptime() -> String {
-    let raw = fs::read_to_string("/proc/uptime").unwrap_or_default();
+fn format_uptime_text(raw: &str) -> String {
     let up_s: i64 = raw
         .split_whitespace()
         .next()
         .and_then(|field| field.split('.').next())
         .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(0);
     let up_h = up_s / 3600;
     let up_m = (up_s % 3600) / 60;
     if up_h > 0 {
@@ -88,24 +89,33 @@ fn uptime() -> String {
     }
 }
 
-fn packages() -> String {
-    let raw = fs::read_to_string("/etc/kos/packages").unwrap_or_default();
-    let packages = raw.trim_end_matches('\n');
+fn uptime() -> String {
+    let raw = fs::read_to_string("/proc/uptime").unwrap_or_default();
+    format_uptime_text(&raw)
+}
+
+fn packages_from(etc_packages: &str, installed_db: &str) -> String {
+    let packages = etc_packages.trim();
     if !packages.is_empty() {
         return packages.to_string();
     }
-    let installed = fs::read_to_string("/lib/apk/db/installed").unwrap_or_default();
-    installed
+    installed_db
         .lines()
         .filter(|line| line.starts_with("P:"))
         .count()
         .to_string()
 }
 
+fn packages() -> String {
+    let raw = fs::read_to_string("/etc/kos/packages").unwrap_or_default();
+    let installed = fs::read_to_string("/lib/apk/db/installed").unwrap_or_default();
+    packages_from(&raw, &installed)
+}
+
 fn extract_dim(text: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\":", key);
     let start = text.find(&needle)? + needle.len();
-    let rest = text[start..].trim_start_matches(' ');
+    let rest = text[start..].trim_start();
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
         None
@@ -157,8 +167,37 @@ fn env_value(text: &str, key: &str) -> Option<String> {
     None
 }
 
+fn valid_rgb(value: &str) -> bool {
+    let mut parts = value.split(';');
+    let (Some(r), Some(g), Some(b), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [r, g, b].iter().all(|part| {
+        !part.is_empty()
+            && part.len() <= 3
+            && part.bytes().all(|c| c.is_ascii_digit())
+            && part.parse::<u16>().map(|n| n <= 255).unwrap_or(false)
+    })
+}
+
 fn rgb_or(text: &str, key: &str, fallback: &str) -> String {
-    env_value(text, key).unwrap_or_else(|| fallback.to_string())
+    match env_value(text, key) {
+        Some(value) if valid_rgb(&value) => value,
+        _ => fallback.to_string(),
+    }
+}
+
+fn parse_phase(text: &str) -> String {
+    match env_value(text, "KOS_PHASE").as_deref() {
+        Some(phase @ ("morning" | "day" | "evening" | "night")) => phase.to_string(),
+        _ => "day".to_string(),
+    }
+}
+
+fn cup_lines_from(raw: &str) -> Vec<&str> {
+    raw.lines().collect()
 }
 
 impl Palette {
@@ -172,7 +211,7 @@ impl Palette {
         let dim = rgb_or(&text, "KOS_DIM_RGB", "97;84;72");
         let bg_deep = rgb_or(&text, "KOS_BG_DEEP_RGB", "8;5;3");
         let panel = rgb_or(&text, "KOS_PANEL_RGB", "26;17;11");
-        let phase = env_value(&text, "KOS_PHASE").unwrap_or_else(|| "day".to_string());
+        let phase = parse_phase(&text);
         Palette {
             mint: format!("\x1b[38;2;{}m", accent),
             mint2: format!("\x1b[1;38;2;{}m", accent2),
@@ -205,6 +244,11 @@ fn kos_version() -> &'static str {
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-fetch — карточка системы в окне терминала, затем /bin/sh");
+        println!("Использование: kos-fetch");
+        return;
+    }
     // Ждём, пока Sway разложит окно: иначе ширина заголовка будет старой.
     thread::sleep(Duration::from_secs(2));
 
@@ -267,8 +311,8 @@ fn main() {
 
     // --- две колонки: чашка слева, fetch справа -------------------------------
     let cup_raw = fs::read_to_string("/etc/kos/ascii/cup-mini.txt").unwrap_or_default();
-    let cup_n = cup_raw.bytes().filter(|&b| b == b'\n').count();
-    let cup_lines: Vec<&str> = cup_raw.split('\n').take(cup_n).collect();
+    let cup_lines = cup_lines_from(&cup_raw);
+    let cup_n = cup_lines.len();
     // Ширина блока — по самой широкой строке; короткие строки дополняем
     // пробелами, чтобы стенки чашки стояли в одних и тех же колонках.
     let cup_w = cup_lines
@@ -300,10 +344,84 @@ fn main() {
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
 
-    let err = Command::new("/bin/sh")
-        .env("TERM", TERM)
-        .env("KOS_KEEP", "1")
-        .exec();
-    eprintln!("kos-fetch: failed to exec /bin/sh: {}", err);
-    std::process::exit(1);
+    #[cfg(unix)]
+    {
+        let err = Command::new("/bin/sh")
+            .env("TERM", TERM)
+            .env("KOS_KEEP", "1")
+            .exec();
+        eprintln!("kos-fetch: failed to exec /bin/sh: {}", err);
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_dim_handles_compact_and_spaced_json() {
+        assert_eq!(extract_dim(r#"{"width":1920,"height":1080}"#, "width"), Some("1920".to_string()));
+        assert_eq!(extract_dim("{\n  \"height\": 800\n}", "height"), Some("800".to_string()));
+        assert_eq!(extract_dim(r#"{"width":abc}"#, "width"), None);
+        assert_eq!(extract_dim(r#"{"height":600}"#, "width"), None);
+    }
+
+    #[test]
+    fn env_value_reads_quoted_and_unquoted_values() {
+        let text = "KOS_ACCENT_RGB=\"224;169;122\"\nKOS_PHASE='night'\nKOS_TEXT_RGB=1;2;3\n# KOS_MODE=night\n";
+        assert_eq!(env_value(text, "KOS_ACCENT_RGB").as_deref(), Some("224;169;122"));
+        assert_eq!(env_value(text, "KOS_PHASE").as_deref(), Some("night"));
+        assert_eq!(env_value(text, "KOS_TEXT_RGB").as_deref(), Some("1;2;3"));
+        assert_eq!(env_value(text, "KOS_MODE"), None);
+        assert_eq!(env_value(text, "KOS_ACCENT"), None);
+    }
+
+    #[test]
+    fn rgb_values_are_validated_before_ansi_use() {
+        assert!(valid_rgb("224;169;122"));
+        assert!(valid_rgb("0;0;0"));
+        assert!(valid_rgb("255;255;255"));
+        assert!(!valid_rgb("256;0;0"));
+        assert!(!valid_rgb("1;2"));
+        assert!(!valid_rgb("1;2;3;4"));
+        assert!(!valid_rgb("1;2;3m"));
+        assert!(!valid_rgb(";1;2"));
+        assert_eq!(rgb_or("KOS_ACCENT_RGB=\"1;2;3\"", "KOS_ACCENT_RGB", "9;9;9"), "1;2;3");
+        assert_eq!(rgb_or("KOS_ACCENT_RGB=\"1;2;3m\x1b[2J\"", "KOS_ACCENT_RGB", "9;9;9"), "9;9;9");
+        assert_eq!(rgb_or("", "KOS_ACCENT_RGB", "9;9;9"), "9;9;9");
+    }
+
+    #[test]
+    fn phase_only_accepts_known_values() {
+        assert_eq!(parse_phase("KOS_PHASE=night"), "night");
+        assert_eq!(parse_phase("KOS_PHASE=\"evening\""), "evening");
+        assert_eq!(parse_phase("KOS_PHASE=day\x1b[2J"), "day");
+        assert_eq!(parse_phase(""), "day");
+    }
+
+    #[test]
+    fn uptime_formats_hours_and_minutes() {
+        assert_eq!(format_uptime_text(""), "0m");
+        assert_eq!(format_uptime_text("59.99 100.0\n"), "0m");
+        assert_eq!(format_uptime_text("60.00 100.0\n"), "1m");
+        assert_eq!(format_uptime_text("3661.50 0\n"), "1h 1m");
+        assert_eq!(format_uptime_text("90000 0\n"), "25h 0m");
+        assert_eq!(format_uptime_text("bad 0\n"), "0m");
+    }
+
+    #[test]
+    fn packages_prefer_marker_file_and_fall_back_to_apk_db() {
+        assert_eq!(packages_from("kOS 1.0\n", "P:a\nP:b\n"), "kOS 1.0");
+        assert_eq!(packages_from("\n", "P:a\nP:b\nV:1\nP:c\n"), "3");
+        assert_eq!(packages_from("", ""), "0");
+    }
+
+    #[test]
+    fn cup_lines_keep_last_line_without_trailing_newline() {
+        assert_eq!(cup_lines_from("a\nb\n"), vec!["a", "b"]);
+        assert_eq!(cup_lines_from("a\nb"), vec!["a", "b"]);
+        assert_eq!(cup_lines_from("a\r\nb\r\n"), vec!["a", "b"]);
+        assert!(cup_lines_from("").is_empty());
+    }
 }

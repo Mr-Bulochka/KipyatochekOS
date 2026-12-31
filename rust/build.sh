@@ -8,6 +8,18 @@ root="$(cd "$here/.." && pwd)"
 src="$here/kos-fetch/src/main.rs"
 out="${1:-$root/rootfs-gfx/usr/bin/kos-fetch}"
 
+mkdir -p "$(dirname "$out")"
+
+# В Git Bash (MSYS) rustc.exe не понимает POSIX-пути вида /d/...
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if command -v cygpath >/dev/null 2>&1; then
+            src="$(cygpath -w "$src")"
+            out="$(cygpath -w "$out")"
+        fi
+        ;;
+esac
+
 rustc="${RUSTC:-$HOME/.cargo/bin/rustc}"
 [ -x "$rustc" ] || rustc="rustc"
 

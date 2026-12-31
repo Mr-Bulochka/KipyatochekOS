@@ -13,10 +13,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const SIDEBAR_W: i32 = 160;
@@ -75,6 +75,7 @@ extern "C" {
     fn SDL_InitSubSystem(flags: u32) -> c_int;
     fn SDL_Quit();
     fn SDL_GetError() -> *const c_char;
+    fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
     fn SDL_CreateWindow(
         title: *const c_char,
         x: c_int,
@@ -91,7 +92,6 @@ extern "C" {
     fn SDL_SetRenderDrawBlendMode(renderer: *mut c_void, blend: c_int) -> c_int;
     fn SDL_RenderClear(renderer: *mut c_void) -> c_int;
     fn SDL_RenderFillRect(renderer: *mut c_void, rect: *const SdlRect) -> c_int;
-    fn SDL_RenderDrawRect(renderer: *mut c_void, rect: *const SdlRect) -> c_int;
     fn SDL_RenderPresent(renderer: *mut c_void);
     fn SDL_PollEvent(event: *mut c_void) -> c_int;
     fn SDL_Delay(ms: u32);
@@ -192,8 +192,21 @@ impl Default for Theme {
     }
 }
 
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn parse_hex(s: &str) -> Option<Rgb> {
-    let s = s.trim().trim_matches('"').trim_start_matches('#');
+    let s = unquote(s).trim().trim_start_matches('#');
     if s.len() != 6 || !s.is_ascii() {
         return None;
     }
@@ -203,47 +216,63 @@ fn parse_hex(s: &str) -> Option<Rgb> {
     Some((r, g, b))
 }
 
-fn load_theme() -> Theme {
+fn parse_night(v: &str) -> Option<bool> {
+    let v = unquote(v);
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => Some(true),
+        "false" | "no" | "off" => Some(false),
+        _ => v.parse::<i32>().ok().map(|n| n >= 500),
+    }
+}
+
+fn parse_theme(text: &str) -> Theme {
     let mut t = Theme::default();
-    if let Ok(text) = fs::read_to_string("/run/kos/theme.env") {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                match k.trim() {
-                    "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
-                    "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
-                    "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
-                    "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
-                    "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
-                    "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
-                    "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
-                    "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
-                    "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
-                    "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
-                    "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
-                    "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
-                    "KOS_NIGHT" => {
-                        t.night = v.trim_matches('"').parse::<i32>().unwrap_or(0) >= 500;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
+                "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
+                "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
+                "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
+                "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
+                "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
+                "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
+                "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
+                "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
+                "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
+                "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
+                "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
+                "KOS_NIGHT" => {
+                    if let Some(n) = parse_night(v) {
+                        t.night = n;
                     }
-                    "KOS_WALLPAPER" => {
-                        let p = v.trim_matches('"');
-                        if !p.is_empty() {
-                            t.wallpaper = p.to_string();
-                        }
-                    }
-                    "KOS_PHASE" => t.phase = v.trim_matches('"').to_string(),
-                    "KOS_HOUR" => t.hour = v.trim_matches('"').to_string(),
-                    "KOS_MIN" => t.min = v.trim_matches('"').to_string(),
-                    _ => {}
                 }
+                "KOS_WALLPAPER" => {
+                    let p = unquote(v);
+                    if !p.is_empty() {
+                        t.wallpaper = p.to_string();
+                    }
+                }
+                "KOS_PHASE" => t.phase = unquote(v).to_string(),
+                "KOS_HOUR" => t.hour = unquote(v).to_string(),
+                "KOS_MIN" => t.min = unquote(v).to_string(),
+                _ => {}
             }
         }
     }
     t
+}
+
+fn load_theme() -> Theme {
+    match fs::read_to_string("/run/kos/theme.env") {
+        Ok(text) => parse_theme(&text),
+        Err(_) => Theme::default(),
+    }
 }
 
 impl Theme {
@@ -262,6 +291,7 @@ impl Theme {
 struct Fonts {
     f20: *mut c_void,
     f40: *mut c_void,
+    inited: bool,
 }
 
 fn open_first(paths: &[&str], size: c_int) -> *mut c_void {
@@ -282,7 +312,8 @@ impl Fonts {
     fn open() -> Fonts {
         let mut f20 = ptr::null_mut();
         let mut f40 = ptr::null_mut();
-        if unsafe { TTF_Init() } == 0 {
+        let inited = unsafe { TTF_Init() } == 0;
+        if inited {
             let pixel = ["/usr/share/fonts/kos/kos-pixel.ttf"];
             let fallback = [
                 "/usr/share/fonts/cascadia-code-nerd/CaskaydiaCoveNerdFont-Regular.ttf",
@@ -297,7 +328,23 @@ impl Fonts {
                 f40 = open_first(&fallback, 30);
             }
         }
-        Fonts { f20, f40 }
+        Fonts { f20, f40, inited }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.f20.is_null() {
+                TTF_CloseFont(self.f20);
+            }
+            if !self.f40.is_null() {
+                TTF_CloseFont(self.f40);
+            }
+            if self.inited {
+                TTF_Quit();
+            }
+        }
     }
 }
 
@@ -352,6 +399,16 @@ impl Icons {
     }
 }
 
+impl Drop for Icons {
+    fn drop(&mut self) {
+        for (_, tex) in self.textures.drain() {
+            if !tex.is_null() {
+                unsafe { SDL_DestroyTexture(tex) };
+            }
+        }
+    }
+}
+
 struct Wallpaper {
     tex: *mut c_void,
     path: String,
@@ -400,6 +457,15 @@ impl Wallpaper {
     }
 }
 
+impl Drop for Wallpaper {
+    fn drop(&mut self) {
+        if !self.tex.is_null() {
+            unsafe { SDL_DestroyTexture(self.tex) };
+            self.tex = ptr::null_mut();
+        }
+    }
+}
+
 // --- чтение данных системы ----------------------------------------------------
 fn read_trim(path: &str) -> String {
     fs::read_to_string(path)
@@ -429,12 +495,19 @@ fn app_field(text: &str, key: &str) -> String {
     String::new()
 }
 
+fn valid_flag_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn app_visible(id: &str) -> bool {
     let text = match app_desktop(id) {
         Some(t) => t,
         None => return false,
     };
-    match app_field(&text, "Hidden").as_str() {
+    match app_field(&text, "Hidden").to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => return false,
         _ => {}
     }
@@ -443,6 +516,9 @@ fn app_visible(id: &str) -> bool {
         match req.as_str() {
             "doom" => {
                 let ok = Command::new("/usr/bin/kos-doom-enabled")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .status()
                     .map(|s| s.success())
                     .unwrap_or(false);
@@ -451,6 +527,9 @@ fn app_visible(id: &str) -> bool {
                 }
             }
             other => {
+                if !valid_flag_name(other) {
+                    return false;
+                }
                 let on = read_trim(&format!("/run/kos/{}", other)) == "on"
                     || read_trim(&format!("/persist/{}", other)) == "on";
                 if !on {
@@ -480,8 +559,24 @@ fn file_icon(name: &str) -> &'static str {
     }
 }
 
+fn sanitize_icon(name: &str) -> &str {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        "app"
+    } else {
+        name
+    }
+}
+
 fn icon_png(dir: &str, icon: &str) -> String {
-    let p = format!("/usr/share/kos/icons/{}/{}.png", dir, icon);
+    let p = format!(
+        "/usr/share/kos/icons/{}/{}.png",
+        dir,
+        sanitize_icon(icon)
+    );
     if Path::new(&p).is_file() {
         p
     } else {
@@ -575,27 +670,47 @@ fn desktop_conf_paths() -> [&'static str; 2] {
     ["/persist/kos-desktop.conf", "/run/kos/kos-desktop.conf"]
 }
 
-fn read_positions() -> HashMap<String, (i32, i32)> {
+fn parse_positions(text: &str) -> HashMap<String, (i32, i32)> {
     let mut map = HashMap::new();
-    for p in desktop_conf_paths() {
-        if let Ok(text) = fs::read_to_string(p) {
-            for line in text.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                if let Some((k, v)) = line.rsplit_once('=') {
-                    if let Some((xs, ys)) = v.split_once(',') {
-                        if let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) {
-                            map.insert(k.trim().to_string(), (x, y));
-                        }
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.rsplit_once('=') {
+            if let Some((xs, ys)) = v.split_once(',') {
+                if let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) {
+                    let key = k.trim();
+                    if !key.is_empty() {
+                        map.insert(key.to_string(), (x, y));
                     }
                 }
             }
-            break;
         }
     }
     map
+}
+
+fn format_positions(map: &HashMap<String, (i32, i32)>) -> String {
+    let mut lines: Vec<String> = map
+        .iter()
+        .map(|(k, (x, y))| format!("{}={},{}", k, x, y))
+        .collect();
+    lines.sort();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    }
+}
+
+fn read_positions() -> HashMap<String, (i32, i32)> {
+    for p in desktop_conf_paths() {
+        if let Ok(text) = fs::read_to_string(p) {
+            return parse_positions(&text);
+        }
+    }
+    HashMap::new()
 }
 
 fn persist_mounted() -> bool {
@@ -609,18 +724,13 @@ fn save_positions(items: &[Item]) {
     for it in items {
         map.insert(it.key.clone(), (it.x, it.y));
     }
-    let mut lines: Vec<String> = map
-        .iter()
-        .map(|(k, (x, y))| format!("{}={},{}", k, x, y))
-        .collect();
-    lines.sort();
-    let content = lines.join("
-") + "
-";
+    let content = format_positions(&map);
     let mut done = false;
     if persist_mounted() {
         let tmp = "/persist/kos-desktop.conf.tmp";
-        if fs::write(tmp, content.as_bytes()).is_ok() && fs::rename(tmp, "/persist/kos-desktop.conf").is_ok() {
+        if fs::write(tmp, content.as_bytes()).is_ok()
+            && fs::rename(tmp, "/persist/kos-desktop.conf").is_ok()
+        {
             done = true;
         } else {
             let _ = fs::remove_file(tmp);
@@ -629,8 +739,10 @@ fn save_positions(items: &[Item]) {
     if !done {
         let _ = fs::create_dir_all("/run/kos");
         let tmp = "/run/kos/kos-desktop.conf.tmp";
-        if fs::write(tmp, content.as_bytes()).is_ok() {
-            let _ = fs::rename(tmp, "/run/kos/kos-desktop.conf");
+        if fs::write(tmp, content.as_bytes()).is_ok()
+            && fs::rename(tmp, "/run/kos/kos-desktop.conf").is_err()
+        {
+            let _ = fs::remove_file(tmp);
         }
     }
 }
@@ -702,6 +814,14 @@ fn read_ip() -> String {
         }
         Err(_) => "offline".to_string(),
     }
+}
+
+fn spawn_ip_refresh() -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_ip());
+    });
+    rx
 }
 
 fn read_info() -> Info {
@@ -1058,15 +1178,21 @@ fn draw_panel(renderer: *mut c_void, x: i32, y: i32, w: i32, h: i32, t: &Theme) 
 }
 
 fn wrap_label(name: &str) -> Vec<String> {
-    let maxc = 10usize;
+    const MAXC: usize = 10;
     let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= maxc {
+    if chars.len() <= MAXC {
         return vec![name.to_string()];
     }
     let mut lines: Vec<String> = Vec::new();
     let mut start = 0usize;
     while start < chars.len() && lines.len() < 2 {
-        let end = (start + maxc).min(chars.len());
+        while start < chars.len() && chars[start] == ' ' {
+            start += 1;
+        }
+        if start >= chars.len() {
+            break;
+        }
+        let end = (start + MAXC).min(chars.len());
         let mut br = end;
         for i in (start..end).rev() {
             if chars[i] == ' ' {
@@ -1074,16 +1200,19 @@ fn wrap_label(name: &str) -> Vec<String> {
                 break;
             }
         }
-        let seg: String = chars[start..br].iter().collect();
-        lines.push(seg);
-        start = if br < chars.len() && chars[br] == ' ' { br + 1 } else { br };
-        if br == start && br == end {
-            break;
+        if br == start {
+            br = end;
         }
+        let seg: String = chars[start..br].iter().collect();
+        lines.push(seg.trim_end().to_string());
+        start = br;
     }
     if start < chars.len() {
         if let Some(last) = lines.last_mut() {
             let mut l: Vec<char> = last.chars().collect();
+            while l.last() == Some(&' ') {
+                l.pop();
+            }
             if l.len() >= 2 {
                 l.truncate(l.len() - 2);
             }
@@ -1363,14 +1492,76 @@ fn kos_version() -> &'static str {
     })
 }
 
+struct SdlGuard;
+
+impl Drop for SdlGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_Quit() };
+    }
+}
+
+struct ImgGuard {
+    inited: bool,
+}
+
+impl Drop for ImgGuard {
+    fn drop(&mut self) {
+        if self.inited {
+            unsafe { IMG_Quit() };
+        }
+    }
+}
+
+struct WindowGuard(*mut c_void);
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyWindow(self.0) };
+    }
+}
+
+struct RendererGuard(*mut c_void);
+
+impl Drop for RendererGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyRenderer(self.0) };
+    }
+}
+
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-desktop — пиксельный рабочий стол kOS (SDL2)");
+        println!("Управление: ЛКМ — выбрать/перетащить, двойной клик — открыть, ПКМ — меню, Esc — снять выделение");
+        return;
+    }
+    if std::env::var_os("SDL_VIDEODRIVER").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+    {
+        std::env::set_var("SDL_VIDEODRIVER", "wayland");
+    }
+    std::env::set_var("SDL_APP_NAME", "kos-desktop");
+    std::env::set_var("SDL_VIDEO_WAYLAND_WMCLASS", "kos-desktop");
+    std::env::set_var("SDL_VIDEO_X11_WMCLASS", "kos-desktop");
+    for (k, v) in [
+        ("SDL_APP_NAME", "kos-desktop"),
+        ("SDL_VIDEO_WAYLAND_WMCLASS", "kos-desktop"),
+        ("SDL_VIDEO_X11_WMCLASS", "kos-desktop"),
+    ] {
+        if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+            unsafe {
+                SDL_SetHint(ck.as_ptr(), cv.as_ptr());
+            }
+        }
+    }
     unsafe {
         if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
             eprintln!("kos-desktop: SDL_Init: {}", sdl_error());
             return;
         }
-        let _ = IMG_Init(IMG_INIT_PNG);
     }
+    let _sdl = SdlGuard;
+    let img_inited = unsafe { IMG_Init(IMG_INIT_PNG) } != 0;
+    let _img = ImgGuard { inited: img_inited };
     let fonts = Fonts::open();
 
     let title = match CString::new("kOS Desktop") {
@@ -1391,11 +1582,13 @@ fn main() {
         eprintln!("kos-desktop: окно не создано: {}", sdl_error());
         return;
     }
+    let _window = WindowGuard(window);
     let renderer = unsafe { SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) };
     if renderer.is_null() {
         eprintln!("kos-desktop: рендерер не создан: {}", sdl_error());
         return;
     }
+    let _renderer = RendererGuard(renderer);
     unsafe {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
@@ -1405,11 +1598,16 @@ fn main() {
     unsafe {
         SDL_GetWindowSize(window, &mut sw, &mut sh);
     }
+    if sw <= 0 || sh <= 0 {
+        sw = 1280;
+        sh = 800;
+    }
 
     let mut theme = load_theme();
     let mut items = load_items();
     let mut info = read_info();
-    let mut ip = read_ip();
+    let mut ip = "offline".to_string();
+    let mut ip_rx: Option<Receiver<String>> = Some(spawn_ip_refresh());
     let mut icons = Icons::new();
     let mut wallpaper = Wallpaper::new();
     wallpaper.load(renderer, &theme.wallpaper);
@@ -1450,6 +1648,10 @@ fn main() {
                     SDL_QUIT => running = false,
                     SDL_WINDOWEVENT => {
                         SDL_GetWindowSize(window, &mut sw, &mut sh);
+                        if sw <= 0 || sh <= 0 {
+                            sw = 1280;
+                            sh = 800;
+                        }
                         clamp_items(&mut items, sw, sh);
                         dirty = true;
                     }
@@ -1627,10 +1829,23 @@ fn main() {
         }
         if last_ip.elapsed() > Duration::from_millis(10000) {
             last_ip = Instant::now();
-            let new_ip = read_ip();
-            if new_ip != ip {
-                ip = new_ip;
-                dirty = true;
+            if ip_rx.is_none() {
+                ip_rx = Some(spawn_ip_refresh());
+            }
+        }
+        if let Some(rx) = &ip_rx {
+            match rx.try_recv() {
+                Ok(new_ip) => {
+                    ip_rx = None;
+                    if new_ip != ip {
+                        ip = new_ip;
+                        dirty = true;
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    ip_rx = None;
+                }
             }
         }
 
@@ -1660,12 +1875,169 @@ fn main() {
             SDL_Delay(16);
         }
     }
+}
 
-    unsafe {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        IMG_Quit();
-        TTF_Quit();
-        SDL_Quit();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_positions_handles_equals_in_keys_and_ignores_bad_lines() {
+        let map = parse_positions(
+            "# comment\napp:term=184,64\nfile:/tmp/a=b=10,20\nbad line\napp:x=1\napp:y=1,2,3\n=5,6\n",
+        );
+        assert_eq!(map.get("app:term"), Some(&(184, 64)));
+        assert_eq!(map.get("file:/tmp/a=b"), Some(&(10, 20)));
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn format_positions_is_sorted_and_newline_terminated() {
+        let mut map = HashMap::new();
+        map.insert("b".to_string(), (2, 3));
+        map.insert("a".to_string(), (1, 0));
+        assert_eq!(format_positions(&map), "a=1,0\nb=2,3\n");
+        assert!(format_positions(&HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn theme_parsing_reads_palette_wallpaper_and_night() {
+        let t = parse_theme(
+            "KOS_BG=\"#010203\"\nKOS_ACCENT='#a0b0c0'\nKOS_NIGHT=700\nKOS_WALLPAPER=\"/tmp/w.png\"\nKOS_PHASE=night\nKOS_HOUR=\"05\"\nKOS_MIN='07'\n",
+        );
+        assert_eq!(t.bg, (1, 2, 3));
+        assert_eq!(t.accent, (0xa0, 0xb0, 0xc0));
+        assert!(t.night);
+        assert_eq!(t.wallpaper, "/tmp/w.png");
+        assert_eq!(t.phase, "night");
+        assert_eq!(t.hour, "05");
+        assert_eq!(t.min, "07");
+        assert_eq!(t.phase_ru(), "ночь");
+        assert!(!parse_theme("KOS_NIGHT=499").night);
+        assert!(parse_theme("KOS_NIGHT=on").night);
+        assert_eq!(parse_hex("#12345"), None);
+    }
+
+    #[test]
+    fn icon_names_are_sanitized() {
+        assert_eq!(sanitize_icon("files"), "files");
+        assert_eq!(sanitize_icon("../x"), "app");
+        assert_eq!(sanitize_icon("a/b"), "app");
+        assert_eq!(sanitize_icon("a.png"), "app");
+        assert_eq!(sanitize_icon(""), "app");
+        assert!(valid_flag_name("doom"));
+        assert!(!valid_flag_name("../doom"));
+    }
+
+    #[test]
+    fn basename_and_file_icons() {
+        assert_eq!(basename("/home/user/notes.txt"), "notes.txt");
+        assert_eq!(basename("/home/user/"), "user");
+        assert_eq!(basename("/"), "/");
+        assert_eq!(file_icon("notes.txt"), "file-text");
+        assert_eq!(file_icon("photo.PNG"), "file-image");
+        assert_eq!(file_icon("archive.bin"), "file");
+        assert_eq!(file_icon("noext"), "file");
+    }
+
+    #[test]
+    fn trunc_respects_character_limit() {
+        assert_eq!(trunc("short", 10), "short");
+        assert_eq!(trunc("abcdefghij", 5), "abc..");
+        assert_eq!(trunc("абвгдежзий", 5), "абв..");
+    }
+
+    #[test]
+    fn wrap_label_splits_words_and_truncates_long_names() {
+        assert_eq!(wrap_label("Files"), vec!["Files"]);
+        assert_eq!(wrap_label("kOS Browser"), vec!["kOS", "Browser"]);
+        assert_eq!(
+            wrap_label("abcdefghijklmno"),
+            vec!["abcdefghij", "klmno"]
+        );
+        let long = wrap_label("abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(long.len(), 2);
+        assert!(long[1].ends_with(".."));
+        assert!(long.iter().all(|s| s.chars().count() <= 10));
+    }
+
+    #[test]
+    fn wrap_label_handles_repeated_spaces_without_empty_lines() {
+        let lines = wrap_label("a  bbbbbbbbbbbbbbbbbb");
+        assert_eq!(lines.len(), 2);
+        assert!(!lines[0].is_empty());
+        assert!(!lines[1].is_empty());
+        assert_eq!(lines[0], "a");
+        assert!(lines[1].ends_with(".."));
+        let lines = wrap_label("abcdefghij ");
+        assert_eq!(lines, vec!["abcdefghij"]);
+    }
+
+    fn item(key: &str, x: i32, y: i32) -> Item {
+        Item {
+            key: key.to_string(),
+            name: key.to_string(),
+            icon: "app".to_string(),
+            x,
+            y,
+        }
+    }
+
+    #[test]
+    fn clamp_items_keeps_shortcuts_inside_work_area() {
+        let mut items = vec![item("a", -50, -50), item("b", 5000, 5000)];
+        clamp_items(&mut items, 1280, 800);
+        assert_eq!((items[0].x, items[0].y), (SIDEBAR_W + 4, TOP_H + 4));
+        assert_eq!(
+            (items[1].x, items[1].y),
+            (1280 - CELL_W - 4, 800 - BOTTOM_H - CELL_H - 4)
+        );
+        let mut tiny = vec![item("a", 10, 10)];
+        clamp_items(&mut tiny, 100, 100);
+        assert_eq!((tiny[0].x, tiny[0].y), (SIDEBAR_W + 4, TOP_H + 4));
+    }
+
+    #[test]
+    fn hit_item_prefers_topmost_overlapping_shortcut() {
+        let items = vec![item("a", 200, 100), item("b", 220, 110)];
+        assert_eq!(hit_item(&items, 205, 105), Some(0));
+        assert_eq!(hit_item(&items, 230, 120), Some(1));
+        assert_eq!(hit_item(&items, 50, 50), None);
+    }
+
+    #[test]
+    fn menu_hit_checks_bounds_header_and_disabled_rows() {
+        let entries = vec![
+            Entry {
+                label: "Open".to_string(),
+                icon: None,
+                action: Action::Open("app:x".to_string()),
+                enabled: true,
+            },
+            Entry {
+                label: "Disabled".to_string(),
+                icon: None,
+                action: Action::Reset,
+                enabled: false,
+            },
+        ];
+        let m = Menu {
+            x: 100,
+            y: 100,
+            w: 190,
+            h: 96,
+            title: "Title".to_string(),
+            entries,
+            hover: None,
+            row_h: 30,
+            head_h: 30,
+        };
+        assert_eq!(menu_hit(&m, 105, 105), None);
+        assert_eq!(menu_hit(&m, 105, 135), Some(0));
+        assert_eq!(menu_hit(&m, 105, 165), None);
+        assert_eq!(menu_hit(&m, 105, 195), None);
+        assert_eq!(menu_hit(&m, 99, 135), None);
+        assert_eq!(menu_hit(&m, 291, 135), None);
+        assert_eq!(menu_hit(&m, 290, 135), Some(0));
     }
 }

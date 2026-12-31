@@ -13,6 +13,7 @@
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,8 +29,14 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
 )
 
 
+def pkg_sort_key(path):
+    """Естественная сортировка имён пакетов: 2.32.10 новее 2.32.9."""
+    tokens = re.findall(r"\d+|\D+", os.path.basename(path))
+    return tuple((0, int(t)) if t.isdigit() else (1, t) for t in tokens)
+
+
 def find_pkg(pattern):
-    hits = sorted(glob.glob(os.path.join(PKGS, pattern)))
+    hits = sorted(glob.glob(os.path.join(PKGS, pattern)), key=pkg_sort_key)
     if not hits:
         raise SystemExit(
             "не найден пакет %s в build/pkgs (сначала запусти build/apkfetch.py)" % pattern
@@ -43,8 +50,11 @@ def extract_file(apk, match, dest):
         for ti in tar:
             name = ti.name.lstrip("./")
             if ti.isfile() and match(name):
+                member = tar.extractfile(ti)
+                if member is None:
+                    return False
                 with open(dest, "wb") as f:
-                    f.write(tar.extractfile(ti).read())
+                    shutil.copyfileobj(member, f)
                 os.chmod(dest, 0o755)
                 return True
     return False
@@ -55,7 +65,7 @@ def main():
 
     # musl: libc.so (он же динамический линкер) + заглушка libgcc_s.so
     # (rustc просит -lgcc_s, но при panic=abort символы оттуда не нужны).
-    musl_apk = find_pkg("musl-*.apk")
+    musl_apk = find_pkg("musl-[0-9]*.apk")
     libc = os.path.join(LINK, "libc.so")
     if not extract_file(musl_apk, lambda n: n == "lib/ld-musl-x86_64.so.1", libc):
         raise SystemExit("в musl-пакете нет lib/ld-musl-x86_64.so.1")
@@ -65,7 +75,7 @@ def main():
     # поэтому линкуемся с ним; если его нет — с обычным sdl2.
     sdl_apk = None
     for pattern in ("sdl2-compat-*.apk", "sdl2-*.apk"):
-        hits = sorted(glob.glob(os.path.join(PKGS, pattern)))
+        hits = sorted(glob.glob(os.path.join(PKGS, pattern)), key=pkg_sort_key)
         if hits:
             sdl_apk = hits[-1]
             break
@@ -95,6 +105,7 @@ def main():
         rustc = cargo_bin + (".exe" if os.name == "nt" else "")
         if not os.path.exists(rustc):
             rustc = "rustc"
+    os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
     sysroot = subprocess.check_output([rustc, "--print", "sysroot"], text=True).strip()
     self_contained = os.path.join(
         sysroot, "lib", "rustlib", "x86_64-unknown-linux-musl", "lib", "self-contained"

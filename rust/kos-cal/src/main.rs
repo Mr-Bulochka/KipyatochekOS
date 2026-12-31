@@ -212,8 +212,21 @@ impl Default for Theme {
     }
 }
 
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn parse_hex(s: &str) -> Option<Rgb> {
-    let s = s.trim().trim_matches('"').trim_start_matches('#');
+    let s = unquote(s).trim().trim_start_matches('#');
     if s.len() != 6 || !s.is_ascii() {
         return None;
     }
@@ -224,7 +237,7 @@ fn parse_hex(s: &str) -> Option<Rgb> {
 }
 
 fn parse_night(v: &str) -> Option<bool> {
-    let v = v.trim().trim_matches('"');
+    let v = unquote(v);
     match v.to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" => Some(true),
         "false" | "no" | "off" => Some(false),
@@ -232,41 +245,46 @@ fn parse_night(v: &str) -> Option<bool> {
     }
 }
 
-fn load_theme() -> Theme {
+fn parse_theme(text: &str) -> Theme {
     let mut t = Theme::default();
-    if let Ok(text) = fs::read_to_string(THEME_ENV) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                match k.trim() {
-                    "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
-                    "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
-                    "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
-                    "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
-                    "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
-                    "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
-                    "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
-                    "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
-                    "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
-                    "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
-                    "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
-                    "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
-                    "KOS_NIGHT" => if let Some(n) = parse_night(v) { t.night = n },
-                    "KOS_TIMEZONE" => t.timezone = v.trim_matches('"').to_string(),
-                    _ => {}
-                }
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "KOS_BG" => if let Some(c) = parse_hex(v) { t.bg = c },
+                "KOS_BG_DEEP" => if let Some(c) = parse_hex(v) { t.bg_deep = c },
+                "KOS_PANEL" => if let Some(c) = parse_hex(v) { t.panel = c },
+                "KOS_PANEL_ALT" => if let Some(c) = parse_hex(v) { t.panel_alt = c },
+                "KOS_BORDER" => if let Some(c) = parse_hex(v) { t.border = c },
+                "KOS_BORDER_HI" => if let Some(c) = parse_hex(v) { t.border_hi = c },
+                "KOS_ACCENT" => if let Some(c) = parse_hex(v) { t.accent = c },
+                "KOS_ACCENT2" => if let Some(c) = parse_hex(v) { t.accent2 = c },
+                "KOS_TEXT" => if let Some(c) = parse_hex(v) { t.text = c },
+                "KOS_TEXT_BRIGHT" => if let Some(c) = parse_hex(v) { t.text_bright = c },
+                "KOS_MUTED" => if let Some(c) = parse_hex(v) { t.muted = c },
+                "KOS_DIM" => if let Some(c) = parse_hex(v) { t.dim = c },
+                "KOS_NIGHT" => if let Some(n) = parse_night(v) { t.night = n },
+                "KOS_TIMEZONE" => t.timezone = unquote(v).to_string(),
+                _ => {}
             }
         }
     }
     t
 }
 
+fn load_theme() -> Theme {
+    match fs::read_to_string(THEME_ENV) {
+        Ok(text) => parse_theme(&text),
+        Err(_) => Theme::default(),
+    }
+}
+
 // --- календарная арифметика ---------------------------------------------------
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Today {
     y: i32,
     m: i32,
@@ -307,8 +325,12 @@ fn month_first_wd(y: i32, m: i32, today: &Today) -> i32 {
 }
 
 fn shift_month(y: i32, m: i32, delta: i32) -> (i32, i32) {
-    let idx = (y * 12 + (m - 1) + delta).clamp(12, 9999 * 12 + 11);
-    (idx.div_euclid(12), idx.rem_euclid(12) + 1)
+    let y = y.clamp(1, 9999);
+    let m = m.clamp(1, 12);
+    let idx = ((y - 1) * 12 + (m - 1))
+        .saturating_add(delta)
+        .clamp(0, 9999 * 12 - 1);
+    (idx / 12 + 1, idx % 12 + 1)
 }
 
 fn parse_ymd(s: &str) -> Option<(i32, i32, i32)> {
@@ -316,7 +338,7 @@ fn parse_ymd(s: &str) -> Option<(i32, i32, i32)> {
     let y: i32 = it.next()?.parse().ok()?;
     let m: i32 = it.next()?.parse().ok()?;
     let d: i32 = it.next()?.parse().ok()?;
-    if it.next().is_some() || y < 1 || m < 1 || m > 12 {
+    if it.next().is_some() || !(1..=9999).contains(&y) || m < 1 || m > 12 {
         return None;
     }
     if d < 1 || d > days_in_month(y, m) {
@@ -344,8 +366,17 @@ fn parse_offset(s: &str) -> Option<(u32, u32)> {
     Some((hh, mm))
 }
 
+fn valid_zone_name(tz: &str) -> bool {
+    !tz.is_empty()
+        && !tz.starts_with('/')
+        && !tz.contains("..")
+        && tz
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '/'))
+}
+
 fn tz_env(tz: &str) -> Option<String> {
-    let tz = tz.trim().trim_matches('"');
+    let tz = unquote(tz);
     if tz.is_empty() || tz == "local" {
         return None;
     }
@@ -355,7 +386,11 @@ fn tz_env(tz: &str) -> Option<String> {
     if let Some(rest) = tz.strip_prefix('-') {
         return parse_offset(rest).map(|(h, m)| format!("UTC+{:02}:{:02}", h, m));
     }
-    Some(tz.to_string())
+    if valid_zone_name(tz) {
+        Some(tz.to_string())
+    } else {
+        None
+    }
 }
 
 fn run_date(fmt: &str, tz: Option<&str>) -> Option<String> {
@@ -381,12 +416,23 @@ fn date_output(fmt: &str, tz: &str) -> Option<String> {
     run_date(fmt, None)
 }
 
-fn fallback_today() -> Today {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86400);
+fn fallback_offset_secs(tz: &str) -> i64 {
+    let tz = unquote(tz);
+    if let Some(rest) = tz.strip_prefix('+') {
+        parse_offset(rest)
+            .map(|(h, m)| h as i64 * 3600 + m as i64 * 60)
+            .unwrap_or(0)
+    } else if let Some(rest) = tz.strip_prefix('-') {
+        parse_offset(rest)
+            .map(|(h, m)| -(h as i64 * 3600 + m as i64 * 60))
+            .unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+fn today_from_unix(secs: i64, offset_secs: i64) -> Today {
+    let days = secs.saturating_add(offset_secs).div_euclid(86400);
     // Гражданская дата из числа дней от 1970-01-01 (алгоритм Ховарда Хиннанта).
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -407,22 +453,36 @@ fn fallback_today() -> Today {
     }
 }
 
+fn fallback_today(tz: &str) -> Today {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    today_from_unix(secs, fallback_offset_secs(tz))
+}
+
+fn parse_today_output(s: &str) -> Option<Today> {
+    let mut it = s.split_whitespace();
+    let (y, m, d) = parse_ymd(it.next()?)?;
+    let wd_tok = it.next();
+    if it.next().is_some() {
+        return None;
+    }
+    let wd = wd_tok
+        .and_then(|w| w.parse::<i32>().ok())
+        .filter(|w| (1..=7).contains(w))
+        .unwrap_or_else(|| (weekday_first(y, m) + d - 1).rem_euclid(7) + 1);
+    Some(Today { y, m, d, wd })
+}
+
 fn read_today(tz: &str) -> Today {
-    match date_output("+%Y-%m-%d", tz).and_then(|s| parse_ymd(&s)) {
-        Some((y, m, d)) => {
-            let wd_fallback = ((weekday_first(y, m) + d - 1) % 7) + 1;
-            let wd = date_output("+%u", tz)
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .filter(|w| (1..=7).contains(w))
-                .unwrap_or(wd_fallback);
-            Today { y, m, d, wd }
-        }
-        None => fallback_today(),
+    match date_output("+%Y-%m-%d %u", tz).and_then(|s| parse_today_output(&s)) {
+        Some(today) => today,
+        None => fallback_today(tz),
     }
 }
 
-fn refresh_today(today: &mut Today, view_y: &mut i32, view_m: &mut i32, tz: &str) -> bool {
-    let new_today = read_today(tz);
+fn apply_today(new_today: Today, today: &mut Today, view_y: &mut i32, view_m: &mut i32) -> bool {
     if new_today == *today {
         return false;
     }
@@ -433,6 +493,10 @@ fn refresh_today(today: &mut Today, view_y: &mut i32, view_m: &mut i32, tz: &str
         *view_m = today.m;
     }
     true
+}
+
+fn refresh_today(today: &mut Today, view_y: &mut i32, view_m: &mut i32, tz: &str) -> bool {
+    apply_today(read_today(tz), today, view_y, view_m)
 }
 
 // --- шрифты и иконка ----------------------------------------------------------
@@ -480,6 +544,22 @@ impl Fonts {
     }
 }
 
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.f20.is_null() {
+                TTF_CloseFont(self.f20);
+            }
+            if !self.f40.is_null() {
+                TTF_CloseFont(self.f40);
+            }
+            if self.inited {
+                TTF_Quit();
+            }
+        }
+    }
+}
+
 struct Icon {
     tex: *mut c_void,
     failed: bool,
@@ -521,8 +601,10 @@ impl Icon {
             }
         }
     }
+}
 
-    fn destroy(&mut self) {
+impl Drop for Icon {
+    fn drop(&mut self) {
         if !self.tex.is_null() {
             unsafe {
                 SDL_DestroyTexture(self.tex);
@@ -869,6 +951,42 @@ fn mtime_of(path: &str) -> Option<std::time::SystemTime> {
 }
 
 // --- цикл приложения ----------------------------------------------------------
+struct SdlGuard;
+
+impl Drop for SdlGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_Quit() };
+    }
+}
+
+struct ImgGuard {
+    inited: bool,
+}
+
+impl Drop for ImgGuard {
+    fn drop(&mut self) {
+        if self.inited {
+            unsafe { IMG_Quit() };
+        }
+    }
+}
+
+struct WindowGuard(*mut c_void);
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyWindow(self.0) };
+    }
+}
+
+struct RendererGuard(*mut c_void);
+
+impl Drop for RendererGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyRenderer(self.0) };
+    }
+}
+
 fn run() -> Result<(), String> {
     // Имя приложения для Wayland (app_id окна в Sway) и X11.
     for (k, v) in [
@@ -883,12 +1001,12 @@ fn run() -> Result<(), String> {
         }
     }
 
-    unsafe {
-        if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
-            return Err(format!("SDL_Init: {}", sdl_error()));
-        }
-        let _ = IMG_Init(IMG_INIT_PNG);
+    if unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) } != 0 {
+        return Err(format!("SDL_Init: {}", sdl_error()));
     }
+    let _sdl = SdlGuard;
+    let img_inited = unsafe { IMG_Init(IMG_INIT_PNG) } != 0;
+    let _img = ImgGuard { inited: img_inited };
 
     let fonts = Fonts::open();
 
@@ -906,16 +1024,15 @@ fn run() -> Result<(), String> {
     if window.is_null() {
         return Err(format!("окно не создано: {}", sdl_error()));
     }
+    let _window = WindowGuard(window);
     let mut renderer = unsafe { SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) };
     if renderer.is_null() {
         renderer = unsafe { SDL_CreateRenderer(window, -1, 0) };
     }
     if renderer.is_null() {
-        unsafe {
-            SDL_DestroyWindow(window);
-        }
         return Err(format!("рендерер не создан: {}", sdl_error()));
     }
+    let _renderer = RendererGuard(renderer);
     unsafe {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
@@ -1111,32 +1228,15 @@ fn run() -> Result<(), String> {
         }
     }
 
-    icon.destroy();
-    if !fonts.f20.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f20);
-        }
-    }
-    if !fonts.f40.is_null() {
-        unsafe {
-            TTF_CloseFont(fonts.f40);
-        }
-    }
-    if fonts.inited {
-        unsafe {
-            TTF_Quit();
-        }
-    }
-    unsafe {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        IMG_Quit();
-        SDL_Quit();
-    }
     Ok(())
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-cal-pixel — пиксельный календарь (SDL2)");
+        println!("Использование: kos-cal-pixel [--persist]");
+        return;
+    }
     // В kOS окно рисует Wayland (Sway). Если драйвер не задан, выбираем по
     // окружению. SDL_APP_NAME задаёт app_id=kos-cal-pixel для Sway.
     if std::env::var_os("SDL_VIDEODRIVER").is_none()
@@ -1151,5 +1251,186 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("kos-cal-pixel: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leap_years_and_month_lengths() {
+        assert!(is_leap(2000));
+        assert!(!is_leap(1900));
+        assert!(is_leap(2024));
+        assert!(!is_leap(2023));
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2023, 2), 28);
+        assert_eq!(days_in_month(2026, 4), 30);
+        assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn weekday_first_matches_known_dates() {
+        // 0=Пн .. 6=Вс
+        assert_eq!(weekday_first(1970, 1), 3);
+        assert_eq!(weekday_first(2000, 1), 5);
+        assert_eq!(weekday_first(2024, 2), 3);
+        assert_eq!(weekday_first(2026, 12), 1);
+    }
+
+    #[test]
+    fn month_first_wd_uses_today_weekday_for_current_month() {
+        let today = Today { y: 2026, m: 12, d: 31, wd: 4 };
+        assert_eq!(month_first_wd(2026, 12, &today), 1);
+        assert_eq!(month_first_wd(2026, 12, &today), weekday_first(2026, 12));
+        let other = Today { y: 2026, m: 12, d: 1, wd: 2 };
+        assert_eq!(month_first_wd(2026, 12, &other), 1);
+    }
+
+    #[test]
+    fn shift_month_wraps_and_clamps() {
+        assert_eq!(shift_month(2026, 1, -1), (2025, 12));
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+        assert_eq!(shift_month(2026, 6, 13), (2027, 7));
+        assert_eq!(shift_month(2026, 6, -13), (2025, 5));
+        assert_eq!(shift_month(2026, 6, 0), (2026, 6));
+        assert_eq!(shift_month(1, 1, -1), (1, 1));
+        assert_eq!(shift_month(9999, 12, 1), (9999, 12));
+    }
+
+    #[test]
+    fn parse_ymd_validates_calendar_and_bounds() {
+        assert_eq!(parse_ymd("2026-12-31"), Some((2026, 12, 31)));
+        assert_eq!(parse_ymd("2024-02-29"), Some((2024, 2, 29)));
+        assert_eq!(parse_ymd("2023-02-29"), None);
+        assert_eq!(parse_ymd("2026-13-01"), None);
+        assert_eq!(parse_ymd("2026-00-01"), None);
+        assert_eq!(parse_ymd("2026-12-00"), None);
+        assert_eq!(parse_ymd("2026-12-32"), None);
+        assert_eq!(parse_ymd("2026-12-31-1"), None);
+        assert_eq!(parse_ymd("0-01-01"), None);
+        assert_eq!(parse_ymd("10000-01-01"), None);
+        assert_eq!(parse_ymd("not-a-date"), None);
+    }
+
+    #[test]
+    fn parse_offset_handles_colon_compact_and_hour_only() {
+        assert_eq!(parse_offset("05:00"), Some((5, 0)));
+        assert_eq!(parse_offset("0530"), Some((5, 30)));
+        assert_eq!(parse_offset("5"), Some((5, 0)));
+        assert_eq!(parse_offset("23:59"), Some((23, 59)));
+        assert_eq!(parse_offset("24:00"), None);
+        assert_eq!(parse_offset("12:60"), None);
+        assert_eq!(parse_offset("abc"), None);
+        assert_eq!(parse_offset(""), None);
+    }
+
+    #[test]
+    fn tz_env_converts_offsets_and_rejects_bad_names() {
+        assert_eq!(tz_env(""), None);
+        assert_eq!(tz_env("local"), None);
+        assert_eq!(tz_env("+05:00"), Some("UTC-05:00".to_string()));
+        assert_eq!(tz_env("-03:30"), Some("UTC+03:30".to_string()));
+        assert_eq!(tz_env("Asia/Yekaterinburg"), Some("Asia/Yekaterinburg".to_string()));
+        assert_eq!(tz_env("\"Europe/Moscow\""), Some("Europe/Moscow".to_string()));
+        assert_eq!(tz_env("../etc/passwd"), None);
+        assert_eq!(tz_env("/etc/localtime"), None);
+        assert_eq!(tz_env("bad zone"), None);
+    }
+
+    #[test]
+    fn theme_parsing_supports_quotes_and_defaults() {
+        let t = parse_theme(
+            "KOS_BG=\"#010203\"\nKOS_ACCENT='#a0b0c0'\nKOS_NIGHT=700\nKOS_TIMEZONE=\"+05:00\"\nKOS_DIM=zzzzzz\n",
+        );
+        assert_eq!(t.bg, (1, 2, 3));
+        assert_eq!(t.accent, (0xa0, 0xb0, 0xc0));
+        assert!(t.night);
+        assert_eq!(t.timezone, "+05:00");
+        assert_eq!(t.dim, Theme::default().dim);
+        let day = parse_theme("KOS_NIGHT=499\n");
+        assert!(!day.night);
+    }
+
+    #[test]
+    fn parse_hex_handles_quotes_and_rejects_garbage() {
+        assert_eq!(parse_hex("\"#0d0906\""), Some((0x0d, 0x09, 0x06)));
+        assert_eq!(parse_hex("'#ffffff'"), Some((255, 255, 255)));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#gggggg"), None);
+        assert_eq!(parse_hex("абвгдг"), None);
+    }
+
+    #[test]
+    fn today_from_unix_matches_civil_calendar() {
+        assert_eq!(today_from_unix(0, 0), Today { y: 1970, m: 1, d: 1, wd: 4 });
+        assert_eq!(
+            today_from_unix(951782400, 0),
+            Today { y: 2000, m: 2, d: 29, wd: 2 }
+        );
+        assert_eq!(
+            today_from_unix(1798675200, 0),
+            Today { y: 2026, m: 12, d: 31, wd: 4 }
+        );
+        assert_eq!(
+            today_from_unix(1798675200 + 20 * 3600, 5 * 3600),
+            Today { y: 2027, m: 1, d: 1, wd: 5 }
+        );
+        assert_eq!(
+            today_from_unix(1798675200, -3 * 3600),
+            Today { y: 2026, m: 12, d: 30, wd: 3 }
+        );
+    }
+
+    #[test]
+    fn fallback_offset_parses_theme_timezone() {
+        assert_eq!(fallback_offset_secs("+05:00"), 5 * 3600);
+        assert_eq!(fallback_offset_secs("-03:30"), -(3 * 3600 + 30 * 60));
+        assert_eq!(fallback_offset_secs("Asia/Yekaterinburg"), 0);
+        assert_eq!(fallback_offset_secs("local"), 0);
+    }
+
+    #[test]
+    fn parse_today_output_uses_date_and_weekday() {
+        assert_eq!(
+            parse_today_output("2026-12-31 4"),
+            Some(Today { y: 2026, m: 12, d: 31, wd: 4 })
+        );
+        assert_eq!(
+            parse_today_output("2026-12-31"),
+            Some(Today { y: 2026, m: 12, d: 31, wd: 4 })
+        );
+        assert_eq!(
+            parse_today_output("2026-12-31 bad"),
+            Some(Today { y: 2026, m: 12, d: 31, wd: 4 })
+        );
+        assert_eq!(parse_today_output("2026-12-31 4 extra"), None);
+        assert_eq!(parse_today_output("bad"), None);
+        assert_eq!(parse_today_output(""), None);
+    }
+
+    #[test]
+    fn apply_today_follows_current_month_only_when_viewing_it() {
+        let old = Today { y: 2026, m: 12, d: 31, wd: 4 };
+        let new = Today { y: 2027, m: 1, d: 1, wd: 5 };
+        let mut today = old;
+        let mut vy = 2026;
+        let mut vm = 12;
+        assert!(apply_today(new, &mut today, &mut vy, &mut vm));
+        assert_eq!(today, new);
+        assert_eq!((vy, vm), (2027, 1));
+
+        let mut today = old;
+        let mut vy = 2026;
+        let mut vm = 10;
+        assert!(apply_today(new, &mut today, &mut vy, &mut vm));
+        assert_eq!((vy, vm), (2026, 10));
+
+        let mut today = new;
+        let mut vy = 2027;
+        let mut vm = 1;
+        assert!(!apply_today(new, &mut today, &mut vy, &mut vm));
+        assert_eq!((vy, vm), (2027, 1));
     }
 }

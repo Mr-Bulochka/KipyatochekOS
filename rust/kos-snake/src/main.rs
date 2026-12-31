@@ -202,9 +202,32 @@ impl Fonts {
         let med = open_first(&bold, 22);
         let small = open_first(&regular, 15);
         if big.is_null() || med.is_null() || small.is_null() {
+            unsafe {
+                if !big.is_null() {
+                    TTF_CloseFont(big);
+                }
+                if !med.is_null() {
+                    TTF_CloseFont(med);
+                }
+                if !small.is_null() {
+                    TTF_CloseFont(small);
+                }
+                TTF_Quit();
+            }
             return None;
         }
         Some(Fonts { big, med, small })
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            TTF_CloseFont(self.big);
+            TTF_CloseFont(self.med);
+            TTF_CloseFont(self.small);
+            TTF_Quit();
+        }
     }
 }
 
@@ -403,8 +426,16 @@ impl Audio {
     }
 }
 
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if self.dev != 0 {
+            unsafe { SDL_CloseAudioDevice(self.dev) };
+        }
+    }
+}
+
 // --- игровая логика -----------------------------------------------------------
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Dir {
     Up,
     Down,
@@ -432,7 +463,7 @@ impl Dir {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
     Playing,
     Paused,
@@ -459,7 +490,11 @@ struct Game {
     acc: u32,
     rng: u64,
     mouse_target: Option<(i32, i32)>,
-    mouse_until: u32,
+    mouse_until: Option<u32>,
+}
+
+fn mouse_deadline_active(now: u32, until: u32) -> bool {
+    (now.wrapping_sub(until) as i32) < 0
 }
 
 impl Game {
@@ -476,7 +511,7 @@ impl Game {
             acc: 0,
             rng: (now as u64) ^ 0x9e37_79b9_7f4a_7c15,
             mouse_target: None,
-            mouse_until: 0,
+            mouse_until: None,
         };
         g.reset();
         g
@@ -496,7 +531,7 @@ impl Game {
         self.acc = 0;
         self.state = State::Playing;
         self.mouse_target = None;
-        self.mouse_until = 0;
+        self.mouse_until = None;
         self.spawn_food();
     }
 
@@ -556,7 +591,11 @@ impl Game {
 
     // Мышь: если курсор недавно двигали, поворачиваем к нему на каждом шаге.
     fn steer_to_mouse(&mut self, now: u32) {
-        if now >= self.mouse_until {
+        let until = match self.mouse_until {
+            Some(u) => u,
+            None => return,
+        };
+        if !mouse_deadline_active(now, until) {
             return;
         }
         let (mx, my) = match self.mouse_target {
@@ -574,17 +613,37 @@ impl Game {
         if dx.abs() <= CELL / 2 && dy.abs() <= CELL / 2 {
             return;
         }
-        let horizontal = if dx > 0 { Dir::Right } else { Dir::Left };
-        let vertical = if dy > 0 { Dir::Down } else { Dir::Up };
-        let (first, second) = if dx.abs() >= dy.abs() {
-            (horizontal, vertical)
+        let horizontal = if dx > 0 {
+            Some(Dir::Right)
+        } else if dx < 0 {
+            Some(Dir::Left)
         } else {
-            (vertical, horizontal)
+            None
         };
-        if first != self.dir.opposite() {
-            self.next_dir = first;
-        } else if second != self.dir.opposite() {
-            self.next_dir = second;
+        let vertical = if dy > 0 {
+            Some(Dir::Down)
+        } else if dy < 0 {
+            Some(Dir::Up)
+        } else {
+            None
+        };
+        let (first, second) = match (horizontal, vertical) {
+            (Some(h), Some(v)) => {
+                if dx.abs() >= dy.abs() {
+                    (Some(h), Some(v))
+                } else {
+                    (Some(v), Some(h))
+                }
+            }
+            (Some(h), None) => (Some(h), None),
+            (None, Some(v)) => (Some(v), None),
+            (None, None) => return,
+        };
+        for cand in [first, second].into_iter().flatten() {
+            if cand != self.dir.opposite() {
+                self.next_dir = cand;
+                break;
+            }
         }
     }
 
@@ -618,8 +677,13 @@ impl Game {
             self.score += 10;
             if self.score > self.best {
                 self.best = self.score;
+                save_best(self.best);
             }
             self.tick_ms = (self.tick_ms - 4).max(70);
+            if self.snake.len() >= (COLS * ROWS) as usize {
+                self.state = State::GameOver;
+                return Some(Sound::GameOver);
+            }
             self.spawn_food();
             Some(Sound::Eat)
         } else {
@@ -638,7 +702,14 @@ fn load_best() -> u32 {
 }
 
 fn save_best(best: u32) {
-    let _ = fs::write("/persist/snake.best", format!("{}\n", best));
+    let content = format!("{}\n", best);
+    let tmp = "/persist/snake.best.tmp";
+    if fs::write(tmp, &content).is_ok() {
+        if fs::rename(tmp, "/persist/snake.best").is_err() {
+            let _ = fs::remove_file(tmp);
+            let _ = fs::write("/persist/snake.best", &content);
+        }
+    }
 }
 
 // --- отрисовка ----------------------------------------------------------------
@@ -866,11 +937,36 @@ fn read_i32(buf: &[u8], off: usize) -> i32 {
     i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+struct SdlGuard;
+
+impl Drop for SdlGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_Quit() };
+    }
+}
+
+struct WindowGuard(*mut c_void);
+
+impl Drop for WindowGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyWindow(self.0) };
+    }
+}
+
+struct RendererGuard(*mut c_void);
+
+impl Drop for RendererGuard {
+    fn drop(&mut self) {
+        unsafe { SDL_DestroyRenderer(self.0) };
+    }
+}
+
 fn run() -> Result<(), String> {
     // Видео и события обязательны, звук — по возможности.
     if unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) } != 0 {
         return Err(format!("SDL_Init: {}", sdl_error()));
     }
+    let _sdl = SdlGuard;
     let audio_ok = unsafe { SDL_InitSubSystem(SDL_INIT_AUDIO) } == 0;
 
     // Имя приложения для Wayland (app_id окна в Sway).
@@ -900,6 +996,7 @@ fn run() -> Result<(), String> {
     if window.is_null() {
         return Err(format!("SDL_CreateWindow: {}", sdl_error()));
     }
+    let _window = WindowGuard(window);
 
     // Сначала программный рендер (в QEMU он быстрее и надёжнее), потом общий.
     let mut renderer = unsafe { SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) };
@@ -909,6 +1006,7 @@ fn run() -> Result<(), String> {
     if renderer.is_null() {
         return Err(format!("SDL_CreateRenderer: {}", sdl_error()));
     }
+    let _renderer = RendererGuard(renderer);
     unsafe {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
@@ -941,35 +1039,40 @@ fn run() -> Result<(), String> {
                 SDL_QUIT => running = false,
                 SDL_KEYDOWN => {
                     let sym = read_u32(&ev.0, 20);
+                    let repeat = ev.0[13] != 0;
                     match sym {
                         SDLK_ESCAPE => running = false,
                         SDLK_UP | SDLK_W => {
                             game.set_dir(Dir::Up);
-                            game.mouse_until = 0;
+                            game.mouse_until = None;
                         }
                         SDLK_DOWN | SDLK_S => {
                             game.set_dir(Dir::Down);
-                            game.mouse_until = 0;
+                            game.mouse_until = None;
                         }
                         SDLK_LEFT | SDLK_A => {
                             game.set_dir(Dir::Left);
-                            game.mouse_until = 0;
+                            game.mouse_until = None;
                         }
                         SDLK_RIGHT | SDLK_D => {
                             game.set_dir(Dir::Right);
-                            game.mouse_until = 0;
+                            game.mouse_until = None;
                         }
                         SDLK_SPACE | SDLK_P => {
-                            if let Some(s) = game.toggle_pause() {
-                                play_sound(&audio, s);
+                            if !repeat {
+                                if let Some(s) = game.toggle_pause() {
+                                    play_sound(&audio, s);
+                                }
                             }
                         }
                         SDLK_R => {
-                            let s = game.restart();
-                            play_sound(&audio, s);
+                            if !repeat {
+                                let s = game.restart();
+                                play_sound(&audio, s);
+                            }
                         }
                         SDLK_RETURN => {
-                            if game.state == State::GameOver {
+                            if !repeat && game.state == State::GameOver {
                                 let s = game.restart();
                                 play_sound(&audio, s);
                             }
@@ -981,7 +1084,7 @@ fn run() -> Result<(), String> {
                     let x = read_i32(&ev.0, 20);
                     let y = read_i32(&ev.0, 24);
                     game.mouse_target = Some((x, y));
-                    game.mouse_until = now.wrapping_add(2500);
+                    game.mouse_until = Some(now.wrapping_add(2500));
                 }
                 SDL_MOUSEBUTTONDOWN => {
                     let button = ev.0[16];
@@ -993,7 +1096,7 @@ fn run() -> Result<(), String> {
                             play_sound(&audio, s);
                         } else {
                             game.mouse_target = Some((x, y));
-                            game.mouse_until = now.wrapping_add(2500);
+                            game.mouse_until = Some(now.wrapping_add(2500));
                         }
                     } else if button == 3 {
                         if let Some(s) = game.toggle_pause() {
@@ -1030,26 +1133,15 @@ fn run() -> Result<(), String> {
         }
     }
 
-    if audio.dev != 0 {
-        unsafe { SDL_CloseAudioDevice(audio.dev) };
-    }
-    if let Some(f) = fonts {
-        unsafe {
-            TTF_CloseFont(f.big);
-            TTF_CloseFont(f.med);
-            TTF_CloseFont(f.small);
-            TTF_Quit();
-        }
-    }
-    unsafe {
-        SDL_DestroyRenderer(renderer);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-    }
     Ok(())
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-snake — змейка kOS (SDL2)");
+        println!("Управление: стрелки/WASD/мышь — движение, Space/ПКМ — пауза, R/Enter — заново, Esc — выход");
+        return;
+    }
     // В kOS окно рисует Wayland (Sway), звук — ALSA. Если пользователь не
     // задал драйверы сам, выбираем их по окружению.
     if std::env::var_os("SDL_VIDEODRIVER").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -1063,5 +1155,216 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("kos-snake: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_game(best: u32) -> Game {
+        let mut g = Game::new(0, best);
+        g.food = (0, 0);
+        g
+    }
+
+    #[test]
+    fn direction_opposites() {
+        assert_eq!(Dir::Up.opposite(), Dir::Down);
+        assert_eq!(Dir::Down.opposite(), Dir::Up);
+        assert_eq!(Dir::Left.opposite(), Dir::Right);
+        assert_eq!(Dir::Right.opposite(), Dir::Left);
+    }
+
+    #[test]
+    fn new_game_starts_playing_with_four_cells_and_free_food() {
+        let g = Game::new(12345, 7);
+        assert_eq!(g.state, State::Playing);
+        assert_eq!(g.snake.len(), 4);
+        assert_eq!(g.snake.front().copied(), Some((COLS / 2, ROWS / 2)));
+        assert_eq!(g.dir, Dir::Right);
+        assert_eq!(g.score, 0);
+        assert_eq!(g.tick_ms, 150);
+        assert_eq!(g.best, 7);
+        assert!(!g.snake.contains(&g.food));
+    }
+
+    #[test]
+    fn set_dir_rejects_reverse_turn() {
+        let mut g = empty_game(1000);
+        g.set_dir(Dir::Left);
+        assert_eq!(g.next_dir, Dir::Right);
+        g.set_dir(Dir::Up);
+        assert_eq!(g.next_dir, Dir::Up);
+        g.set_dir(Dir::Left);
+        assert_eq!(g.next_dir, Dir::Up);
+    }
+
+    #[test]
+    fn step_moves_and_pops_tail() {
+        let mut g = empty_game(1000);
+        let head = g.snake.front().copied().unwrap();
+        assert!(g.step(0).is_none());
+        assert_eq!(g.snake.front().copied(), Some((head.0 + 1, head.1)));
+        assert_eq!(g.snake.len(), 4);
+        assert_eq!(g.score, 0);
+        assert_eq!(g.state, State::Playing);
+    }
+
+    #[test]
+    fn eating_grows_snake_and_accelerates() {
+        let mut g = empty_game(1000);
+        let head = g.snake.front().copied().unwrap();
+        g.food = (head.0 + 1, head.1);
+        assert!(matches!(g.step(0), Some(Sound::Eat)));
+        assert_eq!(g.snake.len(), 5);
+        assert_eq!(g.score, 10);
+        assert_eq!(g.tick_ms, 146);
+        assert!(!g.snake.contains(&g.food));
+    }
+
+    #[test]
+    fn wall_collision_ends_game() {
+        let mut g = empty_game(1000);
+        g.snake.clear();
+        for x in (0..=COLS - 1).rev() {
+            g.snake.push_back((x, 0));
+        }
+        g.dir = Dir::Up;
+        g.next_dir = Dir::Up;
+        assert!(matches!(g.step(0), Some(Sound::GameOver)));
+        assert_eq!(g.state, State::GameOver);
+    }
+
+    #[test]
+    fn self_collision_ends_game_but_tail_follow_is_allowed() {
+        let mut g = empty_game(1000);
+        g.snake = VecDeque::from([(5, 5), (4, 5), (4, 6), (5, 6), (6, 6)]);
+        g.dir = Dir::Down;
+        g.next_dir = Dir::Down;
+        assert!(matches!(g.step(0), Some(Sound::GameOver)));
+        assert_eq!(g.state, State::GameOver);
+
+        let mut g = empty_game(1000);
+        g.snake = VecDeque::from([(5, 5), (4, 5), (4, 6), (5, 6)]);
+        g.dir = Dir::Down;
+        g.next_dir = Dir::Down;
+        assert!(g.step(0).is_none());
+        assert_eq!(g.state, State::Playing);
+        assert_eq!(g.snake.front().copied(), Some((5, 6)));
+    }
+
+    #[test]
+    fn full_board_after_last_food_is_game_over() {
+        let mut g = empty_game(u32::MAX);
+        g.snake.clear();
+        g.snake.push_back((28, 19));
+        for y in 0..ROWS {
+            for x in 0..COLS {
+                if (x, y) != (28, 19) && (x, y) != (29, 19) {
+                    g.snake.push_back((x, y));
+                }
+            }
+        }
+        g.dir = Dir::Right;
+        g.next_dir = Dir::Right;
+        g.food = (29, 19);
+        assert!(matches!(g.step(0), Some(Sound::GameOver)));
+        assert_eq!(g.state, State::GameOver);
+        assert_eq!(g.snake.len(), (COLS * ROWS) as usize);
+    }
+
+    #[test]
+    fn steer_to_mouse_turns_toward_cursor() {
+        let mut g = empty_game(1000);
+        let (hx, hy) = g.snake.front().copied().unwrap();
+        let cx = FIELD_X + hx * CELL + CELL / 2;
+        let cy = FIELD_Y + hy * CELL + CELL / 2;
+        g.mouse_target = Some((cx - 100, cy - 100));
+        g.mouse_until = Some(100 + 2500);
+        g.steer_to_mouse(100);
+        assert_eq!(g.next_dir, Dir::Up);
+    }
+
+    #[test]
+    fn steer_to_mouse_does_not_turn_when_cursor_is_directly_behind() {
+        let mut g = empty_game(1000);
+        let (hx, hy) = g.snake.front().copied().unwrap();
+        let cx = FIELD_X + hx * CELL + CELL / 2;
+        let cy = FIELD_Y + hy * CELL + CELL / 2;
+        g.mouse_target = Some((cx - 100, cy));
+        g.mouse_until = Some(100 + 2500);
+        g.steer_to_mouse(100);
+        assert_eq!(g.next_dir, Dir::Right);
+
+        g.dir = Dir::Up;
+        g.next_dir = Dir::Up;
+        g.mouse_target = Some((cx, cy + 100));
+        g.steer_to_mouse(100);
+        assert_eq!(g.next_dir, Dir::Up);
+
+        g.dir = Dir::Right;
+        g.next_dir = Dir::Right;
+        g.mouse_target = Some((cx, cy - 100));
+        g.steer_to_mouse(100);
+        assert_eq!(g.next_dir, Dir::Up);
+    }
+
+    #[test]
+    fn steer_to_mouse_ignores_opposite_axis() {
+        let mut g = empty_game(1000);
+        let (hx, hy) = g.snake.front().copied().unwrap();
+        let cx = FIELD_X + hx * CELL + CELL / 2;
+        let cy = FIELD_Y + hy * CELL + CELL / 2;
+        g.mouse_target = Some((cx - 100, cy + 20));
+        g.mouse_until = Some(100 + 2500);
+        g.steer_to_mouse(100);
+        assert_eq!(g.next_dir, Dir::Down);
+    }
+
+    #[test]
+    fn mouse_deadline_wraps_with_u32_ticks() {
+        assert!(mouse_deadline_active(100, 2600));
+        assert!(!mouse_deadline_active(2600, 2600));
+        assert!(!mouse_deadline_active(2601, 2600));
+        let now = u32::MAX - 1000;
+        let until = now.wrapping_add(2500);
+        assert!(mouse_deadline_active(now, until));
+        assert!(mouse_deadline_active(now.wrapping_add(1500), until));
+        assert!(!mouse_deadline_active(until, until));
+        assert!(!mouse_deadline_active(until.wrapping_add(1), until));
+    }
+
+    #[test]
+    fn pause_toggles_only_while_playing_or_paused() {
+        let mut g = empty_game(1000);
+        assert!(g.toggle_pause().is_some());
+        assert_eq!(g.state, State::Paused);
+        assert!(g.toggle_pause().is_some());
+        assert_eq!(g.state, State::Playing);
+        g.state = State::GameOver;
+        assert!(g.toggle_pause().is_none());
+        assert_eq!(g.state, State::GameOver);
+    }
+
+    #[test]
+    fn restart_resets_score_speed_and_state() {
+        let mut g = empty_game(1000);
+        g.score = 50;
+        g.tick_ms = 90;
+        g.state = State::GameOver;
+        assert!(matches!(g.restart(), Sound::Start));
+        assert_eq!(g.state, State::Playing);
+        assert_eq!(g.score, 0);
+        assert_eq!(g.tick_ms, 150);
+        assert_eq!(g.snake.len(), 4);
+    }
+
+    #[test]
+    fn color_mix_clamps_and_blends() {
+        assert_eq!(mix((0, 100, 255), (255, 0, 0), 0.0), (0, 100, 255));
+        assert_eq!(mix((0, 100, 255), (255, 0, 0), 1.0), (255, 0, 0));
+        assert_eq!(mix((0, 0, 0), (255, 255, 255), 0.5), (127, 127, 127));
+        assert_eq!(mix((0, 0, 0), (255, 255, 255), -1.0), (0, 0, 0));
     }
 }
