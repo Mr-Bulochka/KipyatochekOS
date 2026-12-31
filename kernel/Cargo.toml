@@ -2,7 +2,7 @@
 name = "kos-kernel"
 version = "0.1.0"
 edition = "2021"
-description = "Experimental kOS kernel in Rust (milestone 7)"
+description = "Experimental kOS kernel in Rust (milestone 11)"
 
 [dependencies]
 

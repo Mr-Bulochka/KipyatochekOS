@@ -32,6 +32,7 @@ pub enum FdKind {
     File { file: usize, offset: usize, writable: bool, append: bool },
     PipeRead { pipe: usize },
     PipeWrite { pipe: usize },
+    Socket { sock: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +149,9 @@ pub fn clone_task(dst: usize, src: usize) {
             FdKind::File { file, .. } => {
                 file_objs()[file].refs += 1;
             }
+            FdKind::Socket { sock } => {
+                crate::socket::ref_sock(sock);
+            }
             _ => {}
         }
     }
@@ -177,6 +181,9 @@ fn release_entry(e: &FdEntry) {
         }
         FdKind::File { file, .. } => {
             unref_file(file);
+        }
+        FdKind::Socket { sock } => {
+            crate::socket::unref(sock);
         }
         _ => {}
     }
@@ -328,6 +335,9 @@ fn install_copy(pid: usize, new_fd: usize, e: &FdEntry) {
         }
         FdKind::File { file, .. } => {
             file_objs()[file].refs += 1;
+        }
+        FdKind::Socket { sock } => {
+            crate::socket::ref_sock(sock);
         }
         _ => {}
     }
@@ -495,6 +505,23 @@ pub fn file_write_at(idx: usize, offset: usize, data: &[u8]) -> bool {
     if end > objs[idx].len {
         objs[idx].len = end;
     }
+    true
+}
+
+/// Устанавливает дескриптор на сокет, забирая одну существующую ссылку
+/// (refs = 1 у нового сокета или у принятого из очереди accept).
+pub fn install_socket(pid: usize, fd: usize, sock: usize) -> bool {
+    if pid >= sched::MAX_TASKS || fd >= MAX_FD {
+        return false;
+    }
+    if get(pid, fd).is_some() {
+        close(pid, fd);
+    }
+    table(pid)[fd] = FdEntry {
+        kind: FdKind::Socket { sock },
+        flags: 0,
+        open_flags: O_RDWR,
+    };
     true
 }
 

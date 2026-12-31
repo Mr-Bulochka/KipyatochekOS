@@ -72,8 +72,15 @@ powershell -ExecutionPolicy Bypass -File .\kOSb.ps1 -DryRun   # показать
 ### Внутри kOS (live-система)
 
 `kos-browser` (или `Super+B` в рабочем столе) запускает Chromium с
-`--load-extension=/etc/kosb/extension` и стартовой страницей
-`chrome-extension://elleenocadebamblnnbjpkknaabhpfee/start.html`.
+`--load-extension=/etc/kosb/extension` и открывает `chrome://newtab`, которую
+расширение подменяет на стартовую страницу kOSb
+(`chrome-extension://elleenocadebamblnnbjpkknaabhpfee/start.html`).
+
+Лаунчер понимает `--help`, `--version`, `--incognito`/`--private`,
+`--new-window`, `--new-tab`, `--app=URL`, `--doh-mode=`,
+`--doh-provider=`, `--doh-template=` и одну цель (URL `http/https/file` или
+локальный файл — HTML, PDF, картинка — преобразуется в `file://`). Остальные
+флаги и цели с `-` отклоняются, чтобы нельзя было подсунуть опции Chromium.
 
 Настройки DoH в kOS берутся из `/etc/kosb/doh.conf`, а если его нет — из
 настроек расширения (best-effort) или по умолчанию `secure` + Cloudflare:
@@ -110,14 +117,27 @@ ID расширения постоянный: он задан полем `key` �
   Access API.
 - **Защита от фингерпринтинга** — включена по умолчанию. Фоновый service worker
   регистрирует `fingerprint.js` в MAIN world на `document_start` (только когда
-  защита включена). Скрипт:
-  - добавляет детерминированный незаметный шум в canvas `toDataURL`/`toBlob`;
+  защита включена; отдельный сайт можно исключить через `kosb:fp:<домен>`).
+  Скрипт:
+  - добавляет детерминированный незаметный шум в canvas `toDataURL`/`toBlob`/
+    `getImageData`;
   - подменяет WebGL vendor/renderer и добавляет шум в маленькие `readPixels`;
   - добавляет едва слышимый шум в `OfflineAudioContext` и `AnalyserNode`;
-  - подменяет `navigator.hardwareConcurrency`, `deviceMemory`, `webdriver`;
+  - подменяет `navigator.hardwareConcurrency`, `deviceMemory`, `webdriver`,
+    `maxTouchPoints`, `doNotTrack`, `plugins`/`mimeTypes`, `getBattery`,
+    `enumerateDevices`, `NetworkInformation`;
+  - подменяет `screen` (`width/height`/`avail*`/`colorDepth`), обезличивает
+    WebGPU `GPUAdapterInfo` и high-entropy User-Agent Client Hints;
+  - добавляет стабильный субпиксельный шум в `getBoundingClientRect`/
+    `getClientRects`;
   - маскирует обёртки под нативные функции (`Function.prototype.toString`);
-  - WebRTC-политика `default_public_interface_only` через `chrome.privacy` и
-    флаг `--force-webrtc-ip-handling-policy` в лаунчерах.
+  - WebRTC-политика `disable_non_proxied_udp` через `chrome.privacy` и флаги
+    `--webrtc-ip-handling-policy`/`--force-webrtc-ip-handling-policy` в лаунчерах.
+- **Опасные разрешения** — по умолчанию заблокированы через
+  `chrome.contentSettings`: геолокация, камера, микрофон, уведомления, датчики,
+  буфер обмена, автозапуск видео/звука (`--autoplay-policy`). Переключатель
+  «Блокировать опасные разрешения» в настройках возвращает стандартный запрос
+  разрешений Chromium.
 - **Запрет Referer** — включён по умолчанию. Правило DNR (`rules/referrer.json`)
   удаляет заголовок `Referer`, плюс `chrome.privacy.websites.referrersEnabled` и
   `hyperlinkAuditingEnabled` выключаются. Может сломать хотлинк-защиту и
@@ -133,10 +153,14 @@ ID расширения постоянный: он задан полем `key` �
   («Щит N»), клик показывает подробности; также `B`, `?` и цифра на значке
   расширения. Считаются заблокированные сетевые запросы, скрытые рекламные
   блоки, а также HTTPS/Referer-события, если Chromium о них сообщает.
-- **Приватные флаги запуска** — без синхронизации, фоновой сети, обновлений
-  компонентов, crash-дампов, `<a ping>`, телеметрии доменов и проверки фишинга
-  через Google; DNS через HTTPS; WebRTC не светит локальные IP. Список флагов
-  с комментариями — в `kOSb.ps1` и `rootfs-gfx/usr/bin/kos-browser`.
+- **Приватные флаги запуска** — без синхронизации, фоновой сети, сетевого
+  предсказания/преконнекта/пререндера, обновлений компонентов, crash-дампов,
+  `<a ping>`, телеметрии доменов и проверки фишинга через Google; DNS через
+  HTTPS; WebRTC только через прокси (`disable_non_proxied_udp`); без
+  автозапуска служб и фонового режима. Список флагов с комментариями — в
+  `kOSb.ps1` и `rootfs-gfx/usr/bin/kos-browser`.
+- **Профиль** — `0700` в `kos-browser` (`umask 077` + `chmod`), в `kOSb.ps1` —
+  снятие наследования и выдача прав только текущему пользователю через `icacls`.
 
 ### Стартовая страница и новая вкладка
 
@@ -175,11 +199,14 @@ ID расширения постоянный: он задан полем `key` �
 - **Блокировка рекламы и трекеров** — общий выключатель и свои домены
   (например, `ads.example.com`; блокируются домен и поддомены).
 - **Приватность** — HTTPS-only, DoH (режим, сервер, свой шаблон, показ флагов),
-  блокировка сторонних cookie, защита от фингерпринтинга, запрет Referer,
-  очистка данных при выходе, «Очистить данные сейчас», счётчик приватности на
-  странице.
+  блокировка сторонних cookie, блокировка опасных разрешений, защита от
+  фингерпринтинга, запрет Referer, очистка данных при выходе, «Очистить данные
+  сейчас», счётчик приватности на странице.
+- **Исключения для сайтов** — список сайтов с выключенным щитом или
+  антифингерпринтом и кнопка возврата к общим настройкам.
 - **Вкладки** — вертикальные вкладки, сплит-вью, кнопки «Открыть вкладки» и
-  «Открыть сплит-вью».
+  «Открыть сплит-вью». В боковой панели — панель защиты активного сайта:
+  переключатели щита и антифингерпринта и счётчик страницы.
 - **Сайты и чтение** — тёмная тема для сайтов, читалка, размер шрифта (12–24 px).
 - **Сброс** — возвращает все настройки kOSb к значениям по умолчанию, удаляет
   свои домены и переключатели сайтов; история и закладки не трогаются.
@@ -235,8 +262,8 @@ ID расширения постоянный: он задан полем `key` �
 ### Блокировка рекламы и трекеров
 
 - **Сетевая блокировка** — правила `declarativeNetRequest` в `rules/ads.json`
-  (79 доменов рекламных сетей) и `rules/trackers.json` (65 правил: домены
-  аналитики и несколько правил по путям вроде `facebook.com/tr`). Блокируются
+  (234 домена рекламных сетей) и `rules/trackers.json` (220 правил: домены
+  аналитики и правила по путям вроде `facebook.com/tr`). Блокируются
   скрипты, картинки, iframe, XHR, ping и т.п.; основные переходы (`main_frame`)
   не трогаются.
 - **Свои домены** — добавляются как динамические правила `declarativeNetRequest`
@@ -248,6 +275,10 @@ ID расширения постоянный: он задан полем `key` �
   а `content.js` следит за динамически добавленными блоками через `MutationObserver`.
 - **Щит на сайте** — `S` временно выключает/включает блокировку для текущего
   домена (хранится в `chrome.storage.local`, ключ `kosb:shield:<домен>`).
+  Выключение добавляет разрешающее DNR-правило (id с 20000) для инициатора,
+  чтобы статические списки перестали блокировать запросы этого сайта. В боковой
+  панели вкладок и в настройках есть переключатели щита и антифингерпринта для
+  активного сайта и список исключений.
 - **Счётчик заблокированного** — цифра на значке расширения для текущей вкладки,
   плашка на странице, строка в справке по `?` и всплывающая подсказка по `B`.
 
@@ -341,10 +372,65 @@ ID расширения постоянный: он задан полем `key` �
 `Alt+Shift+V` — вертикальные вкладки, `Alt+Shift+Z` — восстановить недавно
 закрытую вкладку.
 
+## Чем kOSb отличается от простого Chromium
+
+kOSb — это Chromium, укомплектованный как браузер по умолчанию, а не просто
+распакованное расширение:
+
+- **стартовая страница kOSb** вместо пустой вкладки (расширение подменяет
+  `newtab` и открывает её при запуске через `kosbOpenStartOnLaunch`);
+- **встроенная защита** — kOSb Shield & Keyboard: блокировка рекламы и
+  трекеров, HTTPS-only, запрет Referer, шум для canvas/WebGL/Audio и подмена
+  `navigator.*` (MAIN world), очистка данных при выходе;
+- **приватные флаги Chromium** — без синхронизации, фоновой сети, компонентных
+  обновлений, crash-репортов, Google-фишинга, Privacy Sandbox/Topics/FLEDGE,
+  WebRTC только через прокси, DNS-over-HTTPS;
+- **управляемые политики Chromium** (`/etc/chromium/policies/managed/`) —
+  без входа в аккаунт и метрик, программный рендер в QEMU, домашняя кнопка,
+  новая вкладка при старте, поиск DuckDuckGo, каталог загрузок на `/persist`,
+  печать и PDF-просмотр включены;
+- **постоянный профиль** на `/persist/kosb-profile` (переживает перезагрузку)
+  с правами 700/600;
+- **интеграция с рабочим столом** — `.desktop`-ярлык `kOSb`, иконка и
+  ассоциации `mimeapps.list` для `http`, `https`, `text/html` и PDF;
+- **лаунчер `kos-browser`** с понятными CLI-опциями и проверкой URL.
+
+## Браузер по умолчанию, профиль и политики
+
+- **Профиль.** Если `/persist` смонтирован (`grep ' /persist ' /proc/mounts`),
+  `PROFILE_DIR=/persist/kosb-profile`, иначе `/run/kos/kosb-profile`. При первом
+  запуске туда best-effort переносится старый `/root/.config/kosb`. Каталог
+  профиля — `700`, `Default/Preferences` — `600`; `rootfs/init` дополнительно
+  выставляет права после монтирования `/persist`.
+- **Загрузки.** `DownloadDirectory` задаётся политикой: статически в
+  `/etc/chromium/policies/managed/kosb.json` (`/persist/Downloads`) и
+  уточняется при запуске файлом `kosb-runtime.json` (`/persist/Downloads` или
+  `/run/kos/Downloads`). Отдельный файл не конфликтует с
+  `kos-anon-proxy.json`, который пишет `kos-anon`.
+- **Браузер по умолчанию.** `/etc/xdg/mimeapps.list` назначает `kosb.desktop`
+  для `x-scheme-handler/http`, `x-scheme-handler/https`, `text/html` и
+  `application/pdf`. Ярлык — `/usr/share/applications/kosb.desktop`
+  (`Exec=/usr/bin/kos-browser %U`, `Icon=kosb`,
+  `/usr/share/icons/hicolor/scalable/apps/kosb.svg`, `StartupWMClass=chromium`).
+- **Политики Chromium** — `/etc/chromium/policies/managed/kosb.json`:
+  `BrowserSignin: 0`, `SyncDisabled`, без метрик/отзывов/URL-телеметрии,
+  без фонового режима, `HardwareAccelerationModeEnabled: false` (QEMU),
+  домашняя кнопка, `RestoreOnStartup: 5` (новая вкладка),
+  `DefaultSearchProvider` — DuckDuckGo, `PrintingEnabled: true`,
+  `DeveloperToolsAvailability: 2` (доступны), `DownloadDirectory`,
+  `PromptForDownload: false`. DoH и отключение лишних фич остаются в флагах
+  лаунчера, чтобы `doh.conf` и настройки расширения продолжали работать.
+- **PDF и медиа.** В образе Chromium с встроенным PDF-просмотрщиком (просто
+  открой PDF или передай путь в `kos-browser`); медиа-кодеки из
+  `ffmpeg-libavcodec` установлены в образе.
+
 ## Где что менять
 
 | Что нужно | Где менять |
 |-----------|------------|
+| Политики Chromium | `rootfs-gfx/etc/chromium/policies/managed/kosb.json` |
+| Браузер по умолчанию | `rootfs-gfx/etc/xdg/mimeapps.list`, `rootfs-gfx/usr/share/applications/kosb.desktop` |
+| Профиль и загрузки | `rootfs-gfx/usr/bin/kos-browser`, `rootfs/init` |
 | Добавить домен рекламы/трекера | `extension/rules/ads.json`, `extension/rules/trackers.json` (у каждого правила уникальный `id`, `requestDomains`, `resourceTypes`; не добавляй `main_frame`) |
 | HTTPS-only и запрет Referer | `extension/rules/https.json`, `extension/rules/referrer.json` |
 | Добавить/убрать CSS-селектор рекламы | `extension/content.css` и массив `AD_SELECTORS` в `extension/content.js` (держать одинаковыми) |

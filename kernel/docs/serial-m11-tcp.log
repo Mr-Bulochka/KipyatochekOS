@@ -1,0 +1,96 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2323 FACP 0x1ffe21d7 DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 28 entries (24 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 11
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> version
+kOS kernel 0.11 (milestone 11)
+> uname -a
+kOS kos 0.11 i686 (Rust no_std, milestone 11)
+> run tcpdemo
+tcpdemo: pid=3 loopback tcp test
+tcpdemo: listen socket=3
+tcpdemo: bind=0 listen=0
+tcpdemo: duplicate bind=-1
+tcpdemo: child connect=0 fd=3
+tcpdemo: child send=16
+tcpdemo: parent accept=4 peer_port=49152
+tcpdemo: parent recv=16 data=hello-tcp-socket
+tcpdemo: parent send reply=21
+tcpdemo: child recv=21 data=ECHO:hello-tcp-socket
+tcpdemo: child write=9
+tcpdemo: parent read=9 data=via-write
+tcpdemo: parent write=7
+tcpdemo: parent shutdown=0
+tcpdemo: child read=7 data=READ-OK
+tcpdemo: child eof=0
+tcpdemo: child refused=-1
+tcpdemo: child ok=1
+tcpdemo: waitpid=4 status=0x00000000
+tcpdemo: done ok=1
+run: tcpdemo exited with code 0
+> run udpdemo
+udpdemo: pid=5 loopback udp test
+udpdemo: server socket=3
+udpdemo: bind=0
+udpdemo: child connect=0 fd=3
+udpdemo: child send=8
+udpdemo: server recvfrom=8 peer_port=49154 data=ping-udp
+udpdemo: server sendto=17
+udpdemo: child recv=17 data=UDP-ECHO:ping-udp
+udpdemo: server recvfrom=9 peer_port=49154 data=ping-udp2
+udpdemo: server sendto=18
+udpdemo: child sendto=9 recvfrom=18 from_port=7001 data=UDP-ECHO:ping-udp2
+udpdemo: child ok=1
+udpdemo: waitpid=6 status=0x00000000
+udpdemo: done ok=1
+run: udpdemo exited with code 0
+> run tcpdemo
+tcpdemo: pid=7 loopback tcp test
+tcpdemo: listen socket=3
+tcpdemo: bind=0 listen=0
+tcpdemo: duplicate bind=-1
+tcpdemo: child connect=0 fd=3
+tcpdemo: child send=16
+tcpdemo: parent accept=4 peer_port=49155
+tcpdemo: parent recv=16 data=hello-tcp-socket
+tcpdemo: parent send reply=21
+tcpdemo: child recv=21 data=ECHO:hello-tcp-socket
+tcpdemo: child write=9
+tcpdemo: parent read=9 data=via-write
+tcpdemo: parent write=7
+tcpdemo: parent shutdown=0
+tcpdemo: child read=7 data=READ-OK
+tcpdemo: child eof=0
+tcpdemo: child refused=-1
+tcpdemo: child ok=1
+tcpdemo: waitpid=3 status=0x00000000
+tcpdemo: done ok=1
+run: tcpdemo exited with code 0
+> ps
+PID  NAME     TYPE   STATE    SWITCHES PGID EXIT
+0    shell    kernel running  646      0    -
+1    idle     kernel ready    655      0    -
+2    demo     kernel ready    655      0    -
+3    tcpdemo  user   zombie   3        7    0
+4    tcpdemo  user   zombie   3        3    0
+5    udpdemo  user   zombie   4        5    0
+6    udpdemo  user   zombie   3        5    0
+7    tcpdemo  user   zombie   4        7    0
+demo task counter: 655
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 201024 bytes used, 1895728 bytes free (9%)
+ramfs: 28 entries (24 files, 4 dirs), 200253 bytes data
+user pool: 0/1024 pages (0 KiB), peak 14 pages, shared 0 (peak 7), cow faults 6 (copies 3, reuse 3), fork shared 20, demand faults 0
+> 

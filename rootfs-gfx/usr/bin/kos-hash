@@ -1,0 +1,275 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — хэширование файлов и строк (md5 / sha1 / sha256 / sha512).
+# ==============================================================================
+# Работает на sh + busybox (applets *sum) с запасным вариантом через openssl.
+# Не требует coreutils: достаточно busybox или openssl.
+#
+# Возможности:
+#   - хэш одного или нескольких файлов (вывод в формате sha256sum: «хэш  путь»);
+#   - рекурсивный обход каталога (-r);
+#   - хэширование строки без завершающего перевода строки (-s);
+#   - сравнение с эталонным хэшем (-c), коды возврата 0/1;
+#   - выбор алгоритма: md5, sha1, sha256 (по умолчанию), sha512.
+#
+# Коды возврата:
+#   0 — успех (при -c: все хэши совпали);
+#   1 — ошибка чтения/вычисления или несовпадение хэша;
+#   2 — неверные аргументы.
+# ==============================================================================
+
+set -f
+
+usage() {
+    cat <<'EOF'
+kos-hash — хэширование файлов и строк (md5, sha1, sha256, sha512)
+
+Использование:
+  kos-hash [-a АЛГОРИТМ] [-r] [-c ОЖИДАЕМЫЙ_ХЭШ] [-s СТРОКА] [--] [ФАЙЛ...]
+
+Опции:
+  -a АЛГОРИТМ   md5 | sha1 | sha256 | sha512 (по умолчанию sha256)
+  -r            рекурсивно обходить каталоги (find -type f)
+  -c ХЭШ        сравнить с эталоном; для каждого объекта печатается OK или
+                НЕ СОВПАДАЕТ, при несовпадении код возврата 1
+  -s СТРОКА     хэшировать строку (байты без завершающего \n); в выводе
+                путь обозначается как «(строка)»
+  -h, --help    показать эту справку
+
+Формат обычного вывода (совместим с sha256sum):
+  <хэш>  <путь>
+
+Примеры:
+  kos-hash /etc/passwd
+  kos-hash -a md5 -r /etc
+  kos-hash -a sha256 -c 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae -s foo
+  echo -n foo | sha256sum   # тот же результат для -s foo
+
+Зависимости: busybox (*sum) или openssl; find/sort — для -r.
+EOF
+}
+
+err() { printf 'kos-hash: %s\n' "$*" >&2; }
+
+alg=sha256
+recursive=0
+expected=""
+have_expected=0
+have_string=0
+string_value=""
+digest_len=64
+errors=0
+mismatches=0
+LIST_FILE=""
+
+cleanup() {
+    if [ -n "$LIST_FILE" ]; then
+        rm -f "$LIST_FILE" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT HUP INT TERM
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+while getopts ":a:rc:s:h" opt; do
+    case "$opt" in
+        a) alg=$OPTARG ;;
+        r) recursive=1 ;;
+        c) expected=$OPTARG; have_expected=1 ;;
+        s) string_value=$OPTARG; have_string=1 ;;
+        h) usage; exit 0 ;;
+        :)
+            err "опция -$OPTARG требует аргумент (см. --help)"
+            exit 2
+            ;;
+        \?)
+            err "неизвестная опция: -$OPTARG (см. --help)"
+            exit 2
+            ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+case "$alg" in
+    md5|md5sum) alg=md5; digest_len=32 ;;
+    sha1|sha1sum|sha-1) alg=sha1; digest_len=40 ;;
+    sha256|sha256sum) alg=sha256; digest_len=64 ;;
+    sha512|sha512sum) alg=sha512; digest_len=128 ;;
+    *)
+        err "неизвестный алгоритм: $alg (допустимы md5, sha1, sha256, sha512)"
+        exit 2
+        ;;
+esac
+
+valid_digest() {
+    case "$1" in
+        ''|*[!0-9a-f]*) return 1 ;;
+    esac
+    [ "${#1}" -eq "$digest_len" ]
+}
+
+hash_stream() {
+    h_alg=$1
+    h_out=""
+
+    if command -v "${h_alg}sum" >/dev/null 2>&1; then
+        h_out=$("${h_alg}sum" 2>/dev/null | awk 'NR == 1 { print $1 }')
+        h_out=$(printf '%s' "$h_out" | tr 'A-F' 'a-f')
+    fi
+
+    if ! valid_digest "$h_out"; then
+        h_out=""
+        if command -v busybox >/dev/null 2>&1; then
+            h_out=$(busybox "${h_alg}sum" 2>/dev/null | awk 'NR == 1 { print $1 }')
+            h_out=$(printf '%s' "$h_out" | tr 'A-F' 'a-f')
+        fi
+    fi
+
+    if ! valid_digest "$h_out"; then
+        h_out=""
+        if command -v openssl >/dev/null 2>&1; then
+            h_out=$(openssl dgst "-${h_alg}" 2>/dev/null | awk 'NR == 1 { print $NF }')
+            h_out=$(printf '%s' "$h_out" | tr 'A-F' 'a-f')
+        fi
+    fi
+
+    if valid_digest "$h_out"; then
+        printf '%s\n' "$h_out"
+        return 0
+    fi
+    return 1
+}
+
+if [ "$have_expected" -eq 1 ]; then
+    expected=$(printf '%s' "$expected" | awk '{ print $1 }' | tr 'A-F' 'a-f')
+    if ! valid_digest "$expected"; then
+        err "некорректный ожидаемый хэш для $alg (нужно $digest_len hex-символов)"
+        exit 2
+    fi
+fi
+
+if [ "$#" -eq 0 ] && [ "$have_string" -ne 1 ]; then
+    usage >&2
+    exit 2
+fi
+
+if ! hash_stream "$alg" < /dev/null > /dev/null 2>&1; then
+    err "нет доступного инструмента для $alg (нужны ${alg}sum, busybox или openssl)"
+    exit 1
+fi
+
+make_list() {
+    lf=$(mktemp "${TMPDIR:-/tmp}/kos-hash.XXXXXX" 2>/dev/null) ||
+        lf="${TMPDIR:-/tmp}/kos-hash.$$"
+    if ! : > "$lf" 2>/dev/null; then
+        err "не удалось создать временный файл"
+        return 1
+    fi
+    LIST_FILE=$lf
+    return 0
+}
+
+hash_string() {
+    if ! DIGEST=$(printf '%s' "$string_value" | hash_stream "$alg"); then
+        err "не удалось вычислить $alg для строки"
+        errors=$((errors + 1))
+        return
+    fi
+    if [ "$have_expected" -eq 1 ]; then
+        if [ "$DIGEST" = "$expected" ]; then
+            printf '(строка): OK\n'
+        else
+            printf '(строка): НЕ СОВПАДАЕТ\n'
+            printf '  ожидалось: %s\n  получено:  %s\n' "$expected" "$DIGEST" >&2
+            mismatches=$((mismatches + 1))
+        fi
+    else
+        printf '%s  (строка)\n' "$DIGEST"
+    fi
+}
+
+hash_one_file() {
+    hf_file=$1
+    if [ ! -r "$hf_file" ]; then
+        err "$hf_file: файл не найден или недоступен для чтения"
+        errors=$((errors + 1))
+        return
+    fi
+    if ! DIGEST=$(hash_stream "$alg" < "$hf_file"); then
+        err "$hf_file: не удалось вычислить $alg"
+        errors=$((errors + 1))
+        return
+    fi
+    if [ "$have_expected" -eq 1 ]; then
+        if [ "$DIGEST" = "$expected" ]; then
+            printf '%s: OK\n' "$hf_file"
+        else
+            printf '%s: НЕ СОВПАДАЕТ\n' "$hf_file"
+            printf '  ожидалось: %s\n  получено:  %s\n' "$expected" "$DIGEST" >&2
+            mismatches=$((mismatches + 1))
+        fi
+    else
+        printf '%s  %s\n' "$DIGEST" "$hf_file"
+    fi
+}
+
+process_path() {
+    pp_path=$1
+    if [ -d "$pp_path" ]; then
+        if [ "$recursive" -ne 1 ]; then
+            err "$pp_path: это каталог (используйте -r для рекурсивного обхода)"
+            errors=$((errors + 1))
+            return
+        fi
+        if ! command -v find >/dev/null 2>&1; then
+            err "не найдена утилита find (нужна для -r)"
+            errors=$((errors + 1))
+            return
+        fi
+        if [ -z "$LIST_FILE" ]; then
+            if ! make_list; then
+                errors=$((errors + 1))
+                return
+            fi
+        fi
+        pp_search=$pp_path
+        if [ -L "$pp_path" ]; then
+            pp_search="$pp_path/"
+        fi
+        if ! find "$pp_search" -type f -print > "$LIST_FILE" 2>/dev/null; then
+            err "$pp_path: ошибка обхода каталога"
+            errors=$((errors + 1))
+            return
+        fi
+        if command -v sort >/dev/null 2>&1; then
+            sort "$LIST_FILE" -o "$LIST_FILE" 2>/dev/null || true
+        fi
+        while IFS= read -r pp_file; do
+            [ -n "$pp_file" ] || continue
+            hash_one_file "$pp_file"
+        done < "$LIST_FILE"
+    elif [ -f "$pp_path" ] || [ -L "$pp_path" ]; then
+        hash_one_file "$pp_path"
+    else
+        err "$pp_path: файл не найден"
+        errors=$((errors + 1))
+    fi
+}
+
+if [ "$have_string" -eq 1 ]; then
+    hash_string
+fi
+
+for arg in "$@"; do
+    process_path "$arg"
+done
+
+if [ "$errors" -gt 0 ] || [ "$mismatches" -gt 0 ]; then
+    exit 1
+fi
+exit 0

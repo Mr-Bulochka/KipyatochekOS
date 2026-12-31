@@ -1,0 +1,735 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — диагностика сети и безопасности без ss/netstat (только /proc и /sys).
+# ==============================================================================
+# Разделы отчёта:
+#   - интерфейсы (/proc/net/dev, /sys/class/net, IPv4 из fib_trie, IPv6 из if_inet6);
+#   - маршруты (/proc/net/route, /proc/net/ipv6_route) с расшифровкой hex-адресов;
+#   - DNS (/etc/resolv.conf): серверы имён, поиск, опции, права файла;
+#   - ARP (/proc/net/arp): записи, неполные записи, дубли MAC (ARP-spoofing);
+#   - проверка шлюза: default route, ARP-запись шлюза, корректность адреса;
+#   - слушающие порты (/proc/net/tcp, tcp6, udp, udp6): адрес, порт, uid,
+#     процесс (по inode через /proc/*/fd), предупреждения о подозрительных
+#     слушателях (типовые опасные порты, wildcard-адреса, службы от root).
+#
+# Коды возврата:
+#   0 — предупреждений нет;
+#   1 — найдены предупреждения (строки «[!]»);
+#   2 — неверные аргументы.
+#
+# Для тестов пути можно переопределить: KOS_PROC, KOS_ETC, KOS_SYS.
+# ==============================================================================
+
+set -f
+
+PROC_DIR=${KOS_PROC:-/proc}
+ETC_DIR=${KOS_ETC:-/etc}
+SYS_DIR=${KOS_SYS:-/sys}
+
+usage() {
+    cat <<'EOF'
+kos-netcheck — диагностика сети и безопасности (без ss/netstat)
+
+Использование:
+  kos-netcheck [-h|--help]
+
+Разделы:
+  Интерфейсы   /proc/net/dev, /sys/class/net/*, локальные IPv4 (fib_trie),
+               IPv6 (/proc/net/if_inet6)
+  Маршруты     /proc/net/route и /proc/net/ipv6_route (hex -> IP)
+  DNS          /etc/resolv.conf: nameserver, search/domain, options, права
+  ARP          /proc/net/arp: записи, неполные, дубли MAC (ARP-spoofing)
+  Шлюз         маршрут по умолчанию, ARP-запись шлюза, корректность адреса
+  Порты        /proc/net/tcp, tcp6, udp, udp6: слушающие сокеты, uid,
+               процесс по inode, предупреждения об опасных/wildcard/root
+               службах (Telnet, FTP, SMB, RDP, VNC, Redis, Docker API и др.)
+
+Коды возврата:
+  0 — предупреждений нет;
+  1 — есть предупреждения (строки «[!]»);
+  2 — неверные аргументы.
+
+Переменные для тестирования/нестандартной среды:
+  KOS_PROC (по умолчанию /proc), KOS_ETC (/etc), KOS_SYS (/sys).
+EOF
+}
+
+err() { printf 'kos-netcheck: %s\n' "$*" >&2; }
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            err "неизвестная опция: $1 (см. --help)"
+            exit 2
+            ;;
+        *)
+            err "лишний аргумент: $1 (см. --help)"
+            exit 2
+            ;;
+    esac
+done
+
+WARN_COUNT=0
+warn() {
+    WARN_COUNT=$((WARN_COUNT + 1))
+    printf '  [!] %s\n' "$*"
+}
+note() { printf '  %s\n' "$*"; }
+
+echo "== kOS — диагностика сети и безопасности =="
+
+# ------------------------------------------------------------------------------
+# Интерфейсы
+# ------------------------------------------------------------------------------
+echo
+echo "== Интерфейсы =="
+if [ -r "$PROC_DIR/net/dev" ]; then
+    dev_out=$(awk '
+        NR > 2 {
+            split($0, a, ":")
+            name = a[1]
+            gsub(/^[ \t]+|[ \t]+$/, "", name)
+            n = split(a[2], f)
+            if (n >= 9) printf "%s %s %s\n", name, f[1], f[9]
+        }' "$PROC_DIR/net/dev")
+    if [ -n "$dev_out" ]; then
+        while read -r iface if_rx if_tx; do
+            [ -n "$iface" ] || continue
+            if_state="?"
+            if_mac="?"
+            if_mtu="?"
+            if [ -r "$SYS_DIR/class/net/$iface/operstate" ]; then
+                IFS= read -r if_state < "$SYS_DIR/class/net/$iface/operstate" || if_state="?"
+            fi
+            if [ -r "$SYS_DIR/class/net/$iface/address" ]; then
+                IFS= read -r if_mac < "$SYS_DIR/class/net/$iface/address" || if_mac="?"
+            fi
+            if [ -r "$SYS_DIR/class/net/$iface/mtu" ]; then
+                IFS= read -r if_mtu < "$SYS_DIR/class/net/$iface/mtu" || if_mtu="?"
+            fi
+            printf '  %s: состояние=%s, MAC=%s, MTU=%s, RX=%s байт, TX=%s байт\n' \
+                "$iface" "${if_state:-?}" "${if_mac:-?}" "${if_mtu:-?}" "${if_rx:-?}" "${if_tx:-?}"
+        done <<EOF
+$dev_out
+EOF
+    else
+        note "(интерфейсы не найдены в $PROC_DIR/net/dev)"
+    fi
+
+    if [ -r "$PROC_DIR/net/fib_trie" ]; then
+        ipv4_out=$(awk '
+            /\|-- / { last = $2 }
+            /\/32 host LOCAL/ {
+                if (last != "" && !(last in seen)) {
+                    seen[last] = 1
+                    print last
+                }
+            }' "$PROC_DIR/net/fib_trie")
+        if [ -n "$ipv4_out" ]; then
+            echo "  Локальные IPv4:"
+            while IFS= read -r ip4; do
+                [ -n "$ip4" ] && printf '    %s\n' "$ip4"
+            done <<EOF
+$ipv4_out
+EOF
+        else
+            note "(локальные IPv4 не найдены в fib_trie)"
+        fi
+    fi
+
+    if [ -r "$PROC_DIR/net/if_inet6" ]; then
+        ipv6_out=$(awk '
+            function hval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+            function hexdec(h,   i, v) {
+                v = 0
+                h = tolower(h)
+                for (i = 1; i <= length(h); i++)
+                    v = v * 16 + hval(substr(h, i, 1))
+                return v
+            }
+            function compress_v6(h,   i, g, n, best, bestlen, cur, curlen, out) {
+                h = tolower(h)
+                n = 8
+                for (i = 0; i < n; i++) {
+                    g[i] = substr(h, i * 4 + 1, 4)
+                    sub(/^0+/, "", g[i])
+                    if (g[i] == "") g[i] = "0"
+                }
+                best = -1
+                bestlen = 0
+                cur = -1
+                curlen = 0
+                for (i = 0; i < n; i++) {
+                    if (g[i] == "0") {
+                        if (cur < 0) { cur = i; curlen = 0 }
+                        curlen++
+                        if (curlen > bestlen) { best = cur; bestlen = curlen }
+                    } else {
+                        cur = -1
+                        curlen = 0
+                    }
+                }
+                if (bestlen < 2) best = -1
+                out = ""
+                for (i = 0; i < n; i++) {
+                    if (i == best) {
+                        out = out "::"
+                        i += bestlen - 1
+                        continue
+                    }
+                    if (out != "" && substr(out, length(out), 1) != ":") out = out ":"
+                    out = out g[i]
+                }
+                if (out == "") out = "::"
+                return out
+            }
+            {
+                printf "    %s: %s/%d\n", $6, compress_v6($1), hexdec($3)
+            }' "$PROC_DIR/net/if_inet6")
+        if [ -n "$ipv6_out" ]; then
+            echo "  IPv6:"
+            while IFS= read -r ip6line; do
+                [ -n "$ip6line" ] && printf '%s\n' "$ip6line"
+            done <<EOF
+$ipv6_out
+EOF
+        fi
+    fi
+else
+    note "(недоступно: $PROC_DIR/net/dev)"
+fi
+
+# ------------------------------------------------------------------------------
+# Маршруты
+# ------------------------------------------------------------------------------
+echo
+echo "== Маршруты =="
+DEF_GW=""
+DEF_IF=""
+DEF_FLAGS=""
+DEF6_GW=""
+DEF6_IF=""
+route_count=0
+
+if [ -r "$PROC_DIR/net/route" ]; then
+    route_out=$(awk '
+        function hval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        function hb(h, i) { return hval(substr(h, i, 1)) * 16 + hval(substr(h, i + 1, 1)) }
+        function fmt_v4(h) { return hb(h, 7) "." hb(h, 5) "." hb(h, 3) "." hb(h, 1) }
+        NR > 1 {
+            dest = fmt_v4($2)
+            gw = fmt_v4($3)
+            mask = fmt_v4($8)
+            printf "ROUTE %-15s %-15s %-15s %-8s метрика=%s флаги=0x%s\n", dest, gw, mask, $1, $7, $4
+            if ($2 == "00000000" && $8 == "00000000" && def_gw == "") {
+                def_gw = gw
+                def_if = $1
+                def_flags = $4
+            }
+        }
+        END {
+            if (def_gw != "") printf "DEF %s %s %s\n", def_gw, def_if, def_flags
+            else print "NODEF"
+        }' "$PROC_DIR/net/route")
+    while IFS= read -r rline; do
+        case "$rline" in
+            "ROUTE "*)
+                route_count=$((route_count + 1))
+                printf '  %s\n' "${rline#ROUTE }"
+                ;;
+            "DEF "*)
+                rest=${rline#DEF }
+                DEF_GW=${rest%% *}
+                rest=${rest#* }
+                DEF_IF=${rest%% *}
+                DEF_FLAGS=${rest#* }
+                ;;
+        esac
+    done <<EOF
+$route_out
+EOF
+    if [ "$route_count" -eq 0 ]; then
+        note "(таблица маршрутов IPv4 пуста)"
+    fi
+else
+    note "(недоступно: $PROC_DIR/net/route)"
+fi
+
+if [ -r "$PROC_DIR/net/ipv6_route" ]; then
+    route6_out=$(awk '
+        function compress_v6(h,   i, g, n, best, bestlen, cur, curlen, out) {
+            h = tolower(h)
+            n = 8
+            for (i = 0; i < n; i++) {
+                g[i] = substr(h, i * 4 + 1, 4)
+                sub(/^0+/, "", g[i])
+                if (g[i] == "") g[i] = "0"
+            }
+            best = -1
+            bestlen = 0
+            cur = -1
+            curlen = 0
+            for (i = 0; i < n; i++) {
+                if (g[i] == "0") {
+                    if (cur < 0) { cur = i; curlen = 0 }
+                    curlen++
+                    if (curlen > bestlen) { best = cur; bestlen = curlen }
+                } else {
+                    cur = -1
+                    curlen = 0
+                }
+            }
+            if (bestlen < 2) best = -1
+            out = ""
+            for (i = 0; i < n; i++) {
+                if (i == best) {
+                    out = out "::"
+                    i += bestlen - 1
+                    continue
+                }
+                if (out != "" && substr(out, length(out), 1) != ":") out = out ":"
+                out = out g[i]
+            }
+            if (out == "") out = "::"
+            return out
+        }
+        {
+            if (tolower($1) == "00000000000000000000000000000000" && $2 == "00") {
+                gw = (tolower($5) == "00000000000000000000000000000000") ? "::" : compress_v6($5)
+                printf "DEF6 %s %s\n", gw, $10
+            }
+        }' "$PROC_DIR/net/ipv6_route")
+    while IFS= read -r r6line; do
+        case "$r6line" in
+            "DEF6 "*)
+                rest=${r6line#DEF6 }
+                DEF6_GW=${rest%% *}
+                DEF6_IF=${rest#* }
+                printf '  IPv6 по умолчанию: via %s dev %s\n' "$DEF6_GW" "$DEF6_IF"
+                ;;
+        esac
+    done <<EOF
+$route6_out
+EOF
+fi
+
+# ------------------------------------------------------------------------------
+# DNS
+# ------------------------------------------------------------------------------
+echo
+echo "== DNS =="
+resolv="$ETC_DIR/resolv.conf"
+if [ -r "$resolv" ]; then
+    ns_count=0
+    dns_lines=$(awk '
+        {
+            sub(/#.*/, "")
+            sub(/^[ \t]+/, "")
+            sub(/[ \t\r]+$/, "")
+            if ($0 != "") print
+        }' "$resolv")
+    while IFS= read -r dline; do
+        [ -n "$dline" ] || continue
+        case "$dline" in
+            nameserver|nameserver\ *)
+                ns=${dline#nameserver}
+                ns=$(printf '%s' "$ns" | tr -d '[:space:]')
+                if [ -z "$ns" ]; then
+                    warn "DNS: пустая строка nameserver в $resolv"
+                    continue
+                fi
+                ns_count=$((ns_count + 1))
+                printf '  Сервер имён: %s\n' "$ns"
+                case "$ns" in
+                    *[!0-9a-fA-F:.]*)
+                        warn "DNS: подозрительный адрес сервера имён: $ns"
+                        ;;
+                    0.0.0.0|::|::0)
+                        warn "DNS: некорректный адрес сервера имён: $ns"
+                        ;;
+                esac
+                ;;
+            search|search\ *|domain|domain\ *)
+                printf '  %s\n' "$dline"
+                ;;
+            options|options\ *)
+                printf '  %s\n' "$dline"
+                ;;
+            *)
+                printf '  (прочее) %s\n' "$dline"
+                ;;
+        esac
+    done <<EOF
+$dns_lines
+EOF
+    if [ "$ns_count" -eq 0 ]; then
+        warn "DNS: в $resolv не задано ни одного nameserver"
+    fi
+    if command -v stat >/dev/null 2>&1; then
+        rmode=$(stat -c '%a' "$resolv" 2>/dev/null) || rmode=""
+        case "$rmode" in
+            ''|*[!0-7]*) : ;;
+            *)
+                rm=$((0$rmode))
+                if [ $((rm & 0002)) -ne 0 ]; then
+                    warn "DNS: $resolv доступен для записи всем (права $rmode)"
+                fi
+                ;;
+        esac
+    fi
+else
+    warn "DNS: файл $resolv не найден или недоступен"
+fi
+
+# ------------------------------------------------------------------------------
+# ARP
+# ------------------------------------------------------------------------------
+echo
+echo "== ARP =="
+if [ -r "$PROC_DIR/net/arp" ]; then
+    arp_out=$(awk 'NR > 1 && NF >= 6 { print $1, $4, $3, $6 }' "$PROC_DIR/net/arp")
+    if [ -n "$arp_out" ]; then
+        while read -r a_ip a_mac a_flags a_dev; do
+            [ -n "$a_ip" ] || continue
+            printf '  %-15s %-17s флаги=%-5s интерфейс=%s\n' \
+                "$a_ip" "$a_mac" "$a_flags" "$a_dev"
+            case "$a_flags" in
+                0x0|0x00|0)
+                    warn "ARP: неполная запись для $a_ip (MAC $a_mac) — узел не отвечает или недоступен"
+                    ;;
+            esac
+        done <<EOF
+$arp_out
+EOF
+        dup_macs=$(awk '
+            NR > 1 && NF >= 6 && $4 != "00:00:00:00:00:00" {
+                n[$4]++
+                ips[$4] = ips[$4] " " $1
+            }
+            END {
+                for (m in n)
+                    if (n[m] > 1) printf "%s:%s\n", m, ips[m]
+            }' "$PROC_DIR/net/arp")
+        if [ -n "$dup_macs" ]; then
+            while IFS= read -r dline; do
+                [ -n "$dline" ] || continue
+                warn "ARP: несколько IP используют один MAC ($dline) — возможен ARP-spoofing или proxy ARP"
+            done <<EOF
+$dup_macs
+EOF
+        fi
+    else
+        note "(таблица ARP пуста)"
+    fi
+else
+    note "(недоступно: $PROC_DIR/net/arp)"
+fi
+
+# ------------------------------------------------------------------------------
+# Проверка шлюза
+# ------------------------------------------------------------------------------
+echo
+echo "== Проверка шлюза =="
+if [ -n "$DEF_GW" ]; then
+    if [ "$DEF_GW" = "0.0.0.0" ]; then
+        note "Шлюз IPv4: on-link (0.0.0.0) через $DEF_IF"
+    else
+        printf '  Шлюз IPv4: %s через %s (флаги 0x%s)\n' "$DEF_GW" "$DEF_IF" "$DEF_FLAGS"
+        case "$DEF_GW" in
+            127.*)
+                warn "Шлюз $DEF_GW указывает на loopback-адрес"
+                ;;
+            0.*)
+                warn "Шлюз $DEF_GW имеет некорректный адрес"
+                ;;
+            224.*|225.*|226.*|227.*|228.*|229.*|230.*|231.*|232.*|233.*|234.*|235.*|236.*|237.*|238.*|239.*)
+                warn "Шлюз $DEF_GW является multicast-адресом"
+                ;;
+        esac
+        if [ -r "$PROC_DIR/net/arp" ]; then
+            gw_arp=$(awk -v gw="$DEF_GW" 'NR > 1 && $1 == gw { print $4 " " $3; exit }' "$PROC_DIR/net/arp")
+            if [ -n "$gw_arp" ]; then
+                gw_mac=${gw_arp%% *}
+                gw_flags=${gw_arp#* }
+                case "$gw_flags" in
+                    0x2|0x02|2)
+                        note "ARP шлюза: $DEF_GW -> $gw_mac (запись полная)"
+                        ;;
+                    *)
+                        warn "ARP шлюза: $DEF_GW -> $gw_mac (флаги $gw_flags) — шлюз может не отвечать"
+                        ;;
+                esac
+            else
+                note "ARP шлюза: запись для $DEF_GW не найдена (шлюз ещё не опрашивался)"
+            fi
+        fi
+    fi
+else
+    warn "Маршрут по умолчанию IPv4 не найден — шлюз не определить"
+fi
+if [ -n "$DEF6_GW" ]; then
+    if [ "$DEF6_GW" = "::" ]; then
+        note "Шлюз IPv6: on-link через $DEF6_IF"
+    else
+        note "Шлюз IPv6: $DEF6_GW через $DEF6_IF"
+    fi
+fi
+
+# ------------------------------------------------------------------------------
+# Слушающие порты (/proc/net/tcp, tcp6, udp, udp6)
+# ------------------------------------------------------------------------------
+parse_ports() {
+    pp_file=$1
+    pp_proto=$2
+    pp_fam=$3
+    [ -r "$pp_file" ] || return 0
+    awk -v proto="$pp_proto" -v fam="$pp_fam" '
+        function hval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        function hb(h, i) { return hval(substr(h, i, 1)) * 16 + hval(substr(h, i + 1, 1)) }
+        function hexnum(h,   i, v) {
+            v = 0
+            for (i = 1; i <= length(h); i++)
+                v = v * 16 + hval(substr(h, i, 1))
+            return v
+        }
+        function fmt_v4(h) { return hb(h, 7) "." hb(h, 5) "." hb(h, 3) "." hb(h, 1) }
+        function compress_v6(h,   i, g, n, best, bestlen, cur, curlen, out) {
+            h = tolower(h)
+            n = 8
+            for (i = 0; i < n; i++) {
+                g[i] = substr(h, i * 4 + 1, 4)
+                sub(/^0+/, "", g[i])
+                if (g[i] == "") g[i] = "0"
+            }
+            best = -1
+            bestlen = 0
+            cur = -1
+            curlen = 0
+            for (i = 0; i < n; i++) {
+                if (g[i] == "0") {
+                    if (cur < 0) { cur = i; curlen = 0 }
+                    curlen++
+                    if (curlen > bestlen) { best = cur; bestlen = curlen }
+                } else {
+                    cur = -1
+                    curlen = 0
+                }
+            }
+            if (bestlen < 2) best = -1
+            out = ""
+            for (i = 0; i < n; i++) {
+                if (i == best) {
+                    out = out "::"
+                    i += bestlen - 1
+                    continue
+                }
+                if (out != "" && substr(out, length(out), 1) != ":") out = out ":"
+                out = out g[i]
+            }
+            if (out == "") out = "::"
+            return out
+        }
+        function fmt_v6_tcp(h,   w, base, out) {
+            h = tolower(h)
+            out = ""
+            for (w = 0; w < 4; w++) {
+                base = w * 8
+                out = out substr(h, base + 7, 2) substr(h, base + 5, 2) substr(h, base + 3, 2) substr(h, base + 1, 2)
+            }
+            return compress_v6(out)
+        }
+        NR == 1 { next }
+        {
+            split($2, la, ":")
+            iphex = la[1]
+            phex = la[2]
+            st = toupper($4)
+            if (proto == "tcp") {
+                if (st != "0A") next
+            } else {
+                if (st != "07") next
+                split($3, ra, ":")
+                if (ra[2] != "0000") next
+            }
+            port = hexnum(phex)
+            ip = (fam == "4") ? fmt_v4(iphex) : fmt_v6_tcp(iphex)
+            print proto "|" fam "|" ip "|" port "|" $8 "|" $10
+        }' "$pp_file"
+}
+
+find_proc_by_inode() {
+    fp_inode=$1
+    case "$fp_inode" in
+        ''|0|*[!0-9]*)
+            printf '%s' "-"
+            return
+            ;;
+    esac
+    set +f
+    for fp_fd in "$PROC_DIR"/[0-9]*/fd/*; do
+        [ -L "$fp_fd" ] || continue
+        fp_tgt=$(readlink "$fp_fd" 2>/dev/null) || continue
+        case "$fp_tgt" in
+            "socket:[$fp_inode]")
+                fp_pid=${fp_fd#"$PROC_DIR"/}
+                fp_pid=${fp_pid%%/*}
+                fp_comm=""
+                if [ -r "$PROC_DIR/$fp_pid/comm" ]; then
+                    IFS= read -r fp_comm < "$PROC_DIR/$fp_pid/comm" || fp_comm=""
+                fi
+                [ -n "$fp_comm" ] || fp_comm="?"
+                set -f
+                printf '%s/%s' "$fp_pid" "$fp_comm"
+                return
+                ;;
+        esac
+    done
+    set -f
+    printf '%s' "-"
+}
+
+port_risk() {
+    RISK=""
+    case "$1" in
+        21) RISK="FTP (открытый текст)" ;;
+        23) RISK="Telnet (открытый текст)" ;;
+        25|110|143) RISK="почтовый протокол без шифрования" ;;
+        53) RISK="DNS-сервер (возможен open resolver)" ;;
+        69) RISK="TFTP" ;;
+        111) RISK="rpcbind" ;;
+        135|139|445) RISK="SMB/RPC" ;;
+        161|162) RISK="SNMP" ;;
+        512|513|514) RISK="r-службы (открытый текст)" ;;
+        2375|2376) RISK="Docker API" ;;
+        3306) RISK="MySQL" ;;
+        3389) RISK="RDP" ;;
+        5432) RISK="PostgreSQL" ;;
+        5900|5901|5902|5903) RISK="VNC" ;;
+        6000|6001|6002|6003) RISK="X11" ;;
+        6379) RISK="Redis" ;;
+        9200|9300) RISK="Elasticsearch" ;;
+        11211) RISK="Memcached" ;;
+        27017) RISK="MongoDB" ;;
+        *) RISK="" ;;
+    esac
+}
+
+echo
+echo "== Открытые порты (слушающие) =="
+ports_raw=""
+ports_available=0
+LISTEN_COUNT=0
+
+if [ -r "$PROC_DIR/net/tcp" ]; then
+    ports_available=$((ports_available + 1))
+    pout=$(parse_ports "$PROC_DIR/net/tcp" tcp 4)
+    [ -n "$pout" ] && ports_raw="${ports_raw}${pout}
+"
+else
+    warn "не удалось прочитать $PROC_DIR/net/tcp — TCP-порты IPv4 не проверены"
+fi
+if [ -r "$PROC_DIR/net/tcp6" ]; then
+    ports_available=$((ports_available + 1))
+    pout=$(parse_ports "$PROC_DIR/net/tcp6" tcp 6)
+    [ -n "$pout" ] && ports_raw="${ports_raw}${pout}
+"
+fi
+if [ -r "$PROC_DIR/net/udp" ]; then
+    ports_available=$((ports_available + 1))
+    pout=$(parse_ports "$PROC_DIR/net/udp" udp 4)
+    [ -n "$pout" ] && ports_raw="${ports_raw}${pout}
+"
+else
+    warn "не удалось прочитать $PROC_DIR/net/udp — UDP-порты IPv4 не проверены"
+fi
+if [ -r "$PROC_DIR/net/udp6" ]; then
+    ports_available=$((ports_available + 1))
+    pout=$(parse_ports "$PROC_DIR/net/udp6" udp 6)
+    [ -n "$pout" ] && ports_raw="${ports_raw}${pout}
+"
+fi
+
+if [ "$ports_available" -eq 0 ]; then
+    warn "не удалось проверить открытые порты (нет $PROC_DIR/net/tcp и $PROC_DIR/net/udp)"
+elif [ -z "$ports_raw" ]; then
+    note "(слушающих сокетов не найдено)"
+else
+    while IFS= read -r pline; do
+        [ -n "$pline" ] || continue
+        p_oldifs=$IFS
+        IFS='|'
+        set -- $pline
+        IFS=$p_oldifs
+        p_proto=${1:-}
+        p_fam=${2:-}
+        p_ip=${3:-}
+        p_port=${4:-}
+        p_uid=${5:-}
+        p_ino=${6:-}
+
+        p_user=""
+        if [ -r "$ETC_DIR/passwd" ]; then
+            p_user=$(awk -F: -v u="$p_uid" '$3 == u { print $1; exit }' "$ETC_DIR/passwd" 2>/dev/null)
+        fi
+        [ -n "$p_user" ] || p_user="uid:$p_uid"
+
+        p_proc=$(find_proc_by_inode "$p_ino")
+        LISTEN_COUNT=$((LISTEN_COUNT + 1))
+        case "$p_fam" in
+            6) p_addr="[$p_ip]:$p_port" ;;
+            *) p_addr="$p_ip:$p_port" ;;
+        esac
+        port_risk "$p_port"
+        p_risk=$RISK
+        printf '  %-4s IPv%-1s %-24s uid=%-5s %-12s %s\n' \
+            "$p_proto" "$p_fam" "$p_addr" "$p_uid" "$p_user" "$p_proc"
+
+        p_scope=other
+        case "$p_ip" in
+            127.*|::1|::ffff:127.*) p_scope=loopback ;;
+            0.0.0.0|::|::ffff:0.0.0.0) p_scope=wildcard ;;
+        esac
+        if [ "$p_scope" = "wildcard" ]; then
+            if [ -n "$p_risk" ]; then
+                warn "служба $p_port/$p_proto слушает на всех интерфейсах ($p_ip): $p_risk"
+            fi
+            if [ "$p_uid" = "0" ]; then
+                warn "служба $p_port/$p_proto от root (uid 0) доступна из сети ($p_ip)"
+            fi
+            if [ -z "$p_risk" ] && [ "$p_uid" != "0" ]; then
+                note "порт $p_port/$p_proto доступен из сети (не в списке типовых опасных)"
+            fi
+        elif [ "$p_scope" = "other" ]; then
+            if [ -n "$p_risk" ]; then
+                warn "служба $p_port/$p_proto на $p_ip: $p_risk"
+            fi
+        fi
+    done <<EOF
+$ports_raw
+EOF
+fi
+
+echo
+echo "== Итог =="
+printf '  Слушающих сокетов: %s\n' "$LISTEN_COUNT"
+if [ "$WARN_COUNT" -eq 0 ]; then
+    echo "  Предупреждений безопасности не найдено."
+    exit 0
+fi
+printf '  Предупреждений: %s (см. строки [!] выше).\n' "$WARN_COUNT"
+exit 1

@@ -4,6 +4,7 @@ use crate::dhcp;
 use crate::dns;
 use crate::e1000;
 use crate::net;
+use crate::socket;
 use crate::tcp;
 use crate::textutil;
 use crate::{errln, oprintln};
@@ -297,6 +298,19 @@ pub fn netstat(_args: &[&str]) -> i32 {
     );
     oprintln!("  UDP: rx={} tx={}", s.udp_rx, s.udp_tx);
     oprintln!("  TCP: rx segments={} tx segments={}", tcp_rx, tcp_tx);
+    let ss = socket::stats();
+    oprintln!(
+        "  Sockets: tcp active={} listeners={} rx/tx bytes={}/{}, udp={} rx/tx dgrams={}/{}",
+        ss.tcp_active,
+        ss.tcp_listeners,
+        ss.tcp_rx_bytes,
+        ss.tcp_tx_bytes,
+        ss.udp_socks,
+        ss.udp_rx_dgrams,
+        ss.udp_tx_dgrams
+    );
+    let (lo_rx, lo_tx) = net::loopback_stats();
+    oprintln!("  Loopback: rx/tx packets={}/{}", lo_rx, lo_tx);
     let ip = net::our_ip();
     let gw = net::gateway();
     let dns = net::dns_server();

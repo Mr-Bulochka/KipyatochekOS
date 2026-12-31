@@ -82,9 +82,16 @@ workspace $ws1
 
 # --- окна kOS -----------------------------------------------------------------
 for_window [app_id="kos-menu"]   floating enable, border pixel 1
+for_window [app_id="kos-welcome"] floating enable, border pixel 1
+for_window [app_id="kos-keys"]   floating enable, border pixel 1, move position center
+for_window [app_id="kos-power"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-games"]  floating enable, border pixel 1
 for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-dash"]   floating enable, border none
+# Ярлыки рабочего стола — лёгкое окно kos-desktop --band (только ярлыки,
+# без обоев/чашки/карточек) поверх 1:home. Размер и место ставит
+# kos-arrange-once: 537x190 в (160,40), над прозрачным kos-dash.
+for_window [app_id="kos-desktop"] floating enable, border none
 for_window [app_id="kos-sys"]    floating enable, border pixel 1
 # fetch перезапускается при смене темы: возвращаем его на 1:home и не
 # забираем фокус у активного окна.
@@ -113,6 +120,9 @@ exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/sidebar.json 
 exec --no-startup-id foot -c /run/kos/foot/dash.ini -a kos-dash -e /usr/bin/kos-dash
 exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-fetch -e /usr/bin/kos-fetch
 exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-sys -e /usr/bin/kos-sys
+# Ярлыки рабочего стола. Пауза — чтобы окно появилось после kos-dash и
+# легло выше него; pidof не даёт запустить второй экземпляр при reload.
+exec --no-startup-id sh -c 'sleep 3; pidof kos-desktop >/dev/null 2>&1 || exec /usr/bin/kos-desktop --band'
 exec --no-startup-id /usr/bin/kos-arrange
 
 # Уведомления (закрепление окна, громкость и т.п.).
@@ -124,11 +134,16 @@ exec --no-startup-id sh -c 'grep -q kos.browser=1 /proc/cmdline && sleep 8 && /u
 # --- горячие клавиши ----------------------------------------------------------
 bindsym $mod+Return      workspace "2:term", exec /usr/bin/kos-term
 bindsym $mod+b           workspace "3:web", exec /usr/bin/kos-browser
-bindsym $mod+e           workspace "4:files", exec /usr/bin/kos-term -e /usr/bin/kos-files
+bindsym $mod+e           workspace "4:files", exec /usr/bin/kos-files-gui
 bindsym $mod+m           workspace "5:music", exec /usr/bin/kos-term -e /usr/bin/kos-music
 bindsym $mod+s           workspace "6:sys", exec /usr/bin/kos-term -e top
 bindsym $mod+g           exec /usr/bin/kos-games-toggle
 bindsym $mod+space       exec /usr/bin/kos-menu-toggle
+bindsym $mod+F1          exec foot -c /run/kos/foot/menu.ini -a kos-keys -e /usr/bin/kos-keys
+bindsym $mod+Shift+p     exec foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power
+
+# Как в Windows: Super+D — показать рабочий стол (вернуться на 1:home).
+bindsym $mod+d           workspace $ws1
 
 bindsym $mod+q           kill
 bindsym $mod+Shift+q     exec swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'
@@ -157,6 +172,7 @@ bindsym $mod+h           focus left
 bindsym $mod+j           focus down
 bindsym $mod+k           focus up
 bindsym $mod+l           focus right
+bindsym $mod+Right       focus right
 bindsym $mod+Shift+h     move left
 bindsym $mod+Shift+j     move down
 bindsym $mod+Shift+k     move up
@@ -188,3 +204,8 @@ bindsym $mod+Shift+7 move container to workspace $ws7
 bindsym XF86AudioRaiseVolume exec amixer set Master 5%+ 2>/dev/null
 bindsym XF86AudioLowerVolume exec amixer set Master 5%- 2>/dev/null
 bindsym XF86AudioMute        exec amixer set Master toggle 2>/dev/null
+
+# Экран блокировки: Super+L (swaylock) и автоблокировка по простою (swayidle).
+# Включается в конце, чтобы переопределить старую привязку Super+L (focus right);
+# --no-warn в lock.conf убирает предупреждение Sway о переопределении.
+include /etc/kos/sway/lock.conf

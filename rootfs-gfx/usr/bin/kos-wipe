@@ -1,0 +1,424 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-wipe: безопасное удаление файлов и очистка следов
+# ==============================================================================
+# Затирает файлы случайными блоками и нулями, очищает историю shell, /tmp,
+# /run/kos/*.log, кэши браузера (по подтверждению) и свободное место на
+# разделе (с ограничением времени и объёма, чтобы не убить диск QEMU).
+#
+# ВАЖНО: на SSD, CoW-ФС (btrfs), журналируемых ФС и в виртуальных дисках
+# перезапись не гарантирует физического уничтожения данных. Для важных
+# секретов используйте шифрование (kos-vault).
+# ==============================================================================
+
+umask 077
+
+PASSES=2
+MAX_MB=64
+MAX_SECONDS=15
+ASSUME_YES=0
+DO_FREE=0
+FREE_DIR=""
+FREE_NEXT_DIR=0
+DO_CACHES=0
+DO_BROWSER=0
+FREE_TMP=""
+FAILED=0
+
+TMP_DIR="${KOS_WIPE_TMP:-/tmp}"
+RUN_KOS_DIR="${KOS_WIPE_RUN_DIR:-/run/kos}"
+
+usage() {
+    cat <<'EOF'
+kos-wipe — безопасное удаление файлов и очистка следов (kOS)
+
+Использование:
+  kos-wipe [параметры] ФАЙЛ...
+  kos-wipe --free [КАТАЛОГ] [--max-mb N] [--seconds N] [--yes]
+  kos-wipe --caches [--browser] [--yes]
+
+Удаление файлов:
+  ФАЙЛ...            перезаписать случайными блоками и нулями, затем удалить
+  -p, --passes N     число проходов, 1..7 (по умолчанию 2: случайные + нули)
+
+Очистка свободного места:
+  --free [КАТАЛОГ]   записать случайные данные в свободное место и удалить
+                     (по умолчанию /persist, если доступен для записи)
+  --max-mb N         максимум МиБ для записи (по умолчанию 64)
+  --seconds N        максимум секунд на запись (по умолчанию 15)
+
+Очистка следов:
+  --caches           очистить историю shell (~/.ash_history, .bash_history,
+                     .zsh_history и др.), /tmp, /run/kos/*.log
+  --browser          дополнительно очистить кэши Chromium/kOSb (не профиль:
+                     закладки, пароли и cookies не трогаются)
+  --yes, -y          не спрашивать подтверждение (для скриптов)
+
+  -h, --help         эта справка
+
+Примеры:
+  kos-wipe secret.txt
+  kos-wipe --free --max-mb 32 --seconds 10
+  kos-wipe --caches --browser
+  kos-wipe --caches --yes
+
+Предупреждение: перезапись не гарантирует уничтожения на SSD, btrfs и в
+журналируемых ФС. Инструмент только для собственных данных и законных задач.
+EOF
+}
+
+err() {
+    printf 'kos-wipe: %s\n' "$*" >&2
+}
+
+cleanup() {
+    if [ -n "$FREE_TMP" ]; then
+        : > "$FREE_TMP" 2>/dev/null
+        rm -f "$FREE_TMP" 2>/dev/null
+    fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+confirm() {
+    _prompt=$1
+    if [ "$ASSUME_YES" = 1 ]; then
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        err "нужно подтверждение: запустите в терминале или добавьте --yes"
+        return 1
+    fi
+    printf '%s [да/нет]: ' "$_prompt" >&2
+    IFS= read -r _ans || return 1
+    case "$_ans" in
+        да|ДА|Да|д|Д|yes|YES|Yes|y|Y) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# Перезапись и удаление одного обычного файла.
+wipe_file() {
+    _wf=$1
+    if [ -L "$_wf" ]; then
+        if rm -f "$_wf" 2>/dev/null; then
+            printf 'удалена ссылка: %s\n' "$_wf"
+            return 0
+        fi
+        err "не удалось удалить ссылку: $_wf"
+        return 1
+    fi
+    if [ ! -e "$_wf" ]; then
+        err "файл не найден: $_wf"
+        return 1
+    fi
+    if [ -d "$_wf" ]; then
+        err "каталог не затирается: $_wf (используйте --caches для известных кэшей)"
+        return 1
+    fi
+    if [ ! -f "$_wf" ]; then
+        err "не обычный файл: $_wf"
+        return 1
+    fi
+
+    _size=$(wc -c < "$_wf" 2>/dev/null | tr -d ' \t\r\n')
+    case "$_size" in
+        ''|*[!0-9]*) _size=0 ;;
+    esac
+    chmod u+w "$_wf" 2>/dev/null
+
+    if [ "$_size" -gt 0 ]; then
+        _blocks=$(( (_size + 4095) / 4096 ))
+        _pass=1
+        while [ "$_pass" -le "$PASSES" ]; do
+            if [ "$_pass" -eq "$PASSES" ]; then
+                _dev=/dev/zero
+            else
+                _dev=/dev/urandom
+                [ -r "$_dev" ] || _dev=/dev/zero
+            fi
+            if ! dd if="$_dev" of="$_wf" bs=4096 count="$_blocks" conv=notrunc 2>/dev/null; then
+                err "ошибка перезаписи: $_wf (файл не удалён)"
+                return 1
+            fi
+            _pass=$((_pass + 1))
+        done
+    fi
+
+    : > "$_wf" 2>/dev/null
+    if ! rm -f "$_wf" 2>/dev/null; then
+        err "не удалось удалить: $_wf"
+        return 1
+    fi
+    sync 2>/dev/null
+    printf 'затёрт: %s (%s байт, проходов: %s)\n' "$_wf" "$_size" "$PASSES"
+    return 0
+}
+
+fs_type() {
+    _ft=$(stat -f -c %T "$1" 2>/dev/null)
+    if [ -n "$_ft" ]; then
+        printf '%s\n' "$_ft"
+        return 0
+    fi
+    _mp=$(df -P "$1" 2>/dev/null | awk 'NR==2 { print $6 }')
+    if [ -n "$_mp" ] && [ -r /proc/mounts ]; then
+        awk -v m="$_mp" '$2==m { print $3; exit }' /proc/mounts
+    fi
+}
+
+default_free_dir() {
+    if [ -d /persist ]; then
+        _t="/persist/.kos-wipe-test.$$"
+        if ( : > "$_t" ) 2>/dev/null; then
+            rm -f "$_t" 2>/dev/null
+            printf '%s\n' "/persist"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+wipe_free() {
+    _dir=$1
+    if [ -z "$_dir" ]; then
+        _dir=$(default_free_dir) || {
+            err "не найден доступный для записи /persist; укажите каталог: kos-wipe --free КАТАЛОГ"
+            return 1
+        }
+    fi
+    if [ ! -d "$_dir" ]; then
+        err "каталог не найден: $_dir"
+        return 1
+    fi
+    if [ ! -w "$_dir" ]; then
+        err "нет прав на запись в каталог: $_dir"
+        return 1
+    fi
+
+    _fst=$(fs_type "$_dir")
+    case "$_fst" in
+        tmpfs|ramfs)
+            printf 'kos-wipe: внимание: %s находится на %s — это ОЗУ, а не диск; свободное место физического носителя не затирается\n' "$_dir" "$_fst" >&2
+            ;;
+    esac
+
+    _free_kb=$(df -Pk "$_dir" 2>/dev/null | awk 'NR==2 { print $4 }')
+    case "$_free_kb" in
+        ''|*[!0-9]*) _free_kb=0 ;;
+    esac
+    _cap_mb=$MAX_MB
+    if [ "$_free_kb" -gt 0 ]; then
+        _usable_mb=$(( _free_kb * 80 / 100 / 1024 ))
+        if [ "$_usable_mb" -lt "$_cap_mb" ]; then
+            _cap_mb=$_usable_mb
+        fi
+    fi
+    if [ "$_cap_mb" -lt 1 ]; then
+        err "недостаточно свободного места в $_dir (или не удалось определить объём)"
+        return 1
+    fi
+
+    if ! confirm "Затереть свободное место в $_dir (до $_cap_mb МиБ, не дольше $MAX_SECONDS с)?"; then
+        printf 'отменено.\n'
+        return 1
+    fi
+
+    FREE_TMP="$_dir/.kos-wipe.$$"
+    _start=$(date +%s)
+    _written=0
+    _dev=/dev/urandom
+    [ -r "$_dev" ] || _dev=/dev/zero
+    while [ "$_written" -lt "$_cap_mb" ]; do
+        _now=$(date +%s)
+        if [ $((_now - _start)) -ge "$MAX_SECONDS" ]; then
+            break
+        fi
+        if ! dd if="$_dev" of="$FREE_TMP" bs=1048576 count=1 seek="$_written" conv=notrunc 2>/dev/null; then
+            break
+        fi
+        _written=$((_written + 1))
+    done
+
+    if [ "$_written" -lt 1 ]; then
+        : > "$FREE_TMP" 2>/dev/null
+        rm -f "$FREE_TMP" 2>/dev/null
+        FREE_TMP=""
+        err "не удалось записать данные в $_dir"
+        return 1
+    fi
+    : > "$FREE_TMP" 2>/dev/null
+    rm -f "$FREE_TMP" 2>/dev/null
+    FREE_TMP=""
+    sync 2>/dev/null
+    printf 'затёрто свободного места: %s МиБ в %s (лимит: %s МиБ / %s с)\n' "$_written" "$_dir" "$MAX_MB" "$MAX_SECONDS"
+    return 0
+}
+
+clean_browser_caches() {
+    _home=${HOME:-/root}
+    if command -v pidof >/dev/null 2>&1 && pidof chromium >/dev/null 2>&1; then
+        printf 'kos-wipe: внимание: Chromium запущен, кэш может быть занят; лучше закрыть браузер\n' >&2
+    fi
+    for _p in \
+        "$_home/.config/kosb/Default/Cache" \
+        "$_home/.config/kosb/Default/Code Cache" \
+        "$_home/.config/kosb/Default/GPUCache" \
+        "$_home/.config/kosb/Default/Service Worker/CacheStorage" \
+        "$_home/.cache/chromium" \
+        "$_home/.config/chromium/Default/Cache" \
+        "$_home/.config/chromium/Default/Code Cache" \
+        "$_home/.config/chromium/Default/GPUCache"
+    do
+        [ -e "$_p" ] || continue
+        if rm -rf "$_p" 2>/dev/null; then
+            printf 'очищен кэш браузера: %s\n' "$_p"
+        fi
+    done
+}
+
+clean_caches() {
+    _home=${HOME:-/root}
+    _what="история shell, $TMP_DIR, $RUN_KOS_DIR/*.log"
+    if [ "$DO_BROWSER" = 1 ]; then
+        _what="$_what, кэши браузера (не профиль)"
+    fi
+    if ! confirm "Очистить: $_what?"; then
+        printf 'отменено.\n'
+        return 1
+    fi
+
+    for _f in \
+        "$_home/.ash_history" \
+        "$_home/.sh_history" \
+        "$_home/.bash_history" \
+        "$_home/.zsh_history" \
+        "$_home/.zhistory" \
+        "$_home/.lesshst" \
+        "$_home/.wget-hsts" \
+        "$_home/.python_history"
+    do
+        [ -f "$_f" ] || continue
+        if wipe_file "$_f" >/dev/null 2>&1; then
+            printf 'очищена история: %s\n' "$_f"
+        else
+            err "не удалось очистить: $_f"
+            FAILED=1
+        fi
+    done
+
+    if [ -d "$TMP_DIR" ]; then
+        find "$TMP_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} \; 2>/dev/null
+        printf 'очищен каталог: %s\n' "$TMP_DIR"
+    fi
+
+    if [ -d "$RUN_KOS_DIR" ]; then
+        for _f in "$RUN_KOS_DIR"/*.log; do
+            [ -f "$_f" ] || continue
+            if wipe_file "$_f" >/dev/null 2>&1; then
+                printf 'очищен лог: %s\n' "$_f"
+            else
+                err "не удалось очистить: $_f"
+                FAILED=1
+            fi
+        done
+    fi
+
+    if [ "$DO_BROWSER" = 1 ]; then
+        clean_browser_caches
+    fi
+    return 0
+}
+
+while [ $# -gt 0 ]; do
+    if [ "$FREE_NEXT_DIR" = 1 ]; then
+        FREE_NEXT_DIR=0
+        case "$1" in
+            -*) ;;
+            *)
+                FREE_DIR=$1
+                shift
+                continue
+                ;;
+        esac
+    fi
+    case "$1" in
+        -p|--passes)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            PASSES=$2
+            shift 2
+            ;;
+        --passes=*) PASSES=${1#*=}; shift ;;
+        --free)
+            DO_FREE=1
+            FREE_NEXT_DIR=1
+            shift
+            ;;
+        --free=*)
+            DO_FREE=1
+            FREE_DIR=${1#*=}
+            shift
+            ;;
+        --max-mb)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            MAX_MB=$2
+            shift 2
+            ;;
+        --max-mb=*) MAX_MB=${1#*=}; shift ;;
+        --seconds)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            MAX_SECONDS=$2
+            shift 2
+            ;;
+        --seconds=*) MAX_SECONDS=${1#*=}; shift ;;
+        --caches) DO_CACHES=1; shift ;;
+        --browser) DO_CACHES=1; DO_BROWSER=1; shift ;;
+        -y|--yes) ASSUME_YES=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) err "неизвестный параметр: $1"; usage >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+
+is_uint "$PASSES" || { err "число проходов должно быть числом"; exit 2; }
+[ "$PASSES" -ge 1 ] && [ "$PASSES" -le 7 ] || { err "число проходов должно быть от 1 до 7"; exit 2; }
+is_uint "$MAX_MB" || { err "лимит МиБ должен быть числом"; exit 2; }
+[ "$MAX_MB" -ge 1 ] && [ "$MAX_MB" -le 4096 ] || { err "лимит МиБ должен быть от 1 до 4096"; exit 2; }
+is_uint "$MAX_SECONDS" || { err "лимит секунд должен быть числом"; exit 2; }
+[ "$MAX_SECONDS" -ge 1 ] && [ "$MAX_SECONDS" -le 600 ] || { err "лимит секунд должен быть от 1 до 600"; exit 2; }
+
+if [ $# -eq 0 ] && [ "$DO_FREE" = 0 ] && [ "$DO_CACHES" = 0 ]; then
+    usage >&2
+    exit 2
+fi
+
+for _f in "$@"; do
+    if ! wipe_file "$_f"; then
+        FAILED=1
+    fi
+done
+
+if [ "$DO_CACHES" = 1 ]; then
+    if ! clean_caches; then
+        FAILED=1
+    fi
+fi
+
+if [ "$DO_FREE" = 1 ]; then
+    if ! wipe_free "$FREE_DIR"; then
+        FAILED=1
+    fi
+fi
+
+exit "$FAILED"

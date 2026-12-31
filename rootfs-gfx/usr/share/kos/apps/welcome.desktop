@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Знакомство
+Exec=/usr/bin/kos-term -e /usr/bin/kos-welcome
+Icon=cup
+Category=Система
+Workspace=6:sys

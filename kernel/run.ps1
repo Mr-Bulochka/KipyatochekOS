@@ -46,7 +46,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue $serial, $shot
 $common = @(
     '-m', "$Memory",
     '-kernel', $kernel,
-    '-accel', 'tcg',
+    '-accel', 'tcg,tb-size=64',
     '-vga', 'std'
 )
 if (-not $NoNet) {

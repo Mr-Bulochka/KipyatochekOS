@@ -1,0 +1,513 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — «Добро пожаловать» (Welcome Center)
+# ==============================================================================
+# Показывает версию, железо, память, диск и быстрые действия для первого
+# знакомства: тема день/ночь, часовой пояс, магазин приложений, центр
+# обновлений, резервные копии, безопасность, настройки и документация.
+#
+# Флаг «больше не показывать» — /persist/kos-welcome.done. Для автозапуска
+# при первом входе в графическую сессию используйте `kos-welcome --if-needed`
+# (если флаг уже есть — тихо выходит). Скрипт не меняет kos-session/sway.
+#
+# Использование:
+#   kos-welcome              открыть меню (TUI)
+#   kos-welcome --status     версия, железо, память, диск, режим
+#   kos-welcome --if-needed  показать окно, только если флага ещё нет
+#   kos-welcome --dismiss    поставить флаг «больше не показывать»
+#   kos-welcome --help
+#
+# Переменные окружения (для тестов):
+#   KOS_VERSION_FILE  файл версии kOS (по умолчанию /etc/kos/version)
+#   KOS_PERSIST_DIR   каталог постоянных данных (по умолчанию /persist)
+#   KOS_DAYNIGHT_BIN  путь к kos-daynight (по умолчанию /usr/bin/kos-daynight)
+# ==============================================================================
+
+VERSION_FILE="${KOS_VERSION_FILE:-/etc/kos/version}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+DAYNIGHT_BIN="${KOS_DAYNIGHT_BIN:-/usr/bin/kos-daynight}"
+DOC_FILE="${KOS_DOC_FILE:-/usr/share/doc/kos/README.md}"
+STORE_BIN="${KOS_STORE_BIN:-/usr/bin/kos-store}"
+UPDATE_BIN="${KOS_UPDATE_BIN:-/usr/bin/kos-update}"
+BACKUP_BIN="${KOS_BACKUP_BIN:-/usr/bin/kos-backup}"
+SECURITY_BIN="${KOS_SECURITY_BIN:-/usr/bin/kos-security}"
+SETTINGS_BIN="${KOS_SETTINGS_BIN:-/usr/bin/kos-settings}"
+FLAG_FILE="$PERSIST_DIR/kos-welcome.done"
+
+persist_ready() {
+    [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]
+}
+
+kos_version() {
+    if [ -r "$VERSION_FILE" ]; then
+        _v=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null)
+        [ -n "$_v" ] && { printf '%s' "$_v"; return; }
+    fi
+    printf 'неизвестна'
+}
+
+theme_value() {
+    _tv=""
+    for _tf in "$PERSIST_DIR/kos-theme.conf" /etc/kos/theme.conf; do
+        [ -r "$_tf" ] || continue
+        _tv=$(grep -m1 "^$1=" "$_tf" 2>/dev/null | cut -d= -f2-)
+        [ -n "$_tv" ] && break
+    done
+    printf '%s' "$_tv"
+}
+
+cpu_name() {
+    _cn=$(grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//')
+    if [ -z "$_cn" ]; then
+        _cn=$(uname -m 2>/dev/null)
+    fi
+    _cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+    case "$_cores" in ''|*[!0-9]*) _cores="" ;; esac
+    if [ -n "$_cores" ] && [ "$_cores" -gt 1 ] 2>/dev/null; then
+        printf '%s × %s ядер' "$_cn" "$_cores"
+    else
+        printf '%s' "$_cn"
+    fi
+}
+
+mem_info() {
+    _mt=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+    _ma=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+    if [ -z "$_mt" ]; then
+        printf 'нет данных'
+        return
+    fi
+    _mtt=$((_mt / 1024))
+    if [ -n "$_ma" ]; then
+        _maa=$((_ma / 1024))
+        if [ "$_mtt" -ge 1024 ] 2>/dev/null; then
+            printf '%s МБ всего, %s МБ свободно' "$_mtt" "$_maa"
+        else
+            printf '%s МБ всего, %s МБ свободно' "$_mtt" "$_maa"
+        fi
+    else
+        printf '%s МБ' "$_mtt"
+    fi
+}
+
+disk_info() {
+    _d=$(df -h / 2>/dev/null | awk 'NR==2 {print $3 " из " $2 " (" $5 ")"}')
+    [ -n "$_d" ] || _d="нет данных"
+    printf '%s' "$_d"
+}
+
+net_info() {
+    if [ -r /proc/net/route ]; then
+        if awk 'NR>1 && $2 == "00000000" {found=1} END {exit !found}' /proc/net/route 2>/dev/null; then
+            printf 'есть маршрут по умолчанию'
+            return
+        fi
+    fi
+    if ip route 2>/dev/null | grep -q '^default'; then
+        printf 'есть маршрут по умолчанию'
+    else
+        printf 'нет сети (маршрут по умолчанию не найден)'
+    fi
+}
+
+apk_state() {
+    if command -v apk >/dev/null 2>&1; then
+        printf 'apk доступен'
+    else
+        printf 'apk недоступен'
+    fi
+}
+
+show_status() {
+    echo "kOS — сводка"
+    echo "Версия kOS:       $(kos_version)"
+    echo "Хост:             $(uname -n 2>/dev/null || echo '?')"
+    echo "Ядро:             $(uname -sr 2>/dev/null || echo '?')"
+    echo "Процессор:        $(cpu_name)"
+    echo "Память:           $(mem_info)"
+    echo "Диск /:           $(disk_info)"
+    if persist_ready; then
+        echo "Постоянный диск:  $PERSIST_DIR доступен"
+    else
+        echo "Постоянный диск:  $PERSIST_DIR недоступен (live-режим: изменения до перезагрузки)"
+    fi
+    echo "Тема:             режим $(theme_value mode), пояс $(theme_value timezone)"
+    echo "Сеть:             $(net_info)"
+    echo "Пакеты:           $(apk_state)"
+    if [ -f "$FLAG_FILE" ]; then
+        echo "Приветствие:      отключено ($FLAG_FILE)"
+    else
+        echo "Приветствие:      будет показано при входе"
+    fi
+    return 0
+}
+
+usage() {
+    cat <<'EOF'
+kos-welcome — добро пожаловать в kOS
+
+Использование:
+  kos-welcome              открыть меню (TUI)
+  kos-welcome --status     показать версию, железо, память, диск и режим
+  kos-welcome --if-needed  открыть меню, только если флага «не показывать» нет
+  kos-welcome --dismiss    больше не показывать приветствие
+  kos-welcome --help       эта справка
+
+В меню: тема день/ночь, часовой пояс, магазин приложений (kos-store),
+центр обновлений (kos-update), резервные копии (kos-backup), безопасность
+(kos-security), настройки (kos-settings) и документация kOS.
+Флаг «больше не показывать»: /persist/kos-welcome.done.
+EOF
+}
+
+dismiss() {
+    if persist_ready; then
+        if : > "$FLAG_FILE" 2>/dev/null; then
+            echo "Готово: приветствие больше не будет показываться ($FLAG_FILE)."
+            return 0
+        fi
+        echo "Не удалось записать $FLAG_FILE."
+        return 1
+    fi
+    echo "Постоянный диск $PERSIST_DIR недоступен — некуда сохранить флаг."
+    echo "В live-режиме приветствие появится снова после перезагрузки."
+    return 1
+}
+
+# ------------------------------------------------------------------------------
+# TUI
+# ------------------------------------------------------------------------------
+setup_colors() {
+    if [ -r /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env 2>/dev/null
+    fi
+    : "${KOS_BG_RGB:=13;9;6}"
+    : "${KOS_TEXT_RGB:=234;220;203}"
+    : "${KOS_ACCENT2_RGB:=231;188;151}"
+    : "${KOS_ACCENT_RGB:=224;169;122}"
+    : "${KOS_MUTED_RGB:=166;146;126}"
+    : "${KOS_DIM_RGB:=106;88;72}"
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+    OK=$(printf '\033[38;2;150;200;140m')
+    WARN=$(printf '\033[38;2;220;170;100m')
+    RST=$(printf '\033[0m\033[38;2;%sm\033[48;2;%sm' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+    CLEAR=$(printf '\033[38;2;%sm\033[48;2;%sm\033[2J\033[H' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+}
+
+TTY_STATE=""
+TUI_ACTIVE=0
+tui_enter() {
+    TUI_ACTIVE=1
+    printf '\033[?25l\033[?7l\033[2J\033[H'
+    if [ -t 0 ] && TTY_STATE=$(stty -g 2>/dev/null); then
+        stty -echo 2>/dev/null
+    else
+        TTY_STATE=""
+    fi
+}
+
+tui_leave() {
+    [ "$TUI_ACTIVE" = "1" ] || return 0
+    TUI_ACTIVE=0
+    printf '\033[0m\033[?7h\033[?25h'
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+}
+
+cleanup() { tui_leave; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+term_rows() {
+    _r=$(stty size 2>/dev/null | cut -d' ' -f1)
+    case "$_r" in ''|*[!0-9]*) _r=24 ;; esac
+    [ "$_r" -lt 8 ] && _r=8
+    printf '%s' "$_r"
+}
+
+read_key() {
+    if [ -n "$TTY_STATE" ]; then
+        stty raw -echo min 1 time 0 2>/dev/null
+    fi
+    rk_c=$(dd bs=1 count=1 2>/dev/null)
+    rk_cr=$(printf '\r')
+    rk_nl='
+'
+    case "$rk_c" in
+        '') printf 'EOF'; return ;;
+        "$(printf '\033')")
+            if [ -n "$TTY_STATE" ]; then
+                stty -icanon min 0 time 1 2>/dev/null
+            fi
+            rk_s=$(dd bs=2 count=1 2>/dev/null)
+            case "$rk_s" in
+                '[A'|'OA') printf 'UP' ;;
+                '[B'|'OB') printf 'DOWN' ;;
+                *) printf 'ESC' ;;
+            esac
+            ;;
+        "$rk_cr"|"$rk_nl") printf 'ENTER' ;;
+        q|Q) printf 'q' ;;
+        *) printf '%s' "$rk_c" ;;
+    esac
+}
+
+select_from_list() {
+    sl_file="$1"
+    sl_header="$2"
+    sl_sel="${3:-1}"
+    sl_hint="${4:-↑↓ выбор · Enter открыть · q назад}"
+    sl_count=$(grep -c '' "$sl_file" 2>/dev/null)
+    case "$sl_count" in ''|*[!0-9]*) sl_count=0 ;; esac
+    [ "$sl_count" -lt 1 ] && return 1
+    [ "$sl_sel" -gt "$sl_count" ] && sl_sel=$sl_count
+    [ "$sl_sel" -lt 1 ] && sl_sel=1
+    while :; do
+        sl_rows=$(term_rows)
+        sl_vis=$((sl_rows - 5))
+        [ "$sl_vis" -lt 3 ] && sl_vis=3
+        sl_top=1
+        if [ "$sl_sel" -gt "$sl_vis" ]; then
+            sl_top=$((sl_sel - sl_vis + 1))
+        fi
+        sl_end=$((sl_top + sl_vis - 1))
+        [ "$sl_end" -gt "$sl_count" ] && sl_end=$sl_count
+        printf '%s' "$CLEAR"
+        printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
+        printf '  %s%s%s\n\n' "$DIM" "$sl_hint" "$RST"
+        sl_i=$sl_top
+        while [ "$sl_i" -le "$sl_end" ]; do
+            sl_line=$(sed -n "${sl_i}p" "$sl_file")
+            sl_rest=${sl_line#*|}
+            if [ "$sl_i" -eq "$sl_sel" ]; then
+                printf '  %s▸ %s%s\n' "$ACC" "$sl_rest" "$RST"
+            else
+                printf '    %s%s%s\n' "$TXT" "$sl_rest" "$RST"
+            fi
+            sl_i=$((sl_i + 1))
+        done
+        sl_k=$(read_key)
+        case "$sl_k" in
+            UP|k) [ "$sl_sel" -gt 1 ] && sl_sel=$((sl_sel - 1)) ;;
+            DOWN|j) [ "$sl_sel" -lt "$sl_count" ] && sl_sel=$((sl_sel + 1)) ;;
+            ENTER)
+                SEL_LINE=$(sed -n "${sl_sel}p" "$sl_file")
+                SEL_KEY=${SEL_LINE%%|*}
+                SEL_REST=${SEL_LINE#*|}
+                return 0
+                ;;
+            q|ESC|EOF) return 1 ;;
+        esac
+    done
+}
+
+press_enter() {
+    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    if [ -t 0 ]; then
+        IFS= read -r _pe || true
+    else
+        printf '\n'
+    fi
+}
+
+tui_run_op() {
+    tui_leave
+    printf '\n'
+    "$@"
+    press_enter
+    tui_enter
+}
+
+open_bin() {
+    _ob="$1"
+    _ob_name="$2"
+    if [ ! -x "$_ob" ]; then
+        tui_leave
+        echo "$_ob_name недоступен в этой сборке ($_ob)."
+        press_enter
+        tui_enter
+        return 0
+    fi
+    tui_leave
+    "$_ob"
+    press_enter
+    tui_enter
+}
+
+daynight_set() {
+    if [ ! -x "$DAYNIGHT_BIN" ]; then
+        echo "kos-daynight недоступен в этой сборке."
+        return 1
+    fi
+    "$DAYNIGHT_BIN" "$@"
+}
+
+menu_theme() {
+    _mt_file="${TMPDIR:-/tmp}/kos-welcome-theme.$$"
+    while :; do
+        _cur=$(theme_value mode)
+        [ -n "$_cur" ] || _cur="auto"
+        {
+            printf 'set:auto|Авто — по времени суток\n'
+            printf 'set:day|День — дневная палитра\n'
+            printf 'set:night|Ночь — ночная палитра\n'
+            printf 'set:off|Выключить автопереключение\n'
+            printf 'back|Назад\n'
+        } > "$_mt_file"
+        if ! select_from_list "$_mt_file" "Тема «день/ночь» (сейчас: $_cur)" 1 "↑↓ выбор · Enter применить · q назад"; then
+            rm -f "$_mt_file" 2>/dev/null
+            return 0
+        fi
+        case "$SEL_KEY" in
+            set:*)
+                _m="${SEL_KEY#set:}"
+                tui_run_op daynight_set mode "$_m" ;;
+            back)
+                rm -f "$_mt_file" 2>/dev/null
+                return 0 ;;
+        esac
+    done
+}
+
+menu_timezone() {
+    _tz_file="${TMPDIR:-/tmp}/kos-welcome-tz.$$"
+    while :; do
+        _cur=$(theme_value timezone)
+        [ -n "$_cur" ] || _cur="Asia/Yekaterinburg"
+        {
+            printf 'now|Показать текущие дату и время\n'
+            printf 'tz:Asia/Yekaterinburg|Asia/Yekaterinburg (UTC+5)\n'
+            printf 'tz:Europe/Moscow|Europe/Moscow (UTC+3)\n'
+            printf 'tz:Europe/Kaliningrad|Europe/Kaliningrad (UTC+2)\n'
+            printf 'tz:Asia/Omsk|Asia/Omsk (UTC+6)\n'
+            printf 'tz:Asia/Novosibirsk|Asia/Novosibirsk (UTC+7)\n'
+            printf 'tz:Asia/Vladivostok|Asia/Vladivostok (UTC+10)\n'
+            printf 'tz:UTC|UTC\n'
+            printf 'back|Назад\n'
+        } > "$_tz_file"
+        if ! select_from_list "$_tz_file" "Время и часовой пояс (сейчас: $_cur)" 1 "↑↓ выбор · Enter применить · q назад"; then
+            rm -f "$_tz_file" 2>/dev/null
+            return 0
+        fi
+        case "$SEL_KEY" in
+            now)
+                tui_run_op show_time ;;
+            tz:*)
+                _tz="${SEL_KEY#tz:}"
+                tui_run_op daynight_set timezone "$_tz" ;;
+            back)
+                rm -f "$_tz_file" 2>/dev/null
+                return 0 ;;
+        esac
+    done
+}
+
+show_time() {
+    echo "Сейчас: $(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
+    echo "Часовой пояс в настройках: $(theme_value timezone)"
+    return 0
+}
+
+show_docs() {
+    tui_leave
+    if [ ! -r "$DOC_FILE" ]; then
+        echo "Документация не найдена: $DOC_FILE"
+        press_enter
+        tui_enter
+        return 0
+    fi
+    if command -v less >/dev/null 2>&1; then
+        LESS=FRX less -R "$DOC_FILE"
+    else
+        cat "$DOC_FILE"
+    fi
+    press_enter
+    tui_enter
+}
+
+run_tui() {
+    if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+        echo "kos-welcome: для меню нужен терминал (запустите в kos-term или foot)." >&2
+        usage >&2
+        exit 2
+    fi
+    setup_colors
+    _menu="${TMPDIR:-/tmp}/kos-welcome.$$"
+    tui_enter
+    while :; do
+        if persist_ready; then _mode_s="диск"; else _mode_s="live"; fi
+        _hint="kOS $(kos_version) · $_mode_s · $(cpu_name) · память $(mem_info)"
+        {
+            printf 'theme|Сменить тему «день/ночь» (сейчас: %s)\n' "$(theme_value mode)"
+            printf 'tz|Время и часовой пояс (сейчас: %s)\n' "$(theme_value timezone)"
+            printf 'store|Магазин приложений kOS\n'
+            printf 'update|Центр обновлений kOS\n'
+            printf 'backup|Резервные копии и восстановление\n'
+            printf 'security|Безопасность (kos-security)\n'
+            printf 'settings|Настройки (kos-settings)\n'
+            printf 'docs|Документация kOS\n'
+            printf 'dismiss|Больше не показывать при входе\n'
+            printf 'quit|Выход\n'
+        } > "$_menu"
+        if ! select_from_list "$_menu" "Добро пожаловать в kOS" 1 "$_hint"; then
+            break
+        fi
+        case "$SEL_KEY" in
+            theme) menu_theme ;;
+            tz) menu_timezone ;;
+            store) open_bin "$STORE_BIN" "Магазин приложений" ;;
+            update) open_bin "$UPDATE_BIN" "Центр обновлений" ;;
+            backup) open_bin "$BACKUP_BIN" "Резервные копии" ;;
+            security) open_bin "$SECURITY_BIN" "Безопасность" ;;
+            settings) open_bin "$SETTINGS_BIN" "Настройки" ;;
+            docs) show_docs ;;
+            dismiss)
+                tui_leave
+                dismiss
+                press_enter
+                tui_enter
+                ;;
+            quit|q) break ;;
+        esac
+    done
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Разбор аргументов
+# ------------------------------------------------------------------------------
+case "${1:-}" in
+    "")
+        if [ ! -t 1 ] && [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
+            exec /usr/bin/kos-term -e /usr/bin/kos-welcome
+        fi
+        run_tui
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    --status|status)
+        show_status
+        ;;
+    --dismiss)
+        dismiss
+        ;;
+    --if-needed)
+        if [ -f "$FLAG_FILE" ]; then
+            exit 0
+        fi
+        run_tui
+        ;;
+    *)
+        echo "kos-welcome: неизвестная команда '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

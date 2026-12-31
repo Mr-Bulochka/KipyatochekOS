@@ -1,0 +1,695 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — «Судоку» для терминала
+# ==============================================================================
+# Генератор берёт готовую решённую сетку с уникальной головоломкой, случайно
+# перемешивает цифры, полосы/строки и столбцы (плюс транспонирование) — каждая
+# партия новая, но решение всегда единственно.
+# Стрелки/WASD — курсор, 1–9 — цифра, 0/Backspace — стереть, H — подсказка,
+# C — проверка ответов, N — новая игра, R — сброс, M — сложность, Q/Esc — выход.
+# Только POSIX sh, busybox awk/stty/dd, без внешних зависимостей.
+# ==============================================================================
+
+APP="kos-sudoku"
+
+ESC=$(printf '\033')
+NL='
+'
+CR=$(printf '\r')
+CTRL_C=$(printf '\003')
+BS=$(printf '\177')
+BS2=$(printf '\010')
+
+TTY_STATE=""
+CLEANED=0
+KEY=""
+
+MIN_COLS=42
+MIN_ROWS=21
+
+# Базовые пары «головоломка|решение» (уникальное решение, проверено генератором).
+BASE_EASY_P="..4.1.8........1..1.28947.3493.65..87...3.61.61.279435...7.2..123.9....78.63.19.4"
+BASE_EASY_S="354617892987523146162894753493165278725438619618279435549782361231946587876351924"
+BASE_MED_P="....12.9.2...6....5.1...3..83.15.9.7..982.5...6.7392...5.47..2...7..518...6.83..."
+BASE_MED_S="674312895293568471581947362832156947719824536465739218958471623327695184146283759"
+BASE_HARD_P="1...4...8.62....7.8.3.....24...1.8..3....7.2.7..395...5...3..1.681...3..2........"
+BASE_HARD_S="157243968962158473843976152495612837316487529728395641574839216681724395239561784"
+
+grid=""
+initial=""
+given=""
+solution=""
+diff=1
+diff_name="Легко"
+base_p=""
+base_s=""
+cur=40
+status=""
+start_time=0
+elapsed=0
+check_mode=0
+hints=0
+conflicts=0
+filled=0
+wrong=0
+seed_counter=0
+SEED=0
+rows=24
+cols=80
+
+usage() {
+    cat <<'EOF'
+kos-sudoku — «Судоку» для терминала kOS
+
+Использование:
+  kos-sudoku [--easy|--medium|--hard] [--selftest] [--help]
+
+Сложности:
+  --easy (1)     Легко
+  --medium (2)   Средне
+  --hard (3)     Сложно
+
+Управление:
+  Стрелки / WASD      перемещение курсора
+  1–9                 вписать цифру
+  0 или Backspace     стереть цифру
+  H                   подсказка для текущей клетки
+  C                   вкл/выкл проверку ответов
+  N                   новая головоломка (та же сложность)
+  R                   сбросить текущую головоломку
+  M                   выбрать другую сложность
+  Q или Esc           выход
+
+Заданные клетки менять нельзя. Конфликты (одинаковые цифры в строке,
+столбце или квадрате 3×3) подсвечиваются сразу. Победа — когда всё поле
+заполнено без ошибок. Генератор использует готовые решённые сетки,
+перемешивает цифры и строки/столбцы, поэтому решение всегда уникально.
+
+  --selftest          проверить логику без терминала
+  --help              эта справка
+EOF
+}
+
+cleanup() {
+    [ "$CLEANED" = "1" ] && return 0
+    CLEANED=1
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+    printf '\033[0m\033[?25h\033[?1049l'
+}
+
+enter_terminal() {
+    if [ ! -t 0 ]; then
+        printf '%s\n' "Ошибка: $APP нужно запускать в терминале (tty)." >&2
+        exit 1
+    fi
+    TTY_STATE=$(stty -g 2>/dev/null) || {
+        printf '%s\n' "Ошибка: не удалось сохранить состояние терминала." >&2
+        exit 1
+    }
+    CLEANED=0
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    trap 'cleanup; exit 129' HUP
+    printf '\033[?1049h\033[?25l\033[2J\033[H'
+    stty -icanon -echo -isig -ixon min 0 time 1 2>/dev/null || true
+}
+
+size_update() {
+    _sz=$(stty size 2>/dev/null)
+    rows=${_sz%% *}
+    cols=${_sz##* }
+    case "$rows" in ''|*[!0-9]*) rows=24 ;; esac
+    case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+    [ "$rows" -lt 1 ] && rows=24
+    [ "$cols" -lt 1 ] && cols=80
+}
+
+read_key() {
+    KEY=""
+    _b=$(dd bs=1 count=1 2>/dev/null; printf X)
+    _b=${_b%X}
+    [ -z "$_b" ] && return 1
+    case "$_b" in
+        "$NL"|"$CR") KEY=ENTER; return 0 ;;
+        "$CTRL_C") KEY=CTRLC; return 0 ;;
+        "$BS"|"$BS2") KEY=BACKSPACE; return 0 ;;
+        ' ') KEY=SPACE; return 0 ;;
+        "$ESC")
+            _b2=$(dd bs=1 count=1 2>/dev/null; printf X)
+            _b2=${_b2%X}
+            if [ -z "$_b2" ]; then
+                KEY=ESC
+                return 0
+            fi
+            if [ "$_b2" = "[" ] || [ "$_b2" = "O" ]; then
+                _b3=$(dd bs=1 count=1 2>/dev/null; printf X)
+                _b3=${_b3%X}
+                case "$_b3" in
+                    A) KEY=UP ;;
+                    B) KEY=DOWN ;;
+                    C) KEY=RIGHT ;;
+                    D) KEY=LEFT ;;
+                    H) KEY=HOME ;;
+                    F) KEY=END ;;
+                    *) KEY=IGNORE ;;
+                esac
+                return 0
+            fi
+            KEY=ESC
+            return 0
+            ;;
+        *) KEY=$_b; return 0 ;;
+    esac
+}
+
+set_difficulty() {
+    case "$1" in
+        1|easy|--easy)
+            diff=1; diff_name="Легко"
+            base_p=$BASE_EASY_P; base_s=$BASE_EASY_S
+            ;;
+        2|medium|--medium)
+            diff=2; diff_name="Средне"
+            base_p=$BASE_MED_P; base_s=$BASE_MED_S
+            ;;
+        3|hard|--hard)
+            diff=3; diff_name="Сложно"
+            base_p=$BASE_HARD_P; base_s=$BASE_HARD_S
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+make_seed() {
+    seed_counter=$((seed_counter + 1))
+    SEED=$(( $(date +%s) % 100000 + seed_counter * 7919 + $$ ))
+}
+
+fmt_time() {
+    _t=$1
+    [ "$_t" -lt 0 ] && _t=0
+    printf '%02d:%02d' $((_t / 60)) $((_t % 60))
+}
+
+generate_puzzle() {
+    _seed=$1
+    _out=$(awk -v bp="$base_p" -v bs="$base_s" -v seed="$_seed" '
+    BEGIN {
+        srand(seed)
+        for (i = 1; i <= 81; i++) {
+            P[i] = substr(bp, i, 1)
+            S[i] = substr(bs, i, 1)
+        }
+        for (i = 1; i <= 9; i++) dp[i] = i
+        for (i = 9; i > 1; i--) {
+            j = int(rand() * i) + 1
+            t = dp[i]; dp[i] = dp[j]; dp[j] = t
+        }
+        for (i = 1; i <= 3; i++) {
+            bo[i] = i - 1; so[i] = i - 1; rp[i] = i - 1; cp[i] = i - 1
+        }
+        for (i = 3; i > 1; i--) {
+            j = int(rand() * i) + 1
+            t = bo[i]; bo[i] = bo[j]; bo[j] = t
+            t = so[i]; so[i] = so[j]; so[j] = t
+            t = rp[i]; rp[i] = rp[j]; rp[j] = t
+            t = cp[i]; cp[i] = cp[j]; cp[j] = t
+        }
+        trans = (rand() < 0.5)
+        puz = ""; sol = ""
+        for (r = 0; r < 9; r++) {
+            sr = bo[int(r / 3) + 1] * 3 + rp[(r % 3) + 1]
+            for (c = 0; c < 9; c++) {
+                sc = so[int(c / 3) + 1] * 3 + cp[(c % 3) + 1]
+                if (trans) { rr = sc; cc = sr } else { rr = sr; cc = sc }
+                idx = rr * 9 + cc + 1
+                chp = P[idx]
+                puz = puz (chp == "." ? "." : dp[chp + 0])
+                sol = sol dp[S[idx] + 0]
+            }
+        }
+        print puz "|" sol
+    }')
+    initial=${_out%%|*}
+    solution=${_out#*|}
+    grid=$initial
+    given=$(awk -v g="$initial" 'BEGIN {
+        s = ""
+        for (i = 1; i <= length(g); i++) s = s (substr(g, i, 1) == "." ? "0" : "1")
+        print s
+    }')
+}
+
+validate() {
+    _out=$(awk -v g="$grid" -v sol="$solution" '
+    BEGIN {
+        for (i = 1; i <= 81; i++) {
+            ch = substr(g, i, 1)
+            G[i] = (ch == ".") ? 0 : ch + 0
+        }
+        conf = 0; filled = 0; wrong = 0
+        for (i = 1; i <= 81; i++) {
+            v = G[i]
+            if (v == 0) continue
+            filled++
+            r = int((i - 1) / 9); c = (i - 1) % 9
+            if (substr(sol, i, 1) + 0 != v) wrong++
+            dup = 0
+            for (j = 0; j < 9; j++) {
+                jr = r * 9 + j + 1
+                jc = j * 9 + c + 1
+                if (jr != i && G[jr] == v) dup = 1
+                if (jc != i && G[jc] == v) dup = 1
+            }
+            br = int(r / 3) * 3; bc = int(c / 3) * 3
+            for (dr = 0; dr < 3; dr++)
+                for (dc = 0; dc < 3; dc++) {
+                    bi = (br + dr) * 9 + bc + dc + 1
+                    if (bi != i && G[bi] == v) dup = 1
+                }
+            if (dup) conf++
+        }
+        print conf "|" filled "|" wrong
+    }')
+    conflicts=${_out%%|*}
+    _r=${_out#*|}
+    filled=${_r%%|*}
+    wrong=${_r#*|}
+}
+
+set_cell() {
+    _val=$1
+    _pos=$((cur + 1))
+    grid=$(awk -v g="$grid" -v p="$_pos" -v v="$_val" 'BEGIN {
+        print substr(g, 1, p - 1) v substr(g, p + 1)
+    }')
+}
+
+reset_puzzle() {
+    grid=$initial
+    status=""
+    check_mode=0
+    hints=0
+    start_time=$(date +%s)
+    elapsed=0
+    cur=40
+    validate
+}
+
+new_puzzle() {
+    make_seed
+    generate_puzzle "$SEED"
+    reset_puzzle
+}
+
+show_small_terminal() {
+    printf '\033[H\033[2J\033[1;1H\n'
+    printf '  Терминал слишком мал для судоку 9×9.\n'
+    printf '  Нужно минимум %s×%s, сейчас %s×%s.\n' "$MIN_COLS" "$MIN_ROWS" "$cols" "$rows"
+    printf '  Увеличьте окно терминала или нажмите Q для выхода.\n'
+}
+
+render() {
+    size_update
+    if [ "$rows" -lt "$MIN_ROWS" ] || [ "$cols" -lt "$MIN_COLS" ]; then
+        show_small_terminal
+        return 0
+    fi
+    awk -v g="$grid" -v gv="$given" -v sol="$solution" -v cur="$cur" \
+        -v diff="$diff_name" -v elapsed="$elapsed" -v st="$status" \
+        -v chk="$check_mode" -v hints="$hints" '
+    function fmt(t) {
+        if (t < 0) t = 0
+        return sprintf("%02d:%02d", int(t / 60), t % 60)
+    }
+    BEGIN {
+        E = "\033"; RST = E "[0m"; B = E "[1m"
+        ACC = E "[38;5;216m"; TXT = E "[38;5;223m"; MUTE = E "[38;5;180m"
+        DIM = E "[38;5;240m"; BRD = E "[38;5;95m"
+        CURBG = E "[48;5;95m"; CELLBG = E "[48;5;236m"
+        URG = E "[38;5;203m"; OKC = E "[38;5;150m"; USER = E "[38;5;221m"
+
+        for (i = 1; i <= 81; i++) {
+            ch = substr(g, i, 1)
+            G[i] = (ch == ".") ? 0 : ch + 0
+            GV[i] = (substr(gv, i, 1) == "1")
+        }
+        for (i = 1; i <= 81; i++) {
+            bad[i] = 0
+            v = G[i]
+            if (v == 0) continue
+            r = int((i - 1) / 9); c = (i - 1) % 9
+            for (j = 0; j < 9; j++) {
+                jr = r * 9 + j + 1
+                jc = j * 9 + c + 1
+                if (jr != i && G[jr] == v) bad[i] = 1
+                if (jc != i && G[jc] == v) bad[i] = 1
+            }
+            br = int(r / 3) * 3; bc = int(c / 3) * 3
+            for (dr = 0; dr < 3; dr++)
+                for (dc = 0; dc < 3; dc++) {
+                    bi = (br + dr) * 9 + bc + dc + 1
+                    if (bi != i && G[bi] == v) bad[i] = 1
+                }
+        }
+        conf = 0; filled = 0
+        for (i = 1; i <= 81; i++) {
+            if (bad[i]) conf++
+            if (G[i] != 0) filled++
+        }
+
+        out = E "[H"
+        out = out "  " ACC B "СУДОКУ" RST "  " MUTE diff RST "  " DIM "· kOS" RST "\n"
+        out = out "  " TXT "Время: " fmt(elapsed) RST "   " MUTE "Заполнено: " filled "/81" RST
+        if (conf > 0) out = out "   " URG "Конфликты: " conf RST
+        if (chk == 1) out = out "   " ACC "Проверка вкл." RST
+        if (hints > 0) out = out "   " MUTE "Подсказок: " hints RST
+        out = out "\n\n"
+
+        out = out "  " BRD "┌───────────┬───────────┬───────────┐" RST "\n"
+        for (r = 0; r < 9; r++) {
+            out = out "  " BRD "│" RST
+            for (c = 0; c < 9; c++) {
+                idx = r * 9 + c + 1
+                v = G[idx]
+                glyph = (v == 0) ? "·" : v ""
+                if (v == 0) fg = DIM
+                else if (bad[idx]) fg = URG
+                else if (chk == 1 && (substr(sol, idx, 1) + 0 != v)) fg = URG
+                else if (GV[idx]) fg = TXT
+                else fg = USER
+                bg = (idx - 1 == cur) ? CURBG : CELLBG
+                if (GV[idx] || bad[idx] || (chk == 1 && v > 0 && substr(sol, idx, 1) + 0 != v)) fb = B
+                else fb = ""
+                out = out bg fg fb " " glyph " " RST
+                if (c < 8) {
+                    if ((c + 1) % 3 == 0) out = out BRD "│" RST
+                    else out = out " "
+                }
+            }
+            out = out BRD "│" RST "\n"
+            if (r == 2 || r == 5) out = out "  " BRD "├───────────┼───────────┼───────────┤" RST "\n"
+        }
+        out = out "  " BRD "└───────────┴───────────┴───────────┘" RST "\n\n"
+
+        if (st == "win") {
+            out = out "  " OKC B "★ Победа!" RST TXT " Судоку решено за " fmt(elapsed) RST "\n"
+            out = out "  " MUTE "N — новая · M — сложность · Q/Esc — выход" RST "\n"
+        } else {
+            out = out "  " TXT "Стрелки/WASD — курсор · 1–9 — цифра · 0/Backspace — стереть" RST "\n"
+            out = out "  " MUTE "H — подсказка · C — проверка · N — новая · R — сброс · M — сложность · Q/Esc — выход" RST
+        }
+        out = out E "[J"
+        printf "%s", out
+    }'
+}
+
+show_menu() {
+    size_update
+    printf '\033[H\033[2J'
+    printf '\n'
+    printf '  \033[38;5;216m\033[1mСУДОКУ\033[0m  \033[38;5;180m· kOS\033[0m\n\n'
+    if [ "$rows" -lt 12 ] || [ "$cols" -lt 44 ]; then
+        printf '  Терминал слишком мал: нужно минимум 44×12, сейчас %s×%s.\n\n' "$cols" "$rows"
+    fi
+    printf '  \033[38;5;223mВыберите сложность:\033[0m\n\n'
+    printf '   \033[38;5;216m1\033[0m  Легко      \033[38;5;180mбольше подсказок\033[0m\n'
+    printf '   \033[38;5;216m2\033[0m  Средне     \033[38;5;180mсбалансированно\033[0m\n'
+    printf '   \033[38;5;216m3\033[0m  Сложно     \033[38;5;180mмало открытых клеток\033[0m\n\n'
+    printf '  \033[38;5;180mQ/Esc — выход\033[0m\n'
+}
+
+choose_difficulty() {
+    while :; do
+        show_menu
+        if read_key; then
+            case "$KEY" in
+                1) set_difficulty 1; return 0 ;;
+                2) set_difficulty 2; return 0 ;;
+                3) set_difficulty 3; return 0 ;;
+                q|Q|ESC|CTRLC) return 1 ;;
+            esac
+        fi
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Самопроверка логики без терминала
+# ------------------------------------------------------------------------------
+selftest() {
+    _pass=0
+    _fail=0
+    ok() {
+        if [ "$2" = "$3" ]; then
+            _pass=$((_pass + 1))
+            printf 'ok - %s\n' "$1"
+        else
+            _fail=$((_fail + 1))
+            printf 'FAIL - %s: получили [%s], ожидали [%s]\n' "$1" "$2" "$3"
+        fi
+    }
+    valid_solution() {
+        awk -v s="$1" 'BEGIN {
+            ok = 1
+            for (i = 1; i <= 81; i++) if (substr(s, i, 1) !~ /^[1-9]$/) ok = 0
+            for (r = 0; r < 9; r++) {
+                delete seen
+                for (c = 0; c < 9; c++) { v = substr(s, r * 9 + c + 1, 1); if (seen[v]) ok = 0; seen[v] = 1 }
+            }
+            for (c = 0; c < 9; c++) {
+                delete seen
+                for (r = 0; r < 9; r++) { v = substr(s, r * 9 + c + 1, 1); if (seen[v]) ok = 0; seen[v] = 1 }
+            }
+            for (br = 0; br < 3; br++)
+                for (bc = 0; bc < 3; bc++) {
+                    delete seen
+                    for (dr = 0; dr < 3; dr++)
+                        for (dc = 0; dc < 3; dc++) {
+                            v = substr(s, (br * 3 + dr) * 9 + bc * 3 + dc + 1, 1)
+                            if (seen[v]) ok = 0; seen[v] = 1
+                        }
+                }
+            print ok
+        }'
+    }
+    clues_match() {
+        awk -v p="$1" -v s="$2" 'BEGIN {
+            ok = 1
+            for (i = 1; i <= 81; i++) {
+                ch = substr(p, i, 1)
+                if (ch != "." && ch != substr(s, i, 1)) ok = 0
+            }
+            print ok
+        }'
+    }
+    count_dots() {
+        awk -v s="$1" 'BEGIN { c = 0; for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == ".") c++; print c }'
+    }
+
+    # Базовые сетки
+    ok "решение easy корректно" "$(valid_solution "$BASE_EASY_S")" "1"
+    ok "решение medium корректно" "$(valid_solution "$BASE_MED_S")" "1"
+    ok "решение hard корректно" "$(valid_solution "$BASE_HARD_S")" "1"
+    ok "подсказки easy совпадают с решением" "$(clues_match "$BASE_EASY_P" "$BASE_EASY_S")" "1"
+    ok "подсказки medium совпадают с решением" "$(clues_match "$BASE_MED_P" "$BASE_MED_S")" "1"
+    ok "подсказки hard совпадают с решением" "$(clues_match "$BASE_HARD_P" "$BASE_HARD_S")" "1"
+
+    # Генератор с перемешиванием
+    set_difficulty 1
+    make_seed; _s1=$SEED
+    generate_puzzle "$_s1"
+    _p1=$grid; _sol1=$solution
+    ok "easy: 39 пустых клеток" "$(count_dots "$_p1")" "39"
+    ok "easy: решение корректно" "$(valid_solution "$_sol1")" "1"
+    ok "easy: подсказки согласованы с решением" "$(clues_match "$_p1" "$_sol1")" "1"
+    generate_puzzle "$_s1"
+    ok "генерация детерминирована по seed" "$(awk -v a="$grid" -v b="$_p1" 'BEGIN{print (a==b)?"1":"0"}')" "1"
+
+    set_difficulty 2
+    generate_puzzle 12345
+    ok "medium: 47 пустых клеток" "$(count_dots "$grid")" "47"
+    ok "medium: решение корректно" "$(valid_solution "$solution")" "1"
+    ok "medium: подсказки согласованы с решением" "$(clues_match "$grid" "$solution")" "1"
+
+    set_difficulty 3
+    generate_puzzle 67890
+    ok "hard: 54 пустых клетки" "$(count_dots "$grid")" "54"
+    ok "hard: решение корректно" "$(valid_solution "$solution")" "1"
+    ok "hard: подсказки согласованы с решением" "$(clues_match "$grid" "$solution")" "1"
+
+    # Валидация и победа
+    grid=$solution
+    validate
+    ok "заполненное решение без конфликтов" "$conflicts" "0"
+    ok "заполненное решение: 81 клетка" "$filled" "81"
+    ok "заполненное решение: 0 ошибок" "$wrong" "0"
+
+    set_difficulty 1
+    generate_puzzle 555
+    reset_puzzle
+    ok "стартовая головоломка без конфликтов" "$conflicts" "0"
+    ok "стартовая головоломка: число открытых клеток" "$filled" "42"
+
+    # Конфликт: ставим заведомо неверную цифру в пустую клетку
+    _pos=$(awk -v g="$grid" 'BEGIN { for (i = 1; i <= 81; i++) if (substr(g, i, 1) == ".") { print i - 1; exit } }')
+    cur=$_pos
+    _sol_digit=$(awk -v s="$solution" -v p=$((_pos + 1)) 'BEGIN { print substr(s, p, 1) }')
+    _bad_digit=0
+    _i=1
+    while [ $_i -le 9 ]; do
+        if [ "$_i" != "$_sol_digit" ]; then _bad_digit=$_i; break; fi
+        _i=$((_i + 1))
+    done
+    set_cell "$_bad_digit"
+    validate
+    ok "неверная цифра отмечается проверкой" "$(awk -v w="$wrong" 'BEGIN{print (w>0)?"1":"0"}')" "1"
+
+    # Подстановка подсказки из решения даёт верное значение
+    set_cell "$_sol_digit"
+    validate
+    ok "подсказка из решения совпадает" "$wrong" "0"
+
+    # Полное заполнение заведомо решает головоломку
+    grid=$solution
+    validate
+    ok "победа: поле заполнено без конфликтов" "$(awk -v c="$conflicts" -v f="$filled" 'BEGIN{print (c==0 && f==81)?"1":"0"}')" "1"
+
+    printf '\nПройдено: %s, провалено: %s\n' "$_pass" "$_fail"
+    [ "$_fail" -eq 0 ]
+}
+
+main() {
+    START_MENU=0
+    case "${1:-}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --selftest)
+            selftest
+            exit $?
+            ;;
+        --easy|--medium|--hard)
+            set_difficulty "$1"
+            ;;
+        "")
+            set_difficulty 1
+            START_MENU=1
+            ;;
+        *)
+            printf 'kos-sudoku: неизвестный аргумент: %s\n\n' "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+
+    enter_terminal
+
+    if [ "$START_MENU" = "1" ]; then
+        if ! choose_difficulty; then
+            cleanup
+            exit 0
+        fi
+    fi
+
+    new_puzzle
+    render
+
+    while :; do
+        if read_key; then
+            case "$KEY" in
+                q|Q|ESC|CTRLC)
+                    break
+                    ;;
+                m|M)
+                    if ! choose_difficulty; then
+                        break
+                    fi
+                    new_puzzle
+                    render
+                    ;;
+                n|N)
+                    new_puzzle
+                    render
+                    ;;
+                r|R)
+                    reset_puzzle
+                    render
+                    ;;
+                c|C)
+                    if [ "$status" != "win" ]; then
+                        check_mode=$((1 - check_mode))
+                        render
+                    fi
+                    ;;
+                h|H)
+                    if [ "$status" != "win" ] && [ "$(awk -v g="$given" -v i=$((cur + 1)) 'BEGIN{print substr(g,i,1)}')" = "0" ]; then
+                        _sd=$(awk -v s="$solution" -v i=$((cur + 1)) 'BEGIN{print substr(s,i,1)}')
+                        _cur_ch=$(awk -v g="$grid" -v i=$((cur + 1)) 'BEGIN{print substr(g,i,1)}')
+                        if [ "$_cur_ch" != "$_sd" ]; then
+                            set_cell "$_sd"
+                            hints=$((hints + 1))
+                            validate
+                            if [ "$filled" = "81" ] && [ "$conflicts" = "0" ]; then
+                                status="win"
+                                elapsed=$(( $(date +%s) - start_time ))
+                                [ "$elapsed" -lt 0 ] && elapsed=0
+                            fi
+                            render
+                        fi
+                    fi
+                    ;;
+                BACKSPACE|0)
+                    if [ "$status" != "win" ] && [ "$(awk -v g="$given" -v i=$((cur + 1)) 'BEGIN{print substr(g,i,1)}')" = "0" ]; then
+                        set_cell "."
+                        validate
+                        render
+                    fi
+                    ;;
+                UP|w|W)
+                    if [ "$cur" -ge 9 ] && [ "$status" != "win" ]; then cur=$((cur - 9)); render; fi
+                    ;;
+                DOWN|s|S)
+                    if [ "$cur" -lt 72 ] && [ "$status" != "win" ]; then cur=$((cur + 9)); render; fi
+                    ;;
+                LEFT|a|A)
+                    if [ $((cur % 9)) -gt 0 ] && [ "$status" != "win" ]; then cur=$((cur - 1)); render; fi
+                    ;;
+                RIGHT|d|D)
+                    if [ $((cur % 9)) -lt 8 ] && [ "$status" != "win" ]; then cur=$((cur + 1)); render; fi
+                    ;;
+                1|2|3|4|5|6|7|8|9)
+                    if [ "$status" != "win" ] && [ "$(awk -v g="$given" -v i=$((cur + 1)) 'BEGIN{print substr(g,i,1)}')" = "0" ]; then
+                        set_cell "$KEY"
+                        validate
+                        if [ "$filled" = "81" ] && [ "$conflicts" = "0" ]; then
+                            status="win"
+                            elapsed=$(( $(date +%s) - start_time ))
+                            [ "$elapsed" -lt 0 ] && elapsed=0
+                        fi
+                        render
+                    fi
+                    ;;
+            esac
+        else
+            if [ -z "$status" ]; then
+                _now=$(date +%s)
+                _el=$((_now - start_time))
+                if [ "$_el" -ne "$elapsed" ]; then
+                    elapsed=$_el
+                    render
+                fi
+            fi
+        fi
+    done
+
+    cleanup
+    exit 0
+}
+
+main "$@"

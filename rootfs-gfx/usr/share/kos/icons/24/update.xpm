@@ -1,0 +1,32 @@
+/* XPM */
+/* kOS — пиксельная иконка «update» 24x24. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_update[] = {
+"24 24 3 1",
+". c None",
+"K c #2a1d13",
+"g c #9bb36a",
+"........................",
+"........................",
+"......KKKKKKKKKKKK......",
+"...KKKggggggggggggKKK...",
+"...KKKggggggggggggKKK...",
+"..KgggKKKKKKKKKKKKgggKK.",
+"..KggK............KKgKK.",
+"..KggK............KKgKK.",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"KKgKK...............KggK",
+"..KggK............KKgKK.",
+"..KggK............KKgKK.",
+"..KgggKKKKKKKKKKKKgggKK.",
+"...KKKggggggggggggKKK...",
+"...KKKggggggggggggKKK...",
+"......KKKKKKKKKKKK......",
+"........................",
+"........................",
+"........................"
+};

@@ -1,0 +1,328 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — hexdump с смещением и ASCII-колонкой (аналог hexdump -C).
+# ==============================================================================
+# Сам форматирует вывод через od/busybox od/hexdump + awk, поэтому не зависит
+# от наличия GNU hexdump. Поддерживает пропуск байтов, ограничение длины,
+# произвольную ширину строки и «плоский» режим без ASCII.
+#
+# Коды возврата:
+#   0 — успех;
+#   1 — ошибка чтения или отсутствие инструментов;
+#   2 — неверные аргументы.
+# ==============================================================================
+
+set -f
+
+usage() {
+    cat <<'EOF'
+kos-hexdump — шестнадцатеричный дамп файла со смещением и ASCII
+
+Использование:
+  kos-hexdump [-C] [-p] [-s СМЕЩЕНИЕ] [-l ДЛИНА] [-w ШИРИНА] [--] [ФАЙЛ]
+
+Опции:
+  -C             канонический формат (по умолчанию): offset, hex, |ASCII|
+  -p             плоский режим: только смещение и hex-байты
+  -s СМЕЩЕНИЕ    пропустить СМЕЩЕНИЕ байт от начала (десятичное или 0x...)
+  -l ДЛИНА       показать не более ДЛИНА байт (десятичное или 0x...)
+  -w ШИРИНА      байт в строке, 1..64 (по умолчанию 16)
+  -h, --help     показать эту справку
+
+Если ФАЙЛ не указан или указан «-», читается стандартный ввод.
+
+Примеры:
+  kos-hexdump /etc/passwd | head
+  kos-hexdump -s 0x100 -l 64 -w 8 ./binary
+  kos-hexdump -p -l 16 ./file
+
+Зависимости: od (busybox/coreutils) и awk; запасной вариант — busybox hexdump.
+EOF
+}
+
+err() { printf 'kos-hexdump: %s\n' "$*" >&2; }
+
+width=16
+skip_raw=""
+limit_raw=""
+plain=0
+file=""
+HEX_MODE=none
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+while getopts ":Cps:l:w:h" opt; do
+    case "$opt" in
+        C) plain=0 ;;
+        p) plain=1 ;;
+        s) skip_raw=$OPTARG ;;
+        l) limit_raw=$OPTARG ;;
+        w)
+            w=$OPTARG
+            case "$w" in
+                ''|*[!0-9]*)
+                    err "ширина -w должна быть целым числом 1..64"
+                    exit 2
+                    ;;
+            esac
+            while [ "${w#0}" != "$w" ]; do
+                w=${w#0}
+            done
+            [ -n "$w" ] || w=0
+            if [ "$w" -lt 1 ] || [ "$w" -gt 64 ]; then
+                err "ширина -w должна быть в диапазоне 1..64"
+                exit 2
+            fi
+            width=$w
+            ;;
+        h) usage; exit 0 ;;
+        :)
+            err "опция -$OPTARG требует аргумент (см. --help)"
+            exit 2
+            ;;
+        \?)
+            err "неизвестная опция: -$OPTARG (см. --help)"
+            exit 2
+            ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+validate_num() {
+    case "$1" in
+        0x*|0X*)
+            h=${1#0x}
+            h=${h#0X}
+            case "$h" in
+                ''|*[!0-9a-fA-F]*) return 1 ;;
+            esac
+            return 0
+            ;;
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+if [ -n "$skip_raw" ] && ! validate_num "$skip_raw"; then
+    err "некорректное смещение -s: $skip_raw"
+    exit 2
+fi
+if [ -n "$limit_raw" ] && ! validate_num "$limit_raw"; then
+    err "некорректная длина -l: $limit_raw"
+    exit 2
+fi
+
+if [ "$#" -gt 1 ]; then
+    err "можно указать только один файл (см. --help)"
+    exit 2
+fi
+if [ "$#" -eq 1 ]; then
+    file=$1
+else
+    file="-"
+fi
+
+if [ "$file" != "-" ]; then
+    case "$file" in
+        -*) file="./$file" ;;
+    esac
+    if [ -d "$file" ]; then
+        err "$file: это каталог, а не файл"
+        exit 1
+    fi
+    if [ ! -r "$file" ]; then
+        err "$file: файл не найден или недоступен для чтения"
+        exit 1
+    fi
+fi
+
+detect_hex() {
+    HEX_MODE=none
+    if command -v od >/dev/null 2>&1; then
+        case "$(printf 'A' | od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=od; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-od; return 0 ;;
+        esac
+    fi
+    if command -v hexdump >/dev/null 2>&1; then
+        case "$(printf 'A' | hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=hexdump; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-hexdump; return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+hex_stream() {
+    case "$HEX_MODE" in
+        od) od -An -v -tx1 ;;
+        busybox-od) busybox od -An -v -tx1 ;;
+        hexdump) hexdump -v -e '1/1 "%02x "' ;;
+        busybox-hexdump) busybox hexdump -v -e '1/1 "%02x "' ;;
+        *) return 1 ;;
+    esac
+}
+
+to_dec() {
+    LC_ALL=C awk -v s="$1" 'BEGIN {
+        s = tolower(s)
+        if (substr(s, 1, 2) == "0x") {
+            h = "0123456789abcdef"
+            s = substr(s, 3)
+            v = 0
+            for (i = 1; i <= length(s); i++)
+                v = v * 16 + index(h, substr(s, i, 1)) - 1
+            printf "%.0f\n", v
+        } else {
+            printf "%.0f\n", s + 0
+        }
+    }'
+}
+
+run_hex() {
+    LC_ALL=C \
+    KOS_HD_W="$width" \
+    KOS_HD_PLAIN="$plain" \
+    KOS_HD_BASE="$1" \
+    KOS_HD_SKIP="$2" \
+    KOS_HD_LIMIT="$3" \
+    awk '
+    BEGIN {
+        HEXD = "0123456789abcdef"
+        width = ENVIRON["KOS_HD_W"] + 0
+        plain = ENVIRON["KOS_HD_PLAIN"] + 0
+        base = parse_num(ENVIRON["KOS_HD_BASE"])
+        skip = parse_num(ENVIRON["KOS_HD_SKIP"])
+        limit_s = ENVIRON["KOS_HD_LIMIT"]
+        has_limit = (limit_s != "")
+        limit = has_limit ? parse_num(limit_s) : 0
+        pos = 0
+        count = 0
+        n = 0
+        hexbuf = ""
+        ascbuf = ""
+        stop = 0
+        hex_field_width = width * 3
+        if (width > 8) hex_field_width += int((width - 1) / 8)
+        lstart = 0
+    }
+    function hval(s,   i, v) {
+        v = 0
+        for (i = 1; i <= length(s); i++)
+            v = v * 16 + index(HEXD, substr(s, i, 1)) - 1
+        return v
+    }
+    function parse_num(s,   h, i, v) {
+        h = tolower(s)
+        if (substr(h, 1, 2) == "0x") {
+            h = substr(h, 3)
+            v = 0
+            for (i = 1; i <= length(h); i++)
+                v = v * 16 + index(HEXD, substr(h, i, 1)) - 1
+            return v
+        }
+        return s + 0
+    }
+    function print_line(   off, h, pad) {
+        off = lstart
+        h = hexbuf
+        if (plain) {
+            sub(/[ ]+$/, "", h)
+            printf "%08x  %s\n", off, h
+        } else {
+            pad = hex_field_width - length(h)
+            while (pad-- > 0) h = h " "
+            printf "%08x  %s |%s|\n", off, h, ascbuf
+        }
+        hexbuf = ""
+        ascbuf = ""
+        n = 0
+    }
+    function add_byte(b,   c) {
+        if (n == 0) lstart = base + pos
+        c = (b >= 32 && b <= 126) ? sprintf("%c", b) : "."
+        ascbuf = ascbuf c
+        hexbuf = hexbuf sprintf("%02x ", b)
+        n++
+        if (n % 8 == 0 && n < width) hexbuf = hexbuf " "
+        if (n == width) print_line()
+    }
+    {
+        for (i = 1; i <= NF; i++) {
+            h = tolower($i)
+            for (k = 1; k + 1 <= length(h); k += 2) {
+                if (stop) continue
+                b = hval(substr(h, k, 2))
+                if (pos < skip) {
+                    pos++
+                    continue
+                }
+                if (has_limit && count >= limit) {
+                    stop = 1
+                    continue
+                }
+                add_byte(b)
+                pos++
+                count++
+            }
+        }
+    }
+    END {
+        if (n > 0) print_line()
+    }'
+}
+
+if ! detect_hex; then
+    err "не найдены od или hexdump с поддержкой hex-вывода (нужен busybox)"
+    exit 1
+fi
+
+skip_n=0
+limit_n=""
+if [ -n "$skip_raw" ]; then
+    skip_n=$(to_dec "$skip_raw")
+fi
+if [ -n "$limit_raw" ]; then
+    limit_n=$(to_dec "$limit_raw")
+fi
+
+use_slice=0
+if [ "$file" != "-" ] && { [ -n "$skip_raw" ] || [ -n "$limit_raw" ]; }; then
+    if command -v tail >/dev/null 2>&1; then
+        if [ -z "$limit_n" ] || command -v head >/dev/null 2>&1; then
+            use_slice=1
+        fi
+    fi
+fi
+
+if [ "$use_slice" -eq 1 ]; then
+    if [ -n "$limit_n" ]; then
+        tail -c "+$((skip_n + 1))" "$file" 2>/dev/null |
+            head -c "$limit_n" 2>/dev/null |
+            hex_stream |
+            run_hex "$skip_n" "0" ""
+    else
+        tail -c "+$((skip_n + 1))" "$file" 2>/dev/null |
+            hex_stream |
+            run_hex "$skip_n" "0" ""
+    fi
+elif [ "$file" = "-" ]; then
+    hex_stream | run_hex "0" "${skip_raw:-0}" "$limit_raw"
+else
+    hex_stream < "$file" | run_hex "0" "${skip_raw:-0}" "$limit_raw"
+fi
+
+exit 0

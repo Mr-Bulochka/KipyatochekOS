@@ -1,0 +1,57 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — шпаргалка по горячим клавишам (окно foot по Super+F1)
+# ==============================================================================
+# Показывает основные сочетания Sway и kOS; закрывается любой клавишей q/Esc.
+# ==============================================================================
+
+export TERM=xterm-256color
+printf '\033[?25l'
+cleanup() { printf '\033[0m\033[?25h\033[?7h'; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+. /usr/bin/kos-icons
+. /usr/bin/kos-theme-env
+
+row() {
+    printf '  %s%-18s%s %s%s%s\n' "$ACC2" "$1" "$RST" "$BONE" "$2" "$RST"
+}
+
+. /usr/bin/kos-theme-env
+ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+ACC2=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
+BONE=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_PANEL_ALT_RGB")
+
+printf '\033[48;2;%sm\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
+printf '  %s%s%s %skOS — горячие клавиши%s\n\n' "$ACC2" "$I_KEYBOARD" "$RST" "$ACC" "$RST"
+row "Super+Space" "меню (e — вторая страница)"
+row "Super+Return" "терминал"
+row "Super+E" "файловый менеджер"
+row "Super+B" "браузер kOSb"
+row "Super+M" "музыка"
+row "Super+S" "системный монитор"
+row "Super+G" "меню игр"
+row "Super+D" "рабочий стол"
+row "Super+L" "заблокировать экран"
+row "Super+F1" "эта шпаргалка"
+row "Super+F" "полноэкранный режим"
+row "Super+Q" "закрыть окно"
+row "Super+Shift+Q" "выйти в консоль"
+row "Super+1..7" "рабочие столы"
+row "Super+Shift+1..7" "перенести окно на стол"
+row "Super+Tab / Alt+Tab" "следующее окно"
+row "Super+H/J/K/→" "фокус на окно"
+row "Super+Shift+H/J/K/→" "перенести окно"
+row "Super+Ctrl+T" "закрепить поверх окон"
+row "Super+Shift+P" "меню питания"
+row "Super+R" "перечитать настройки Sway"
+printf '\n  %s%s%s %sзакрыть%s  %s·%s  %s%s%s %sлюбая клавиша%s\n' \
+    "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST"
+printf '  %sKipyatochekOS%s\n' "$DIM" "$RST"
+printf '\033[?25h'
+/usr/bin/kos-readkey >/dev/null 2>&1 || true

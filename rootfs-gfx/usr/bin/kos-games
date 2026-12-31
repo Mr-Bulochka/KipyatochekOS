@@ -80,9 +80,17 @@ while :; do
 
     item "$I_GAME" "kOS Snake  " "1"
     item "$I_TERM" "Nethack    " "2"
+    item "$I_GAME" "Сапёр      " "3"
+    item "$I_GAME" "2048       " "4"
+    item "$I_GAME" "Судоку     " "5"
+    sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
+    [ "$sol" = "on" ] && item "$I_GAME" "Косынка    " "6"
+    if /usr/bin/kos-doom-enabled 2>/dev/null; then
+        item "$I_GAME" "Doom       " "7"
+    fi
 
     printf '\n'
-    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–2%s %sзапуск%s\n' \
+    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–7%s %sзапуск%s\n' \
         "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" \
         "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$RST"
     printf '\n'
@@ -94,6 +102,11 @@ while :; do
     case "$key" in
         1) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-snake >"$snake_log" 2>&1 & ;;
         2) swaymsg workspace "7:games" >/dev/null 2>&1; setsid foot -e nethack >/dev/null 2>&1 & ;;
+        3) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-mines >/dev/null 2>&1 & ;;
+        4) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-2048 >/dev/null 2>&1 & ;;
+        5) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-sudoku >/dev/null 2>&1 & ;;
+        6) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-solitaire >/dev/null 2>&1 & ;;
+        7) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-doom >/dev/null 2>&1 & ;;
         ""|q) exit 0 ;;
     esac
 done

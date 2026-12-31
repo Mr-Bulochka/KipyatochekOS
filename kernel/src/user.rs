@@ -6,6 +6,7 @@ use crate::gdt;
 use crate::job;
 use crate::interrupts::TrapFrame;
 use crate::rtc;
+use crate::socket;
 use crate::state;
 use crate::vfs;
 use crate::{console, errln, keyboard, memory, oprintln, out, pit, ramfs, sched};
@@ -52,6 +53,16 @@ pub const SYS_SIGPROCMASK: u32 = 30;
 pub const SYS_SETPGID: u32 = 31;
 pub const SYS_GETPGID: u32 = 32;
 pub const SYS_MPROTECT: u32 = 33;
+pub const SYS_SOCKET: u32 = 34;
+pub const SYS_BIND: u32 = 35;
+pub const SYS_LISTEN: u32 = 36;
+pub const SYS_ACCEPT: u32 = 37;
+pub const SYS_CONNECT: u32 = 38;
+pub const SYS_SEND: u32 = 39;
+pub const SYS_RECV: u32 = 40;
+pub const SYS_SENDTO: u32 = 41;
+pub const SYS_RECVFROM: u32 = 42;
+pub const SYS_SHUTDOWN: u32 = 43;
 
 // Биты PTE, которые использует ядро (младшие 12 бит — флаги, старшие — физический адрес).
 const PTE_PRESENT: u32 = 0x001;
@@ -616,6 +627,9 @@ static GROUPDEMO_ELF: &[u8] = include_bytes!("../user/bin/groupdemo.elf");
 static COWDEMO_ELF: &[u8] = include_bytes!("../user/bin/cowdemo.elf");
 static PROTDEMO_ELF: &[u8] = include_bytes!("../user/bin/protdemo.elf");
 static DEMANDDEMO_ELF: &[u8] = include_bytes!("../user/bin/demanddemo.elf");
+static TCPDEMO_ELF: &[u8] = include_bytes!("../user/bin/tcpdemo.elf");
+static UDPDEMO_ELF: &[u8] = include_bytes!("../user/bin/udpdemo.elf");
+static TCPCLIENT_ELF: &[u8] = include_bytes!("../user/bin/tcpclient.elf");
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "hello", data: HELLO_ELF },
@@ -634,6 +648,9 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "cowdemo", data: COWDEMO_ELF },
     Builtin { name: "protdemo", data: PROTDEMO_ELF },
     Builtin { name: "demanddemo", data: DEMANDDEMO_ELF },
+    Builtin { name: "tcpdemo", data: TCPDEMO_ELF },
+    Builtin { name: "udpdemo", data: UDPDEMO_ELF },
+    Builtin { name: "tcpclient", data: TCPCLIENT_ELF },
 ];
 
 fn bin_path<'a>(name: &str, buf: &'a mut [u8; 64]) -> &'a str {
@@ -2081,6 +2098,7 @@ fn sys_write(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
             }
             len as i32
         }
+        fd::FdKind::Socket { sock } => user_sock_send(pid, sock, buf, len),
         _ => -1,
     }
 }
@@ -2171,6 +2189,7 @@ fn sys_read(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
                 }
             }
         }
+        fd::FdKind::Socket { sock } => user_sock_recv(pid, sock, buf, len, 0),
         _ => -1,
     }
 }
@@ -3078,6 +3097,403 @@ fn sys_kill(target: i32, sig: u32) -> i32 {
     }
 }
 
+// --- сокеты: socket/bind/listen/accept/connect/send/recv/sendto/recvfrom ---
+
+/// Читает sockaddr_in (16 байт): family LE, port BE, адрес 4 байта.
+fn read_sockaddr(pid: usize, ptr: u32, len: u32, allow_zero_port: bool) -> Option<socket::Addr> {
+    if len < 16 {
+        return None;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, ptr, 16, false) {
+        return None;
+    }
+    let mut buf = [0u8; 16];
+    if !copy_from_user(page_dir, ptr, &mut buf) {
+        return None;
+    }
+    let family = u16::from_le_bytes([buf[0], buf[1]]);
+    if family != socket::AF_INET {
+        return None;
+    }
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    if !allow_zero_port && port == 0 {
+        return None;
+    }
+    Some(socket::Addr {
+        ip: [buf[4], buf[5], buf[6], buf[7]],
+        port,
+    })
+}
+
+fn write_sockaddr_user(pid: usize, ptr: u32, ip: [u8; 4], port: u16) -> bool {
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, ptr, 16, true) {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    buf[0..2].copy_from_slice(&socket::AF_INET.to_le_bytes());
+    buf[2..4].copy_from_slice(&port.to_be_bytes());
+    buf[4..8].copy_from_slice(&ip);
+    copy_to_user(page_dir, ptr, &buf)
+}
+
+fn socket_of_fd(pid: usize, fd_num: u32) -> Option<usize> {
+    let e = fd::get(pid, fd_num as usize)?;
+    match e.kind {
+        fd::FdKind::Socket { sock } => Some(sock),
+        _ => None,
+    }
+}
+
+fn user_sock_send(pid: usize, sock: usize, buf: u32, len: u32) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, buf, len, false) {
+        return -1;
+    }
+    match socket::kind_of(sock) {
+        Some(socket::SockKind::Tcp) => {
+            let mut tmp = [0u8; 1400];
+            let mut off = 0u32;
+            while off < len {
+                if pending_for(pid) != 0 {
+                    return if off > 0 { off as i32 } else { EINTR };
+                }
+                let chunk = ((len - off) as usize).min(tmp.len());
+                if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
+                    return -1;
+                }
+                if socket::send_begin(sock, &tmp[..chunk]).is_err() {
+                    return if off > 0 { off as i32 } else { -1 };
+                }
+                loop {
+                    crate::net::poll();
+                    if pending_for(pid) != 0 {
+                        return if off > 0 { off as i32 } else { EINTR };
+                    }
+                    match socket::send_progress(sock) {
+                        socket::SendProgress::Done => break,
+                        socket::SendProgress::Pending => sched::sleep_ticks(1),
+                        socket::SendProgress::Reset | socket::SendProgress::Timeout => {
+                            return if off > 0 { off as i32 } else { -1 };
+                        }
+                    }
+                }
+                off += chunk as u32;
+            }
+            off as i32
+        }
+        Some(socket::SockKind::Udp) => {
+            if len > 1472 {
+                return -1;
+            }
+            let mut tmp = [0u8; 1472];
+            if !copy_from_user(page_dir, buf, &mut tmp[..len as usize]) {
+                return -1;
+            }
+            socket::udp_send_connected(sock, &tmp[..len as usize])
+        }
+        _ => -1,
+    }
+}
+
+fn user_sock_recv(pid: usize, sock: usize, buf: u32, len: u32, addr_ptr: u32) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, buf, len, true) {
+        return -1;
+    }
+    if addr_ptr != 0 && !check_user_range(page_dir, addr_ptr, 16, true) {
+        return -1;
+    }
+    match socket::kind_of(sock) {
+        Some(socket::SockKind::Tcp) => {
+            let mut tmp = [0u8; 256];
+            let max = (len as usize).min(tmp.len());
+            loop {
+                crate::net::poll();
+                if pending_for(pid) != 0 {
+                    return EINTR;
+                }
+                match socket::recv_try(sock, &mut tmp[..max]) {
+                    socket::RecvResult::Data(n) => {
+                        if !copy_to_user(page_dir, buf, &tmp[..n]) {
+                            return -1;
+                        }
+                        if addr_ptr != 0 {
+                            if let Some((ip, port)) = socket::peer_addr(sock) {
+                                if !write_sockaddr_user(pid, addr_ptr, ip, port) {
+                                    return -1;
+                                }
+                            }
+                        }
+                        return n as i32;
+                    }
+                    socket::RecvResult::Eof => return 0,
+                    socket::RecvResult::Pending => sched::sleep_ticks(1),
+                    socket::RecvResult::Error => return -1,
+                }
+            }
+        }
+        Some(socket::SockKind::Udp) => {
+            let mut tmp = [0u8; 1024];
+            let max = (len as usize).min(tmp.len());
+            loop {
+                crate::net::poll();
+                if pending_for(pid) != 0 {
+                    return EINTR;
+                }
+                match socket::udp_recv_try(sock, &mut tmp[..max]) {
+                    socket::DgramResult::Data(n, ip, port) => {
+                        if !copy_to_user(page_dir, buf, &tmp[..n]) {
+                            return -1;
+                        }
+                        if addr_ptr != 0 && !write_sockaddr_user(pid, addr_ptr, ip, port) {
+                            return -1;
+                        }
+                        return n as i32;
+                    }
+                    socket::DgramResult::Pending => sched::sleep_ticks(1),
+                    socket::DgramResult::Error => return -1,
+                }
+            }
+        }
+        _ => -1,
+    }
+}
+
+fn sys_socket(pid: usize, domain: u32, ty: u32, protocol: u32) -> i32 {
+    if domain != socket::AF_INET as u32 {
+        return -1;
+    }
+    if protocol != 0 {
+        let ok = (ty == socket::SOCK_STREAM && protocol == 6)
+            || (ty == socket::SOCK_DGRAM && protocol == 17);
+        if !ok {
+            return -1;
+        }
+    }
+    let sock = match socket::create(ty) {
+        Some(s) => s,
+        None => return -1,
+    };
+    let new_fd = match fd::alloc_fd(pid) {
+        Some(f) => f,
+        None => {
+            socket::unref(sock);
+            return -1;
+        }
+    };
+    if !fd::install_socket(pid, new_fd, sock) {
+        socket::unref(sock);
+        return -1;
+    }
+    new_fd as i32
+}
+
+fn sys_bind(pid: usize, fd_num: u32, addr_ptr: u32, addr_len: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    let addr = match read_sockaddr(pid, addr_ptr, addr_len, true) {
+        Some(a) => a,
+        None => return -1,
+    };
+    match socket::kind_of(sock) {
+        Some(socket::SockKind::Udp) => socket::udp_bind(sock, addr),
+        Some(socket::SockKind::Tcp) => socket::bind(sock, addr),
+        _ => -1,
+    }
+}
+
+fn sys_listen(pid: usize, fd_num: u32, backlog: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    socket::listen(sock, backlog as i32)
+}
+
+fn sys_accept(pid: usize, fd_num: u32, addr_ptr: u32, addrlen_ptr: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    let page_dir = sched::task_page_dir(pid);
+    if addr_ptr != 0 && !check_user_range(page_dir, addr_ptr, 16, true) {
+        return -1;
+    }
+    if addrlen_ptr != 0 && !check_user_range(page_dir, addrlen_ptr, 4, true) {
+        return -1;
+    }
+    loop {
+        match socket::accept_try(sock) {
+            socket::AcceptResult::Accepted(child) => {
+                let new_fd = match fd::alloc_fd(pid) {
+                    Some(f) => f,
+                    None => {
+                        socket::unref(child);
+                        return -1;
+                    }
+                };
+                if !fd::install_socket(pid, new_fd, child) {
+                    socket::unref(child);
+                    return -1;
+                }
+                if addr_ptr != 0 {
+                    if let Some((ip, port)) = socket::peer_addr(child) {
+                        if !write_sockaddr_user(pid, addr_ptr, ip, port) {
+                            fd::close(pid, new_fd);
+                            return -1;
+                        }
+                    }
+                }
+                if addrlen_ptr != 0 {
+                    if !write_user_u32(page_dir, addrlen_ptr, 16) {
+                        fd::close(pid, new_fd);
+                        return -1;
+                    }
+                }
+                return new_fd as i32;
+            }
+            socket::AcceptResult::Pending => {
+                crate::net::poll();
+                if pending_for(pid) != 0 {
+                    return EINTR;
+                }
+                sched::sleep_ticks(1);
+            }
+            socket::AcceptResult::Error => return -1,
+        }
+    }
+}
+
+fn sys_connect(pid: usize, fd_num: u32, addr_ptr: u32, addr_len: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    let addr = match read_sockaddr(pid, addr_ptr, addr_len, false) {
+        Some(a) => a,
+        None => return -1,
+    };
+    match socket::kind_of(sock) {
+        Some(socket::SockKind::Udp) => socket::udp_connect(sock, addr),
+        Some(socket::SockKind::Tcp) => {
+            if socket::start_connect(sock, addr.ip, addr.port, 3000).is_err() {
+                return -1;
+            }
+            loop {
+                crate::net::poll();
+                if pending_for(pid) != 0 {
+                    return EINTR;
+                }
+                match socket::connect_progress(sock) {
+                    socket::ConnectResult::Done => return 0,
+                    socket::ConnectResult::Pending => sched::sleep_ticks(1),
+                    socket::ConnectResult::Refused | socket::ConnectResult::Timeout => return -1,
+                }
+            }
+        }
+        _ => -1,
+    }
+}
+
+fn sys_send(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    user_sock_send(pid, sock, buf, len)
+}
+
+fn sys_recv(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    user_sock_recv(pid, sock, buf, len, 0)
+}
+
+fn read_addr_io_args(pid: usize, ptr: u32) -> Option<(u32, u32, u32, u32)> {
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, ptr, 16, false) {
+        return None;
+    }
+    let mut raw = [0u8; 16];
+    if !copy_from_user(page_dir, ptr, &mut raw) {
+        return None;
+    }
+    Some((
+        u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+        u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+        u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+        u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+    ))
+}
+
+fn sys_sendto(pid: usize, args_ptr: u32) -> i32 {
+    let (fd_num, buf, len, addr_ptr) = match read_addr_io_args(pid, args_ptr) {
+        Some(v) => v,
+        None => return -1,
+    };
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    match socket::kind_of(sock) {
+        Some(socket::SockKind::Udp) => {
+            if addr_ptr == 0 {
+                return user_sock_send(pid, sock, buf, len);
+            }
+            let addr = match read_sockaddr(pid, addr_ptr, 16, false) {
+                Some(a) => a,
+                None => return -1,
+            };
+            if len > 1472 {
+                return -1;
+            }
+            let page_dir = sched::task_page_dir(pid);
+            if len > 0 && !check_user_range(page_dir, buf, len, false) {
+                return -1;
+            }
+            let mut tmp = [0u8; 1472];
+            if len > 0 && !copy_from_user(page_dir, buf, &mut tmp[..len as usize]) {
+                return -1;
+            }
+            socket::udp_send(sock, addr.ip, addr.port, &tmp[..len as usize])
+        }
+        Some(socket::SockKind::Tcp) => user_sock_send(pid, sock, buf, len),
+        _ => -1,
+    }
+}
+
+fn sys_recvfrom(pid: usize, args_ptr: u32) -> i32 {
+    let (fd_num, buf, len, addr_ptr) = match read_addr_io_args(pid, args_ptr) {
+        Some(v) => v,
+        None => return -1,
+    };
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    user_sock_recv(pid, sock, buf, len, addr_ptr)
+}
+
+fn sys_shutdown(pid: usize, fd_num: u32, how: u32) -> i32 {
+    let sock = match socket_of_fd(pid, fd_num) {
+        Some(s) => s,
+        None => return -1,
+    };
+    socket::shutdown(sock, how)
+}
+
 /// Обработчик int 0x80: аргументы в ebx/ecx/edx/esi, результат в eax.
 pub fn syscall_dispatch(frame: *mut TrapFrame) {
     let (num, a1, a2, a3, a4) = unsafe {
@@ -3137,6 +3553,16 @@ pub fn syscall_dispatch(frame: *mut TrapFrame) {
             }
         }
         SYS_MPROTECT => sys_mprotect(pid, a1, a2, a3),
+        SYS_SOCKET => sys_socket(pid, a1, a2, a3),
+        SYS_BIND => sys_bind(pid, a1, a2, a3),
+        SYS_LISTEN => sys_listen(pid, a1, a2),
+        SYS_ACCEPT => sys_accept(pid, a1, a2, a3),
+        SYS_CONNECT => sys_connect(pid, a1, a2, a3),
+        SYS_SEND => sys_send(pid, a1, a2, a3),
+        SYS_RECV => sys_recv(pid, a1, a2, a3),
+        SYS_SENDTO => sys_sendto(pid, a1),
+        SYS_RECVFROM => sys_recvfrom(pid, a1),
+        SYS_SHUTDOWN => sys_shutdown(pid, a1, a2),
         _ => -1,
     };
     unsafe {
@@ -3199,6 +3625,7 @@ fn program_name(arg: &str) -> &'static str {
         "demanddemo" => "demanddemo",
         "tcpdemo" => "tcpdemo",
         "udpdemo" => "udpdemo",
+        "tcpclient" => "tcpclient",
         _ => "user",
     }
 }
@@ -3206,7 +3633,8 @@ fn program_name(arg: &str) -> &'static str {
 fn print_usage() {
     oprintln!("usage: run [-b] <program> [args]...");
     oprintln!("programs in /bin: hello, echo, counter, bad, spin, forkdemo, sigtest, execdemo,");
-    oprintln!("  heapdemo, pipedemo, sigchld, showargs, groupdemo, cowdemo, protdemo, demanddemo");
+    oprintln!("  heapdemo, pipedemo, sigchld, showargs, groupdemo, cowdemo, protdemo, demanddemo,");
+    oprintln!("  tcpdemo, udpdemo, tcpclient");
 }
 
 fn prepare_run_args(prog: &str, extra: &[&str]) -> bool {

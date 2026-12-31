@@ -1,0 +1,392 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-notes: заметки в терминале
+# ==============================================================================
+# Хранение: /persist/kos-notes (права 700, файлы 600), если /persist не
+# смонтирован — /run/kos/notes. Одна заметка — один файл <id>.txt, первая
+# строка — заголовок. Имена файлов генерируются приложением (цифры, дефис),
+# пользовательский ввод в имена не попадает.
+#
+# Редактор: $KOS_NOTES_EDITOR / $EDITOR, иначе nano, иначе vi, иначе
+# встроенный построчный ввод (пустая строка — сохранить, Ctrl+C — отмена).
+# Если stdin не терминал, новый текст читается со stdin (удобно для скриптов).
+#
+# Переменные для тестов: KOS_NOTES_DIR, KOS_RUN_DIR, KOS_NOTES_EDITOR.
+# ==============================================================================
+
+APP=kos-notes
+KOS_RUN_DIR=${KOS_RUN_DIR:-/run/kos}
+NOTES_DIR=""
+umask 077
+
+usage() {
+    cat <<'EOF'
+kos-notes — заметки в терминале (kOS)
+
+Использование:
+  kos-notes                       список заметок
+  kos-notes list                  список заметок (id и заголовок)
+  kos-notes new [заголовок]       создать заметку
+  kos-notes show <id>             показать заметку
+  kos-notes edit <id>             изменить заметку
+  kos-notes rm [-f] <id>          удалить заметку
+  kos-notes search <текст>        поиск по заголовку и тексту
+  kos-notes dir                   каталог хранения
+
+Команды понимают сокращения: ls, cat, del, find. <id> — полный id или
+уникальное начало id.
+
+Поведение:
+  • новая заметка с терминала открывается в редакторе;
+  • без терминала (pipe) текст читается со stdin до EOF: первая строка
+    заголовка задаётся аргументом, остальное — телом;
+  • редактор: $KOS_NOTES_EDITOR, $EDITOR, nano, vi, встроенный ввод
+    (пустая строка сохраняет введённые строки, Ctrl+C отменяет);
+  • данные: /persist/kos-notes (700/600), без /persist — /run/kos/notes;
+  • KOS_NOTES_DIR переопределяет каталог хранения.
+
+Примеры:
+  kos-notes new "Список покупок"
+  printf 'молоко\nхлеб\n' | kos-notes new "Покупки"
+  kos-notes show 20261231
+  kos-notes search молоко
+  kos-notes rm -f 20261231
+
+Коды возврата: 0 — успех, 1 — ошибка/не найдено, 2 — неверные аргументы.
+EOF
+}
+
+err() {
+    printf '%s: %s\n' "$APP" "$*" >&2
+}
+
+persist_ok() {
+    [ -d /persist ] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        if mountpoint -q /persist 2>/dev/null; then
+            return 0
+        fi
+    fi
+    grep -qs '^[^ ]* /persist ' /proc/mounts 2>/dev/null
+}
+
+resolve_dir() {
+    if [ -n "${KOS_NOTES_DIR:-}" ]; then
+        NOTES_DIR=$KOS_NOTES_DIR
+    elif persist_ok; then
+        NOTES_DIR=/persist/kos-notes
+    else
+        NOTES_DIR=$KOS_RUN_DIR/notes
+    fi
+}
+
+ensure_dir() {
+    [ -n "$NOTES_DIR" ] || resolve_dir
+    if [ ! -d "$NOTES_DIR" ]; then
+        mkdir -p "$NOTES_DIR" || {
+            err "не удалось создать каталог $NOTES_DIR"
+            exit 1
+        }
+    fi
+    chmod 700 "$NOTES_DIR" 2>/dev/null || true
+}
+
+sanitize_title() {
+    printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/^  *//; s/  *$//'
+}
+
+new_id() {
+    _ts=$(date +%Y%m%d-%H%M%S 2>/dev/null || date +%s)
+    _pid=$$
+    _i=0
+    while :; do
+        _id="$_ts-$_pid-$_i"
+        [ -e "$NOTES_DIR/$_id.txt" ] || break
+        _i=$((_i + 1))
+    done
+    printf '%s' "$_id"
+}
+
+# 0 — нашли ровно одну, 1 — нет, 2 — неоднозначно.
+resolve_note() {
+    _q=$1
+    case "$_q" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    if [ -f "$NOTES_DIR/$_q.txt" ]; then
+        printf '%s' "$_q"
+        return 0
+    fi
+    _found=""
+    _count=0
+    for _f in "$NOTES_DIR/$_q"*.txt; do
+        [ -f "$_f" ] || continue
+        _base=${_f##*/}
+        _base=${_base%.txt}
+        _found=$_base
+        _count=$((_count + 1))
+    done
+    if [ "$_count" -eq 1 ]; then
+        printf '%s' "$_found"
+        return 0
+    fi
+    if [ "$_count" -gt 1 ]; then
+        return 2
+    fi
+    return 1
+}
+
+note_title() {
+    _t=$(head -n 1 "$1" 2>/dev/null)
+    [ -n "$_t" ] || _t="Без названия"
+    printf '%s' "$_t"
+}
+
+builtin_editor() {
+    _file=$1
+    printf '%s\n' '--- Текущее содержимое ---'
+    cat "$_file" 2>/dev/null
+    printf '%s\n' '--------------------------'
+    printf '%s\n' 'Введите новый текст построчно. Первая строка — заголовок.'
+    printf '%s\n' 'Пустая строка сохраняет, Ctrl+C отменяет.'
+    _tmp="$_file.edit.$$"
+    : > "$_tmp" || { err "не удалось создать временный файл"; return 1; }
+    _changed=0
+    while IFS= read -r _line; do
+        if [ -z "$_line" ]; then
+            if [ "$_changed" -eq 1 ]; then
+                break
+            fi
+            rm -f "$_tmp"
+            printf '%s\n' 'Изменения отменены.'
+            return 1
+        fi
+        printf '%s\n' "$_line" >> "$_tmp"
+        _changed=1
+    done
+    if [ "$_changed" -eq 0 ]; then
+        rm -f "$_tmp"
+        printf '%s\n' 'Изменения отменены.'
+        return 1
+    fi
+    chmod 600 "$_tmp" 2>/dev/null || true
+    mv -f "$_tmp" "$_file" || { rm -f "$_tmp"; err "не удалось сохранить заметку"; return 1; }
+    printf 'Сохранено: %s\n' "${_file##*/}"
+    return 0
+}
+
+edit_file() {
+    _file=$1
+    _ed=""
+    if [ -n "${KOS_NOTES_EDITOR:-}" ]; then
+        _ed=$KOS_NOTES_EDITOR
+    elif [ -n "${EDITOR:-}" ]; then
+        _ed=$EDITOR
+    elif command -v nano >/dev/null 2>&1; then
+        _ed=nano
+    elif command -v vi >/dev/null 2>&1; then
+        _ed=vi
+    fi
+    if [ -n "$_ed" ]; then
+        # shellcheck disable=SC2086
+        set -- $_ed "$_file"
+        "$@"
+        _rc=$?
+        chmod 600 "$_file" 2>/dev/null || true
+        return $_rc
+    fi
+    builtin_editor "$_file"
+}
+
+cmd_list() {
+    ensure_dir
+    _any=0
+    for _f in "$NOTES_DIR"/*.txt; do
+        [ -f "$_f" ] || continue
+        _base=${_f##*/}
+        _base=${_base%.txt}
+        _any=1
+        printf '%s  %s\n' "$_base" "$(note_title "$_f")"
+    done
+    if [ "$_any" -eq 0 ]; then
+        printf '%s\n' 'Заметок пока нет. Создайте: kos-notes new "Заголовок"'
+    fi
+    return 0
+}
+
+cmd_new() {
+    _title=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            --title)
+                [ $# -ge 2 ] || { err "после --title нужен заголовок"; exit 2; }
+                _title=$2
+                shift 2
+                ;;
+            --) shift; break ;;
+            -) break ;;
+            -*) err "неизвестная опция: $1"; exit 2 ;;
+            *) break ;;
+        esac
+    done
+    if [ -z "$_title" ] && [ $# -gt 0 ]; then
+        _title=$*
+    fi
+    _title=$(sanitize_title "$_title")
+    [ -n "$_title" ] || _title="Без названия"
+    ensure_dir
+    _id=$(new_id)
+    _file="$NOTES_DIR/$_id.txt"
+    printf '%s\n' "$_title" > "$_file" || { err "не удалось создать заметку"; exit 1; }
+    chmod 600 "$_file" 2>/dev/null || true
+    if [ -t 0 ]; then
+        edit_file "$_file" || {
+            # Пустая заметка без тела — оставляем файл с заголовком.
+            :
+        }
+    else
+        cat >> "$_file"
+        chmod 600 "$_file" 2>/dev/null || true
+    fi
+    printf '%s\n' "$_id"
+    return 0
+}
+
+cmd_show() {
+    [ $# -ge 1 ] || { err "укажите заметку: kos-notes show <id>"; exit 2; }
+    case "$1" in -h|--help) usage; exit 0 ;; esac
+    ensure_dir
+    _id=$(resolve_note "$1")
+    _rc=$?
+    if [ "$_rc" -eq 1 ]; then
+        err "заметка не найдена: $1"
+        return 1
+    fi
+    if [ "$_rc" -eq 2 ]; then
+        err "несколько заметок начинаются с: $1 (уточните id)"
+        return 1
+    fi
+    cat "$NOTES_DIR/$_id.txt"
+}
+
+cmd_edit() {
+    [ $# -ge 1 ] || { err "укажите заметку: kos-notes edit <id>"; exit 2; }
+    case "$1" in -h|--help) usage; exit 0 ;; esac
+    ensure_dir
+    _id=$(resolve_note "$1")
+    _rc=$?
+    if [ "$_rc" -eq 1 ]; then
+        err "заметка не найдена: $1"
+        return 1
+    fi
+    if [ "$_rc" -eq 2 ]; then
+        err "несколько заметок начинаются с: $1 (уточните id)"
+        return 1
+    fi
+    _file="$NOTES_DIR/$_id.txt"
+    if [ -t 0 ]; then
+        edit_file "$_file"
+    else
+        _tmp="$_file.tmp.$$"
+        if ! cat > "$_tmp"; then
+            rm -f "$_tmp"
+            err "не удалось записать заметку"
+            return 1
+        fi
+        if [ ! -s "$_tmp" ]; then
+            rm -f "$_tmp"
+            err "пустой ввод: заметка не изменена"
+            return 1
+        fi
+        chmod 600 "$_tmp" 2>/dev/null || true
+        mv -f "$_tmp" "$_file" || { rm -f "$_tmp"; err "не удалось сохранить заметку"; return 1; }
+    fi
+    printf '%s\n' "$_id"
+    return 0
+}
+
+cmd_rm() {
+    _force=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -f|--force) _force=1; shift ;;
+            --) shift; break ;;
+            -*) err "неизвестная опция: $1"; exit 2 ;;
+            *) break ;;
+        esac
+    done
+    [ $# -ge 1 ] || { err "укажите заметку: kos-notes rm [-f] <id>"; exit 2; }
+    ensure_dir
+    _id=$(resolve_note "$1")
+    _rc=$?
+    if [ "$_rc" -eq 1 ]; then
+        err "заметка не найдена: $1"
+        return 1
+    fi
+    if [ "$_rc" -eq 2 ]; then
+        err "несколько заметок начинаются с: $1 (уточните id)"
+        return 1
+    fi
+    _file="$NOTES_DIR/$_id.txt"
+    if [ "$_force" -ne 1 ] && [ -t 0 ]; then
+        printf 'Удалить заметку "%s"? [y/N] ' "$(note_title "$_file")"
+        IFS= read -r _ans || _ans=""
+        case "$_ans" in
+            y|Y|yes|Yes|да|Да|д|Д) ;;
+            *) printf '%s\n' 'Отменено.'; return 1 ;;
+        esac
+    fi
+    rm -f "$_file" || { err "не удалось удалить заметку"; return 1; }
+    printf 'Удалено: %s\n' "$_id"
+    return 0
+}
+
+cmd_search() {
+    [ $# -ge 1 ] || { err "укажите строку поиска: kos-notes search <текст>"; exit 2; }
+    case "$1" in -h|--help) usage; exit 0 ;; esac
+    _q=$*
+    [ -n "$_q" ] || { err "пустая строка поиска"; exit 2; }
+    ensure_dir
+    _found=0
+    for _f in "$NOTES_DIR"/*.txt; do
+        [ -f "$_f" ] || continue
+        if grep -qiF -- "$_q" "$_f" 2>/dev/null; then
+            _base=${_f##*/}
+            _base=${_base%.txt}
+            printf '%s  %s\n' "$_base" "$(note_title "$_f")"
+            _found=$((_found + 1))
+        fi
+    done
+    if [ "$_found" -eq 0 ]; then
+        printf '%s\n' 'Ничего не найдено.'
+        return 1
+    fi
+    return 0
+}
+
+cmd_dir() {
+    ensure_dir
+    printf '%s\n' "$NOTES_DIR"
+    return 0
+}
+
+if [ $# -eq 0 ]; then
+    cmd_list
+    exit $?
+fi
+
+_cmd=$1
+shift
+case "$_cmd" in
+    -h|--help|help) usage; exit 0 ;;
+    list|ls) cmd_list "$@"; exit $? ;;
+    new|add|create) cmd_new "$@"; exit $? ;;
+    show|cat|read) cmd_show "$@"; exit $? ;;
+    edit) cmd_edit "$@"; exit $? ;;
+    rm|del|delete|remove) cmd_rm "$@"; exit $? ;;
+    search|find|grep) cmd_search "$@"; exit $? ;;
+    dir|where) cmd_dir "$@"; exit $? ;;
+    *) err "неизвестная команда: $_cmd (см. kos-notes --help)"; exit 2 ;;
+esac

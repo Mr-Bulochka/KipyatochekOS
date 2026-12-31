@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>kOSb — Вкладки</title>
 <link rel="stylesheet" href="sidepanel.css">
 </head>
@@ -24,6 +25,23 @@
     <button type="button" id="sp-split-windows" title="Две страницы в двух окнах рядом">Сплит: окна</button>
     <button type="button" id="sp-split-iframe" title="Две страницы в одном окне (iframe)">Сплит: iframe</button>
   </div>
+
+  <section class="sp-protect" id="sp-protect" aria-label="Защита сайта">
+    <div class="sp-protect-head">
+      <span class="sp-protect-host" id="sp-host">—</span>
+      <span class="sp-protect-stats" id="sp-page-stats"></span>
+    </div>
+    <div class="sp-protect-toggles">
+      <label class="sp-toggle">
+        <input type="checkbox" id="sp-shield-toggle" checked>
+        <span>Щит: реклама и трекеры</span>
+      </label>
+      <label class="sp-toggle">
+        <input type="checkbox" id="sp-fp-toggle" checked>
+        <span>Антифингерпринт</span>
+      </label>
+    </div>
+  </section>
 
   <div class="sp-group-form">
     <input type="text" id="sp-group-name" placeholder="Название группы" maxlength="40" aria-label="Название группы">

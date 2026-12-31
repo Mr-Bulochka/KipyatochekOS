@@ -1,0 +1,8 @@
+# ==============================================================================
+# kOS — PAM для swaylock: пароль проверяет kos-lock (тот же, что у TUI).
+# ==============================================================================
+# Пароль передаётся pam_exec только в stdin (не логируется, не попадает в ps),
+# хэш читается из /persist/kos-lock.conf. /etc/shadow не используется.
+auth       required   pam_exec.so expose_authtok /usr/bin/kos-screenlock pam-auth
+account    required   pam_permit.so
+session    required   pam_permit.so

@@ -93,6 +93,110 @@ static mut PING_BYTES: usize = 0;
 static mut PING_START_MS: u32 = 0;
 static mut PING_TIME_MS: u32 = 0;
 
+// --- loopback: пакеты к 127.0.0.1 и собственному IP кладём в очередь и
+// разбираем в net::poll(), не трогая e1000 и ARP. ---
+const LOOP_CAP: usize = 8;
+const LOOP_DATA: usize = 1500;
+
+#[derive(Clone, Copy)]
+struct LoopPkt {
+    used: bool,
+    src: [u8; 4],
+    dst: [u8; 4],
+    proto: u8,
+    len: u16,
+    data: [u8; LOOP_DATA],
+}
+
+const EMPTY_LOOP: LoopPkt = LoopPkt {
+    used: false,
+    src: [0; 4],
+    dst: [0; 4],
+    proto: 0,
+    len: 0,
+    data: [0; LOOP_DATA],
+};
+
+static mut LOOP_Q: [LoopPkt; LOOP_CAP] = [EMPTY_LOOP; LOOP_CAP];
+static mut LOOP_HEAD: usize = 0;
+static mut LOOP_LEN: usize = 0;
+static mut LOOP_SCRATCH: [u8; LOOP_DATA] = [0; LOOP_DATA];
+static mut LOOP_TX: u32 = 0;
+static mut LOOP_RX: u32 = 0;
+
+/// Локальный ли адрес: 127.0.0.0/8 или собственный IP интерфейса.
+pub fn is_local_ip(ip: [u8; 4]) -> bool {
+    ip == our_ip() || ip[0] == 127
+}
+
+/// Счётчики loopback-пакетов (rx/tx) для netstat.
+pub fn loopback_stats() -> (u32, u32) {
+    unsafe {
+        (
+            *core::ptr::addr_of!(LOOP_RX),
+            *core::ptr::addr_of!(LOOP_TX),
+        )
+    }
+}
+
+fn push_loopback(src: [u8; 4], dst: [u8; 4], proto: u8, payload: &[u8]) -> bool {
+    if payload.len() > LOOP_DATA {
+        return false;
+    }
+    unsafe {
+        let len = *core::ptr::addr_of!(LOOP_LEN);
+        if len >= LOOP_CAP {
+            return false;
+        }
+        let head = *core::ptr::addr_of!(LOOP_HEAD);
+        let idx = (head + len) % LOOP_CAP;
+        let q = &mut *core::ptr::addr_of_mut!(LOOP_Q);
+        let p = &mut q[idx];
+        p.used = true;
+        p.src = src;
+        p.dst = dst;
+        p.proto = proto;
+        p.len = payload.len() as u16;
+        p.data[..payload.len()].copy_from_slice(payload);
+        *core::ptr::addr_of_mut!(LOOP_LEN) = len + 1;
+        LOOP_TX = LOOP_TX.wrapping_add(1);
+    }
+    true
+}
+
+fn drain_loopback() {
+    for _ in 0..64 {
+        let len = unsafe { *core::ptr::addr_of!(LOOP_LEN) };
+        if len == 0 {
+            return;
+        }
+        let (src, dst, proto, plen) = unsafe {
+            let q = &mut *core::ptr::addr_of_mut!(LOOP_Q);
+            let head = *core::ptr::addr_of!(LOOP_HEAD);
+            let p = &mut q[head];
+            let plen = p.len as usize;
+            let scratch = &mut *core::ptr::addr_of_mut!(LOOP_SCRATCH);
+            scratch[..plen].copy_from_slice(&p.data[..plen]);
+            let info = (p.src, p.dst, p.proto, plen);
+            p.used = false;
+            *core::ptr::addr_of_mut!(LOOP_HEAD) = (head + 1) % LOOP_CAP;
+            *core::ptr::addr_of_mut!(LOOP_LEN) = len - 1;
+            LOOP_RX = LOOP_RX.wrapping_add(1);
+            info
+        };
+        let scratch = unsafe { &*core::ptr::addr_of!(LOOP_SCRATCH) };
+        deliver_local(src, dst, proto, &scratch[..plen]);
+    }
+}
+
+fn deliver_local(src: [u8; 4], dst: [u8; 4], proto: u8, payload: &[u8]) {
+    match proto {
+        IP_PROTO_UDP => handle_udp(src, dst, payload),
+        IP_PROTO_TCP => crate::socket::on_tcp(src, dst, payload),
+        _ => {}
+    }
+}
+
 #[inline]
 fn be16(data: &[u8], off: usize) -> u16 {
     ((data[off] as u16) << 8) | data[off + 1] as u16
@@ -258,21 +362,24 @@ pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     Some(ip)
 }
 
-/// Опрашивает кольцо приёма e1000 и обрабатывает все пришедшие кадры.
+/// Опрашивает loopback-очередь и кольцо приёма e1000, обрабатывает все
+/// пришедшие кадры, затем убирает закрытые осиротевшие сокеты.
 pub fn poll() {
-    if !is_initialized() {
-        return;
-    }
-    unsafe {
-        let buf = &mut *core::ptr::addr_of_mut!(RX_FRAME);
-        loop {
-            let len = match e1000::recv_frame(buf) {
-                Some(n) => n,
-                None => break,
-            };
-            handle_frame(&buf[..len]);
+    drain_loopback();
+    if is_initialized() {
+        unsafe {
+            let buf = &mut *core::ptr::addr_of_mut!(RX_FRAME);
+            loop {
+                let len = match e1000::recv_frame(buf) {
+                    Some(n) => n,
+                    None => break,
+                };
+                handle_frame(&buf[..len]);
+            }
         }
     }
+    drain_loopback();
+    crate::socket::reap();
 }
 
 fn handle_frame(frame: &[u8]) {
@@ -427,6 +534,7 @@ fn handle_ipv4(eth_src: [u8; 6], pkt: &[u8]) {
     let for_us = dst == our_ip()
         || dst == [255, 255, 255, 255]
         || dst == [0, 0, 0, 0]
+        || dst[0] == 127
         || dhcp_udp;
     if !for_us {
         return;
@@ -434,7 +542,7 @@ fn handle_ipv4(eth_src: [u8; 6], pkt: &[u8]) {
     match proto {
         IP_PROTO_ICMP => handle_icmp(eth_src, src, ttl, payload),
         IP_PROTO_UDP => handle_udp(src, dst, payload),
-        IP_PROTO_TCP => crate::tcp::handle(src, payload),
+        IP_PROTO_TCP => crate::socket::on_tcp(src, dst, payload),
         _ => {}
     }
 }
@@ -443,7 +551,7 @@ fn handle_udp(src_ip: [u8; 4], dst_ip: [u8; 4], pkt: &[u8]) {
     if pkt.len() < 8 {
         return;
     }
-    let _src_port = be16(pkt, 0);
+    let src_port = be16(pkt, 0);
     let dst_port = be16(pkt, 2);
     let ulen = be16(pkt, 4) as usize;
     if ulen < 8 || ulen > pkt.len() {
@@ -461,6 +569,8 @@ fn handle_udp(src_ip: [u8; 4], dst_ip: [u8; 4], pkt: &[u8]) {
         crate::dhcp::on_udp(src_ip, data);
     } else if dst_port == crate::dns::DNS_PORT {
         crate::dns::on_udp(data);
+    } else if crate::socket::on_udp(src_ip, src_port, dst_ip, dst_port, data) {
+        // датаграмму забрал пользовательский сокет
     } else if dst_port == UDP_CMD_PORT {
         unsafe {
             let buf = &mut *core::ptr::addr_of_mut!(UDP_REPLY_BUF);
@@ -596,9 +706,52 @@ pub fn udp_request(
     }
 }
 
+/// Отправляет IPv4-сегмент с заданного адреса: локальные адреса (127.0.0.0/8
+/// и собственный IP) идут через loopback-очередь, остальные — по маршруту.
+pub fn send_ip_segment_from(
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    proto: u8,
+    payload: &[u8],
+) -> bool {
+    if is_local_ip(dst_ip) {
+        let src = if src_ip == [0; 4] { our_ip() } else { src_ip };
+        return push_loopback(src, dst_ip, proto, payload);
+    }
+    if !is_initialized() {
+        return false;
+    }
+    send_ipv4_from_route(src_ip, dst_ip, proto, payload)
+}
+
 /// Отправляет IPv4-сегмент по маршруту (локальная подсеть или шлюз).
 pub fn send_ip_segment(dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
-    send_ipv4_from_route(our_ip(), dst_ip, proto, payload)
+    send_ip_segment_from(our_ip(), dst_ip, proto, payload)
+}
+
+/// Отправляет UDP-датаграмму из пользовательского сокета с заданного адреса.
+pub fn udp_send_socket(
+    src_ip: [u8; 4],
+    src_port: u16,
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    data: &[u8],
+) -> bool {
+    if !is_local_ip(dst_ip) && !is_initialized() {
+        return false;
+    }
+    let (pkt, total) = match build_udp(src_ip, src_port, dst_ip, dst_port, data) {
+        Some(v) => v,
+        None => return false,
+    };
+    if send_ip_segment_from(src_ip, dst_ip, IP_PROTO_UDP, &pkt[..total]) {
+        unsafe {
+            UDP_TX = UDP_TX.wrapping_add(1);
+        }
+        true
+    } else {
+        false
+    }
 }
 
 fn send_ipv4_from_route(src_ip: [u8; 4], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {

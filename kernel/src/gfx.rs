@@ -390,7 +390,7 @@ fn draw_panel_status() {
 fn draw_panel() {
     fill_rect(0, 0, FB_W, PANEL_H, C_PANEL);
     fill_rect(0, PANEL_H - 2, FB_W, 2, C_PANEL_LINE);
-    draw_text(12, 7, "kOS 0.10", C_TEXT, C_PANEL);
+    draw_text(12, 7, "kOS 0.11", C_TEXT, C_PANEL);
     draw_text(90, 7, "GRAPHICS", C_TEXT_DIM, C_PANEL);
     draw_panel_status();
     draw_time_area();

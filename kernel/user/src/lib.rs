@@ -38,6 +38,23 @@ pub const SYS_SIGPROCMASK: u32 = 30;
 pub const SYS_SETPGID: u32 = 31;
 pub const SYS_GETPGID: u32 = 32;
 pub const SYS_MPROTECT: u32 = 33;
+pub const SYS_SOCKET: u32 = 34;
+pub const SYS_BIND: u32 = 35;
+pub const SYS_LISTEN: u32 = 36;
+pub const SYS_ACCEPT: u32 = 37;
+pub const SYS_CONNECT: u32 = 38;
+pub const SYS_SEND: u32 = 39;
+pub const SYS_RECV: u32 = 40;
+pub const SYS_SENDTO: u32 = 41;
+pub const SYS_RECVFROM: u32 = 42;
+pub const SYS_SHUTDOWN: u32 = 43;
+
+pub const AF_INET: u16 = 2;
+pub const SOCK_STREAM: u32 = 1;
+pub const SOCK_DGRAM: u32 = 2;
+pub const SHUT_RD: u32 = 0;
+pub const SHUT_WR: u32 = 1;
+pub const SHUT_RDWR: u32 = 2;
 
 pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
@@ -142,6 +159,16 @@ pub unsafe fn syscall3(num: u32, a: u32, b: u32, c: u32) -> i32 {
 #[inline(always)]
 pub unsafe fn syscall1(num: u32, a: u32) -> i32 {
     syscall3(num, a, 0, 0)
+}
+
+/// Аргументы sendto/recvfrom передаются одним указателем (esi в inline asm
+/// на i386 занят LLVM).
+#[repr(C)]
+struct AddrIoArgs {
+    fd: u32,
+    buf: u32,
+    len: u32,
+    addr: u32,
 }
 
 /// Аргументы exec передаются одним указателем на эту структуру в памяти.
@@ -422,6 +449,114 @@ pub fn munmap(addr: u32, len: u32) -> i32 {
 /// mprotect(addr, len, prot): меняет права доступа к страницам.
 pub fn mprotect(addr: u32, len: u32, prot: u32) -> i32 {
     unsafe { syscall3(SYS_MPROTECT, addr, len, prot) }
+}
+
+// --- сокеты ---
+
+/// sockaddr_in для IPv4: family (native LE), port (network BE), адрес, padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SockAddrIn {
+    pub family: u16,
+    pub port: u16,
+    pub addr: [u8; 4],
+    pub zero: [u8; 8],
+}
+
+impl SockAddrIn {
+    pub fn new(ip: [u8; 4], port: u16) -> Self {
+        SockAddrIn {
+            family: AF_INET,
+            port: port.to_be(),
+            addr: ip,
+            zero: [0; 8],
+        }
+    }
+    pub fn port(&self) -> u16 {
+        u16::from_be(self.port)
+    }
+    pub fn addr(&self) -> [u8; 4] {
+        self.addr
+    }
+}
+
+/// socket(AF_INET, SOCK_STREAM|SOCK_DGRAM, 0): возвращает fd или -1.
+pub fn socket(domain: u32, ty: u32, protocol: u32) -> i32 {
+    unsafe { syscall3(SYS_SOCKET, domain, ty, protocol) }
+}
+
+pub fn bind(fd: i32, addr: &SockAddrIn) -> i32 {
+    unsafe {
+        syscall3(
+            SYS_BIND,
+            fd as u32,
+            addr as *const SockAddrIn as u32,
+            core::mem::size_of::<SockAddrIn>() as u32,
+        )
+    }
+}
+
+pub fn listen(fd: i32, backlog: i32) -> i32 {
+    unsafe { syscall3(SYS_LISTEN, fd as u32, backlog as u32, 0) }
+}
+
+pub fn accept(fd: i32) -> i32 {
+    unsafe { syscall3(SYS_ACCEPT, fd as u32, 0, 0) }
+}
+
+pub fn accept_addr(fd: i32, addr: &mut SockAddrIn) -> i32 {
+    let mut len: u32 = core::mem::size_of::<SockAddrIn>() as u32;
+    unsafe {
+        syscall3(
+            SYS_ACCEPT,
+            fd as u32,
+            addr as *mut SockAddrIn as u32,
+            &mut len as *mut u32 as u32,
+        )
+    }
+}
+
+pub fn connect(fd: i32, addr: &SockAddrIn) -> i32 {
+    unsafe {
+        syscall3(
+            SYS_CONNECT,
+            fd as u32,
+            addr as *const SockAddrIn as u32,
+            core::mem::size_of::<SockAddrIn>() as u32,
+        )
+    }
+}
+
+pub fn send(fd: i32, buf: &[u8]) -> i32 {
+    unsafe { syscall3(SYS_SEND, fd as u32, buf.as_ptr() as u32, buf.len() as u32) }
+}
+
+pub fn recv(fd: i32, buf: &mut [u8]) -> i32 {
+    unsafe { syscall3(SYS_RECV, fd as u32, buf.as_mut_ptr() as u32, buf.len() as u32) }
+}
+
+pub fn sendto(fd: i32, buf: &[u8], addr: &SockAddrIn) -> i32 {
+    let args = AddrIoArgs {
+        fd: fd as u32,
+        buf: buf.as_ptr() as u32,
+        len: buf.len() as u32,
+        addr: addr as *const SockAddrIn as u32,
+    };
+    unsafe { syscall1(SYS_SENDTO, &args as *const AddrIoArgs as u32) }
+}
+
+pub fn recvfrom(fd: i32, buf: &mut [u8], addr: &mut SockAddrIn) -> i32 {
+    let args = AddrIoArgs {
+        fd: fd as u32,
+        buf: buf.as_mut_ptr() as u32,
+        len: buf.len() as u32,
+        addr: addr as *mut SockAddrIn as u32,
+    };
+    unsafe { syscall1(SYS_RECVFROM, &args as *const AddrIoArgs as u32) }
+}
+
+pub fn shutdown(fd: i32, how: u32) -> i32 {
+    unsafe { syscall3(SYS_SHUTDOWN, fd as u32, how, 0) }
 }
 
 // --- файлы и окружение ---

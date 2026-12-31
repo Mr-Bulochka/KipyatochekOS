@@ -1,0 +1,768 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — центр безопасности (TUI/CLI)
+# ==============================================================================
+# Показывает состояние защиты и позволяет управлять ей:
+#   kos-security                 меню в терминале или статус (без TTY)
+#   kos-security status          сводка: фаервол, sysctl, права, /persist,
+#                                браузер, блокировка, версия/обновления
+#   kos-security audit           аудит и рекомендации (код 1 при проблемах)
+#   kos-security firewall ...    управление фаерволом (kos-firewall)
+#   kos-security lock ...        пароль/блокировка (kos-lock)
+#   kos-security sysctl          применить sysctl заново
+#   kos-security recommendations рекомендации
+#   kos-security menu            интерактивное меню
+#
+# Пути можно переопределить переменными KOS_* — удобно для проверок.
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+umask 077
+
+SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
+SYSCTL_CONF="${KOS_SYSCTL_CONF:-/etc/sysctl.d/99-kos.conf}"
+PROC_SYS="${KOS_PROC_SYS:-/proc/sys}"
+PROC_MOUNTS="${KOS_PROC_MOUNTS:-/proc/mounts}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+ROOT_HOME="${KOS_ROOT_HOME:-/root}"
+ETC_KOS="${KOS_ETC_KOS:-/etc/kos}"
+FIREWALL_BIN="${KOS_FIREWALL_BIN:-/usr/bin/kos-firewall}"
+LOCK_BIN="${KOS_LOCK_BIN:-/usr/bin/kos-lock}"
+BROWSER_BIN="${KOS_BROWSER_BIN:-/usr/bin/kos-browser}"
+VERSION_FILE="${KOS_VERSION_FILE:-/etc/kos/version}"
+BUILD_FILE="${KOS_BUILD_FILE:-/etc/kos/build}"
+
+if [ -t 1 ]; then
+    B=$(printf '\033[1m')
+    C=$(printf '\033[1;38;2;224;169;122m')
+    G=$(printf '\033[1;32m')
+    Y=$(printf '\033[1;33m')
+    RD=$(printf '\033[1;31m')
+    D=$(printf '\033[2m')
+    N=$(printf '\033[0m')
+else
+    B=""; C=""; G=""; Y=""; RD=""; D=""; N=""
+fi
+
+# ------------------------------------------------------------------------------
+# Помощники.
+# ------------------------------------------------------------------------------
+cr=$(printf '\r')
+
+trim() {
+    s="$1"
+    while :; do
+        case "$s" in
+            ' '*|'	'*) s=${s#?} ;;
+            *' '|*'	') s=${s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$s"
+}
+
+key_to_path() {
+    k="$1"
+    out=""
+    while :; do
+        case "$k" in
+            *.*)
+                out="$out${k%%.*}/"
+                k="${k#*.}"
+                ;;
+            *)
+                out="$out$k"
+                break
+                ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+conf_get_from() {
+    f="$1"
+    key="$2"
+    def="$3"
+    val=""
+    if [ -f "$f" ]; then
+        while IFS='=' read -r k v || [ -n "$k" ]; do
+            k="${k%"$cr"}"
+            k=$(trim "$k")
+            [ "$k" = "$key" ] || continue
+            v="${v%"$cr"}"
+            v="${v%%#*}"
+            val=$(trim "$v")
+        done < "$f"
+    fi
+    [ -n "$val" ] || val="$def"
+    printf '%s\n' "$val"
+}
+
+conf_get() {
+    conf_get_from "$SECURITY_CONF" "$1" "$2"
+}
+
+BROWSER_PROFILE="${KOS_BROWSER_PROFILE:-$(conf_get browser_profile /root/.config/kosb)}"
+
+path_mode() {
+    [ -e "$1" ] || return 1
+    stat -c '%a' "$1" 2>/dev/null || return 1
+}
+
+mount_opts() {
+    mp="$1"
+    [ -r "$PROC_MOUNTS" ] || return 1
+    awk -v mp="$mp" '$2 == mp { print $4; exit }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+has_opt() {
+    case ",$1," in
+        *",$2,"*) return 0 ;;
+    esac
+    return 1
+}
+
+sysctl_expected_lines() {
+    [ -f "$SYSCTL_CONF" ] || return 1
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+        k="${k%"$cr"}"
+        k=$(trim "$k")
+        case "$k" in ''|'#'*|';'*) continue ;; esac
+        v="${v%"$cr"}"
+        v="${v%%#*}"
+        v=$(trim "$v")
+        printf '%s=%s\n' "$k" "$v"
+    done < "$SYSCTL_CONF"
+}
+
+sysctl_current() {
+    key="$1"
+    p="$PROC_SYS/$(key_to_path "$key")"
+    [ -r "$p" ] || return 1
+    IFS= read -r val < "$p" 2>/dev/null || return 1
+    val="${val%"$cr"}"
+    printf '%s' "$val"
+}
+
+SYS_TOTAL=0
+SYS_OK=0
+SYS_BAD=0
+SYS_UNSUP=0
+SYS_BADLIST=""
+
+sysctl_stats() {
+    SYS_TOTAL=0
+    SYS_OK=0
+    SYS_BAD=0
+    SYS_UNSUP=0
+    SYS_BADLIST=""
+    [ -f "$SYSCTL_CONF" ] || return 1
+    if [ ! -d "$PROC_SYS" ]; then
+        SYS_TOTAL=$(sysctl_expected_lines 2>/dev/null | wc -l | tr -d ' ')
+        return 0
+    fi
+    tmp=$(mktemp "${TMPDIR:-/tmp}/kos-sysctl.XXXXXX") || return 1
+    sysctl_expected_lines > "$tmp" 2>/dev/null
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key="${line%%=*}"
+        want="${line#*=}"
+        SYS_TOTAL=$((SYS_TOTAL + 1))
+        cur=$(sysctl_current "$key" 2>/dev/null) || { SYS_UNSUP=$((SYS_UNSUP + 1)); continue; }
+        if [ "$cur" = "$want" ]; then
+            SYS_OK=$((SYS_OK + 1))
+        else
+            SYS_BAD=$((SYS_BAD + 1))
+            SYS_BADLIST="$SYS_BADLIST $key=$cur(нужно $want)"
+        fi
+    done < "$tmp"
+    rm -f "$tmp"
+    return 0
+}
+
+apply_sysctl_now() {
+    if [ ! -f "$SYSCTL_CONF" ]; then
+        echo "Конфиг sysctl не найден: $SYSCTL_CONF" >&2
+        return 1
+    fi
+    if [ ! -d "$PROC_SYS" ]; then
+        echo "Нет доступа к $PROC_SYS — применить sysctl нельзя." >&2
+        return 1
+    fi
+    applied=0
+    skipped=0
+    failed=0
+    tmp=$(mktemp "${TMPDIR:-/tmp}/kos-sysctl-apply.XXXXXX") || return 1
+    sysctl_expected_lines > "$tmp"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        p="$PROC_SYS/$(key_to_path "$key")"
+        if [ ! -e "$p" ]; then
+            skipped=$((skipped + 1))
+            continue
+        fi
+        if printf '%s\n' "$val" > "$p" 2>/dev/null; then
+            applied=$((applied + 1))
+        else
+            failed=$((failed + 1))
+            printf 'Не удалось записать %s = %s\n' "$key" "$val" >&2
+        fi
+    done < "$tmp"
+    rm -f "$tmp"
+    if [ "$PROC_SYS" = "/proc/sys" ] && command -v sysctl >/dev/null 2>&1; then
+        sysctl -q -e -p "$SYSCTL_CONF" >/dev/null 2>&1 || true
+    fi
+    printf 'sysctl применён: %s, пропущено (нет в ядре): %s, ошибок: %s\n' "$applied" "$skipped" "$failed"
+    [ "$failed" -eq 0 ]
+}
+
+# ------------------------------------------------------------------------------
+# Аудит.
+# ------------------------------------------------------------------------------
+AUDIT_FILE=""
+audit_add() {
+    printf '%s|%s|%s\n' "$1" "$2" "$3" >> "$AUDIT_FILE"
+}
+
+audit_collect() {
+    AUDIT_FILE=$(mktemp "${TMPDIR:-/tmp}/kos-audit.XXXXXX") || return 1
+
+    if [ -f "$SECURITY_CONF" ]; then
+        audit_add OK config "политика безопасности: $SECURITY_CONF"
+    else
+        audit_add INFO config "файл политики не найден ($SECURITY_CONF), используются значения по умолчанию"
+    fi
+
+    # sysctl
+    if [ ! -f "$SYSCTL_CONF" ]; then
+        audit_add WARN sysctl "конфиг $SYSCTL_CONF не найден"
+    else
+        sysctl_stats
+        if [ ! -d "$PROC_SYS" ]; then
+            audit_add WARN sysctl "нет $PROC_SYS — проверка значений sysctl пропущена"
+        elif [ "$SYS_BAD" -gt 0 ]; then
+            audit_add FAIL sysctl "sysctl: применено $SYS_OK из $SYS_TOTAL, не совпадает $SYS_BAD:$SYS_BADLIST"
+        elif [ "$SYS_OK" -gt 0 ]; then
+            audit_add OK sysctl "sysctl: $SYS_OK из $SYS_TOTAL ключей применены ($SYSCTL_CONF)"
+        else
+            audit_add WARN sysctl "sysctl: ни один ключ не найден в $PROC_SYS"
+        fi
+        if [ "$SYS_UNSUP" -gt 0 ]; then
+            audit_add INFO sysctl "sysctl: $SYS_UNSUP ключей отсутствуют в ядре (пропущены)"
+        fi
+    fi
+
+    # фаервол
+    if [ -x "$FIREWALL_BIN" ]; then
+        if active=$( "$FIREWALL_BIN" active 2>/dev/null ) && [ -n "$active" ]; then
+            audit_add OK firewall "фаервол активен (backend: $active)"
+        else
+            fw_conf="${KOS_FIREWALL_CONF:-$(conf_get firewall_conf "$ETC_KOS/firewall.conf")}"
+            fw_persist="${KOS_FIREWALL_PERSIST:-$PERSIST_DIR/kos-firewall.conf}"
+            fw_enabled=$(conf_get_from "$fw_conf" enabled 1)
+            if [ -f "$fw_persist" ]; then
+                fw_enabled=$(conf_get_from "$fw_persist" enabled "$fw_enabled")
+            fi
+            if [ "$fw_enabled" = "1" ]; then
+                audit_add WARN firewall "фаервол включён в конфиге, но не активен (fallback: нет nft/iptables или модулей ядра)"
+            else
+                audit_add WARN firewall "фаервол выключен (включить: kos security firewall on)"
+            fi
+        fi
+    else
+        audit_add WARN firewall "kos-firewall не найден ($FIREWALL_BIN)"
+    fi
+
+    # /persist
+    popts=$(mount_opts "$PERSIST_DIR" 2>/dev/null || true)
+    if [ -n "$popts" ]; then
+        miss_sn=""
+        has_opt "$popts" nosuid || miss_sn="$miss_sn nosuid"
+        has_opt "$popts" nodev || miss_sn="$miss_sn nodev"
+        if [ -n "$miss_sn" ]; then
+            audit_add FAIL persist "$PERSIST_DIR смонтирован без:$miss_sn ($popts)"
+        elif ! has_opt "$popts" noexec; then
+            audit_add WARN persist "$PERSIST_DIR смонтирован без noexec ($popts)"
+        else
+            audit_add OK persist "$PERSIST_DIR: nosuid,nodev,noexec"
+        fi
+    else
+        audit_add INFO persist "$PERSIST_DIR не смонтирован (live-режим)"
+    fi
+
+    # /run/kos и /root
+    rmode=$(path_mode "$RUN_DIR" 2>/dev/null || true)
+    if [ -n "$rmode" ]; then
+        if [ "$rmode" = "700" ] || [ "$rmode" = "0700" ]; then
+            audit_add OK perms "$RUN_DIR: права $rmode"
+        else
+            audit_add FAIL perms "$RUN_DIR: права $rmode (нужно 700)"
+        fi
+    else
+        audit_add INFO perms "$RUN_DIR отсутствует"
+    fi
+    hmode=$(path_mode "$ROOT_HOME" 2>/dev/null || true)
+    if [ -n "$hmode" ]; then
+        if [ "$hmode" = "700" ] || [ "$hmode" = "0700" ]; then
+            audit_add OK perms "$ROOT_HOME: права $hmode"
+        else
+            audit_add WARN perms "$ROOT_HOME: права $hmode (нужно 700)"
+        fi
+    fi
+
+    # /tmp и /dev/shm
+    topts=$(mount_opts /tmp 2>/dev/null || true)
+    if [ -n "$topts" ]; then
+        miss=""
+        has_opt "$topts" nodev || miss="$miss nodev"
+        has_opt "$topts" nosuid || miss="$miss nosuid"
+        if [ -z "$miss" ]; then
+            audit_add OK mounts "/tmp: nodev,nosuid"
+        else
+            audit_add WARN mounts "/tmp: не хватает:$miss"
+        fi
+    fi
+    sopts=$(mount_opts /dev/shm 2>/dev/null || true)
+    if [ -n "$sopts" ]; then
+        miss=""
+        for o in nodev nosuid noexec; do
+            has_opt "$sopts" "$o" || miss="$miss $o"
+        done
+        if [ -z "$miss" ]; then
+            audit_add OK mounts "/dev/shm: nodev,nosuid,noexec"
+        else
+            audit_add WARN mounts "/dev/shm: не хватает:$miss"
+        fi
+    fi
+
+    # браузер
+    if [ -d "$BROWSER_PROFILE" ]; then
+        bmode=$(path_mode "$BROWSER_PROFILE" 2>/dev/null || true)
+        if [ "$bmode" = "700" ] || [ "$bmode" = "0700" ]; then
+            audit_add OK browser "профиль kOSb: права $bmode"
+        else
+            audit_add FAIL browser "профиль kOSb $BROWSER_PROFILE: права $bmode (нужно 700)"
+        fi
+    else
+        audit_add INFO browser "профиль kOSb ещё не создан ($BROWSER_PROFILE)"
+    fi
+    if [ -f "$BROWSER_BIN" ]; then
+        flags_ok=0
+        for fl in --disable-sync --disable-background-networking --dns-over-https-mode --force-webrtc-ip-handling-policy; do
+            grep -q -- "$fl" "$BROWSER_BIN" 2>/dev/null && flags_ok=$((flags_ok + 1))
+        done
+        if [ "$flags_ok" = "4" ]; then
+            audit_add OK browser "kOSb: флаги приватности на месте ($flags_ok/4)"
+        else
+            audit_add WARN browser "kOSb: найдено $flags_ok из 4 флагов приватности"
+        fi
+    else
+        audit_add INFO browser "kos-browser не найден ($BROWSER_BIN)"
+    fi
+
+    # блокировка
+    if [ -x "$LOCK_BIN" ]; then
+        lout=$("$LOCK_BIN" status 2>/dev/null || true)
+        if printf '%s\n' "$lout" | grep -q 'Пароль блокировки: задан'; then
+            lfile=$(printf '%s\n' "$lout" | sed -n 's/^[[:space:]]*Файл: \([^ ]*\).*/\1/p' | head -n 1)
+            if [ -n "$lfile" ] && [ -e "$lfile" ]; then
+                lm=$(path_mode "$lfile" 2>/dev/null || true)
+                if [ "$lm" = "600" ] || [ "$lm" = "0600" ]; then
+                    audit_add OK lock "пароль блокировки задан ($lfile, права $lm)"
+                else
+                    audit_add FAIL lock "файл пароля $lfile: права $lm (нужно 600)"
+                fi
+            else
+                audit_add OK lock "пароль блокировки задан"
+            fi
+            if printf '%s\n' "$lout" | grep -q 'Экран: заблокирован'; then
+                audit_add INFO lock "экран сейчас заблокирован"
+            fi
+        else
+            audit_add WARN lock "пароль блокировки не задан (kos security lock set-password)"
+        fi
+    else
+        audit_add WARN lock "kos-lock не найден ($LOCK_BIN)"
+    fi
+
+    # world-writable
+    ww=""
+    for d in "$PERSIST_DIR" "$RUN_DIR" "$ETC_KOS" "$ROOT_HOME"; do
+        [ -d "$d" ] || continue
+        found=$(find "$d" -xdev -maxdepth 4 -perm -0002 \( -type f -o -type d \) 2>/dev/null | head -n 5)
+        [ -n "$found" ] && ww="$ww $found"
+    done
+    if [ -n "$ww" ]; then
+        audit_add FAIL perms "world-writable объекты:$ww"
+    else
+        audit_add OK perms "world-writable файлов и каталогов не найдено"
+    fi
+
+    # версия и обновления
+    if [ -f "$VERSION_FILE" ]; then
+        ver=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null || true)
+        audit_add OK version "версия kOS: ${ver:-?}"
+    else
+        audit_add INFO version "файл версии не найден ($VERSION_FILE)"
+    fi
+    if command -v apk >/dev/null 2>&1; then
+        audit_add INFO updates "обновления: kos update (apk update && apk upgrade)"
+    else
+        audit_add INFO updates "apk недоступен в этой сборке"
+    fi
+    return 0
+}
+
+audit_print() {
+    if ! audit_collect; then
+        echo "Не удалось выполнить аудит." >&2
+        return 2
+    fi
+    ok=0
+    warn=0
+    fail=0
+    info=0
+    printf '%sАудит безопасности kOS%s\n\n' "$B" "$N"
+    while IFS='|' read -r st cat msg; do
+        case "$st" in
+            OK) ok=$((ok + 1)); tag="${G}[ OK ]${N}" ;;
+            WARN) warn=$((warn + 1)); tag="${Y}[WARN]${N}" ;;
+            FAIL) fail=$((fail + 1)); tag="${RD}[FAIL]${N}" ;;
+            *) info=$((info + 1)); tag="${D}[INFO]${N}" ;;
+        esac
+        printf '  %s %-8s %s\n' "$tag" "$cat" "$msg"
+    done < "$AUDIT_FILE"
+    rm -f "$AUDIT_FILE"
+    AUDIT_FILE=""
+    printf '\nИтог: %s OK, %s предупреждений, %s проблем, %s инфо\n' "$ok" "$warn" "$fail" "$info"
+    if [ "$fail" -gt 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Статус.
+# ------------------------------------------------------------------------------
+print_status() {
+    ver=""
+    [ -r "$VERSION_FILE" ] && ver=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null || true)
+    [ -n "$ver" ] || ver="?"
+    printf '%s kOS — центр безопасности%s\n' "$B" "$N"
+    printf '  Версия: %s\n' "$ver"
+    if [ -f "$BUILD_FILE" ]; then
+        build=$(tr -d '\r\n' < "$BUILD_FILE" 2>/dev/null || true)
+        [ -n "$build" ] && printf '  Сборка: %s\n' "$build"
+    fi
+
+    printf '\n%s── Фаервол ──%s\n' "$C" "$N"
+    if [ -x "$FIREWALL_BIN" ]; then
+        "$FIREWALL_BIN" status 2>&1 | sed 's/^/  /'
+    else
+        printf '  kos-firewall не найден (%s)\n' "$FIREWALL_BIN"
+    fi
+
+    printf '\n%s── Ядро и сеть (sysctl) ──%s\n' "$C" "$N"
+    if [ ! -f "$SYSCTL_CONF" ]; then
+        printf '  Конфиг не найден: %s\n' "$SYSCTL_CONF"
+    elif [ ! -d "$PROC_SYS" ]; then
+        printf '  Нет доступа к %s — значения не проверить\n' "$PROC_SYS"
+    else
+        sysctl_stats
+        printf '  Применено: %s из %s' "$SYS_OK" "$SYS_TOTAL"
+        [ "$SYS_BAD" -gt 0 ] && printf ', не совпадает: %s' "$SYS_BAD"
+        [ "$SYS_UNSUP" -gt 0 ] && printf ', нет в ядре: %s' "$SYS_UNSUP"
+        printf '\n'
+        for k in kernel.dmesg_restrict kernel.kptr_restrict kernel.yama.ptrace_scope \
+                 kernel.randomize_va_space net.ipv4.ip_forward net.ipv4.tcp_syncookies \
+                 fs.protected_symlinks fs.protected_hardlinks; do
+            v=$(sysctl_current "$k" 2>/dev/null) || continue
+            printf '  %-32s %s\n' "$k" "$v"
+        done
+        [ "$SYS_BAD" -gt 0 ] && printf '  Не совпадает:%s\n' "$SYS_BADLIST"
+    fi
+
+    printf '\n%s── Права и монтирования ──%s\n' "$C" "$N"
+    popts=$(mount_opts "$PERSIST_DIR" 2>/dev/null || true)
+    if [ -n "$popts" ]; then
+        printf '  %-28s смонтирован (%s)\n' "$PERSIST_DIR" "$popts"
+    else
+        printf '  %-28s не смонтирован (live)\n' "$PERSIST_DIR"
+    fi
+    for pair in "$RUN_DIR:700" "$ROOT_HOME:700" "$BROWSER_PROFILE:700"; do
+        p="${pair%:*}"
+        want="${pair##*:}"
+        m=$(path_mode "$p" 2>/dev/null || true)
+        if [ -n "$m" ]; then
+            if [ "$m" = "$want" ] || [ "$m" = "0$want" ]; then
+                printf '  %-28s права %s\n' "$p" "$m"
+            else
+                printf '  %-28s права %s (нужно %s)\n' "$p" "$m" "$want"
+            fi
+        else
+            printf '  %-28s отсутствует\n' "$p"
+        fi
+    done
+    topts=$(mount_opts /tmp 2>/dev/null || true)
+    [ -n "$topts" ] && printf '  %-28s %s\n' "/tmp" "$topts"
+    sopts=$(mount_opts /dev/shm 2>/dev/null || true)
+    [ -n "$sopts" ] && printf '  %-28s %s\n' "/dev/shm" "$sopts"
+
+    printf '\n%s── Браузер kOSb ──%s\n' "$C" "$N"
+    bmode=$(path_mode "$BROWSER_PROFILE" 2>/dev/null || true)
+    if [ -n "$bmode" ]; then
+        printf '  Профиль: %s (права %s)\n' "$BROWSER_PROFILE" "$bmode"
+    else
+        printf '  Профиль: %s (ещё не создан)\n' "$BROWSER_PROFILE"
+    fi
+    if [ -f "$BROWSER_BIN" ]; then
+        flags_ok=0
+        for fl in --disable-sync --disable-background-networking --dns-over-https-mode --force-webrtc-ip-handling-policy; do
+            grep -q -- "$fl" "$BROWSER_BIN" 2>/dev/null && flags_ok=$((flags_ok + 1))
+        done
+        printf '  Приватность (sync off, DoH, WebRTC): %s из 4 флагов\n' "$flags_ok"
+    else
+        printf '  kos-browser не найден (%s)\n' "$BROWSER_BIN"
+    fi
+
+    printf '\n%s── Блокировка и пароль ──%s\n' "$C" "$N"
+    if [ -x "$LOCK_BIN" ]; then
+        "$LOCK_BIN" status 2>&1 | sed 's/^/  /'
+    else
+        printf '  kos-lock не найден (%s)\n' "$LOCK_BIN"
+    fi
+
+    printf '\n%s── Аудит ──%s\n' "$C" "$N"
+    audit_collect 2>/dev/null || true
+    if [ -n "$AUDIT_FILE" ] && [ -f "$AUDIT_FILE" ]; then
+        ok=0
+        warn=0
+        fail=0
+        info=0
+        while IFS='|' read -r st cat msg; do
+            case "$st" in
+                OK) ok=$((ok + 1)) ;;
+                WARN) warn=$((warn + 1)) ;;
+                FAIL) fail=$((fail + 1)) ;;
+                *) info=$((info + 1)) ;;
+            esac
+        done < "$AUDIT_FILE"
+        rm -f "$AUDIT_FILE"
+        AUDIT_FILE=""
+        printf '  %s OK, %s предупреждений, %s проблем, %s инфо\n' "$ok" "$warn" "$fail" "$info"
+    fi
+    printf '  Подробнее: kos security audit\n'
+}
+
+show_recommendations() {
+    echo "Рекомендации по безопасности kOS:"
+    if [ -x "$FIREWALL_BIN" ] && "$FIREWALL_BIN" active >/dev/null 2>&1; then
+        echo "  [ok] Фаервол активен. Правила: kos security firewall status"
+    else
+        echo "  [!] Включи фаервол: kos security firewall on (или kos-firewall on)"
+    fi
+    if [ -x "$LOCK_BIN" ] && "$LOCK_BIN" status 2>/dev/null | grep -q 'Пароль блокировки: задан'; then
+        echo "  [ok] Пароль блокировки задан. Заблокировать: kos-lock lock"
+    else
+        echo "  [!] Задай пароль блокировки: kos security lock set-password"
+    fi
+    if [ -f "$SYSCTL_CONF" ] && [ -d "$PROC_SYS" ]; then
+        sysctl_stats
+        if [ "$SYS_BAD" -gt 0 ]; then
+            echo "  [!] Примени sysctl: kos security sysctl (не совпадает ключей: $SYS_BAD)"
+        else
+            echo "  [ok] sysctl: применено $SYS_OK из $SYS_TOTAL"
+        fi
+    elif [ -f "$SYSCTL_CONF" ]; then
+        echo "  [i] Проверь sysctl в Linux: sysctl -p $SYSCTL_CONF"
+    fi
+    bmode=$(path_mode "$BROWSER_PROFILE" 2>/dev/null || true)
+    if [ -n "$bmode" ] && [ "$bmode" != "700" ] && [ "$bmode" != "0700" ]; then
+        echo "  [!] Исправь права профиля браузера: chmod 700 $BROWSER_PROFILE"
+    fi
+    if [ -z "$(mount_opts "$PERSIST_DIR" 2>/dev/null || true)" ]; then
+        echo "  [i] $PERSIST_DIR не смонтирован — настройки не переживут перезагрузку"
+    fi
+    echo "  [i] Обновляй систему: kos update (apk update && apk upgrade)"
+    echo "  [i] Не запускай бинарники из /tmp и /persist — там noexec"
+    echo "  [i] Проверяй целостность источника установки: kos install --check-source"
+}
+
+# ------------------------------------------------------------------------------
+# Интерактивное меню (TUI).
+# ------------------------------------------------------------------------------
+pause() {
+    printf '\nНажми Enter, чтобы продолжить...'
+    IFS= read -r _ || true
+}
+
+interactive_menu() {
+    while :; do
+        printf '\033[2J\033[H'
+        ver=""
+        [ -r "$VERSION_FILE" ] && ver=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null || true)
+        [ -n "$ver" ] || ver="?"
+        fw_state="не активен"
+        if [ -x "$FIREWALL_BIN" ] && "$FIREWALL_BIN" active >/dev/null 2>&1; then
+            fw_state="активен"
+        fi
+        lock_state="не задан"
+        if [ -x "$LOCK_BIN" ] && "$LOCK_BIN" status 2>/dev/null | grep -q 'Пароль блокировки: задан'; then
+            lock_state="задан"
+        fi
+        printf '%s kOS — центр безопасности%s\n\n' "$B" "$N"
+        printf '  Версия: %s\n' "$ver"
+        printf '  Фаервол: %s   Пароль блокировки: %s\n\n' "$fw_state" "$lock_state"
+        printf '  1) Статус защиты\n'
+        printf '  2) Аудит и проверка\n'
+        printf '  3) Фаервол (вкл/выкл)\n'
+        printf '  4) Пароль блокировки (задать/сменить)\n'
+        printf '  5) Заблокировать экран\n'
+        printf '  6) Рекомендации\n'
+        printf '  7) Применить sysctl заново\n'
+        printf '  0) Выход\n\n'
+        printf 'Выбор: '
+        IFS= read -r choice || choice="0"
+        case "$choice" in
+            1)
+                printf '\033[2J\033[H'
+                print_status
+                pause
+                ;;
+            2)
+                printf '\033[2J\033[H'
+                audit_print
+                pause
+                ;;
+            3)
+                printf '\033[2J\033[H'
+                if [ -x "$FIREWALL_BIN" ]; then
+                    "$FIREWALL_BIN" status
+                else
+                    echo "kos-firewall не найден"
+                fi
+                printf '\n1 — включить, 0 — выключить, Enter — назад: '
+                IFS= read -r act || act=""
+                case "$act" in
+                    1|on|вкл)
+                        [ -x "$FIREWALL_BIN" ] && "$FIREWALL_BIN" on
+                        ;;
+                    0|off|выкл)
+                        [ -x "$FIREWALL_BIN" ] && "$FIREWALL_BIN" off
+                        ;;
+                esac
+                pause
+                ;;
+            4)
+                printf '\033[2J\033[H'
+                if [ ! -x "$LOCK_BIN" ]; then
+                    echo "kos-lock не найден"
+                    pause
+                    continue
+                fi
+                if "$LOCK_BIN" status 2>/dev/null | grep -q 'Пароль блокировки: задан'; then
+                    echo "Пароль блокировки уже задан."
+                    printf '1 — сменить, 2 — удалить, Enter — назад: '
+                    IFS= read -r act || act=""
+                    case "$act" in
+                        1) "$LOCK_BIN" set-password ;;
+                        2) "$LOCK_BIN" clear-password ;;
+                    esac
+                else
+                    "$LOCK_BIN" set-password
+                fi
+                pause
+                ;;
+            5)
+                if [ -x "$LOCK_BIN" ]; then
+                    "$LOCK_BIN" lock
+                else
+                    echo "kos-lock не найден"
+                fi
+                pause
+                ;;
+            6)
+                printf '\033[2J\033[H'
+                show_recommendations
+                pause
+                ;;
+            7)
+                printf '\033[2J\033[H'
+                apply_sysctl_now
+                pause
+                ;;
+            0|q|Q|"") return 0 ;;
+            *) pause ;;
+        esac
+    done
+}
+
+usage() {
+    cat <<'EOF'
+kOS — центр безопасности
+
+  kos-security                     меню в терминале (без TTY — статус)
+  kos-security status              сводка состояния защиты
+  kos-security audit               аудит (код 1, если есть проблемы)
+  kos-security recommendations     рекомендации
+  kos-security firewall [cmd]      фаервол: status|on|off|rules|set ...
+  kos-security lock [cmd]          блокировка: status|set-password|lock|...
+  kos-security sysctl              применить sysctl заново
+  kos-security menu                интерактивное меню
+  kos-security help
+
+Связанные команды: kos-firewall, kos-lock, kos update.
+EOF
+}
+
+cmd="${1:-}"
+if [ -z "$cmd" ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+        if [ "${KOS_SECURITY_NONINTERACTIVE:-0}" = "1" ]; then
+            print_status
+        else
+            interactive_menu
+        fi
+    elif [ ! -t 0 ] && [ ! -t 1 ] && [ "${KOS_SECURITY_NO_REOPEN:-0}" != "1" ] &&
+         [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
+        exec /usr/bin/kos-term -e /usr/bin/kos-security menu
+    else
+        print_status
+    fi
+    exit 0
+fi
+shift 2>/dev/null || true
+
+case "$cmd" in
+    status) print_status ;;
+    audit) audit_print ;;
+    recommendations|recommend|tips) show_recommendations ;;
+    firewall)
+        if [ ! -x "$FIREWALL_BIN" ]; then
+            echo "kos-firewall не найден ($FIREWALL_BIN)" >&2
+            exit 127
+        fi
+        exec "$FIREWALL_BIN" "$@"
+        ;;
+    lock)
+        if [ ! -x "$LOCK_BIN" ]; then
+            echo "kos-lock не найден ($LOCK_BIN)" >&2
+            exit 127
+        fi
+        if [ $# -eq 0 ]; then
+            exec "$LOCK_BIN" status
+        fi
+        exec "$LOCK_BIN" "$@"
+        ;;
+    sysctl) apply_sysctl_now ;;
+    menu) interactive_menu ;;
+    help|-h|--help) usage ;;
+    *)
+        echo "kos-security: неизвестная команда '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

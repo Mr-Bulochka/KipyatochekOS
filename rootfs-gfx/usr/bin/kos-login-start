@@ -1,0 +1,19 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — блокировка экрана при старте сессии (отдельный хук, не изменяет
+# kos-session). Подключать в sway config после запуска Sway:
+#   exec --no-startup-id /usr/bin/kos-login-start
+# или из kos-session после старта sway.
+#
+# Работает только если задан пароль и включена опция:
+#   KOS_LOGIN_LOCK=1 в окружении или login_lock=1 в
+#   /etc/kos/screenlock.conf / /persist/kos-screenlock.conf.
+# По умолчанию выключено — загрузка QEMU не блокируется.
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+
+if command -v kos-screenlock >/dev/null 2>&1; then
+    exec /usr/bin/kos-screenlock login-start
+fi
+exit 0

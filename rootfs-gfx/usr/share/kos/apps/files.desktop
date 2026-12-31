@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Файлы
-Exec=/usr/bin/kos-term -e /usr/bin/kos-files
+Exec=/usr/bin/kos-files-gui
 Icon=files
 Category=Система
 Workspace=4:files

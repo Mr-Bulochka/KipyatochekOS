@@ -447,15 +447,15 @@ pub fn uname(args: &[&str]) -> i32 {
     let mut first = true;
     for &a in args {
         if a == "-a" {
-            oprintln!("kOS {} 0.10 i686 (Rust no_std, milestone 10)", state::get("HOSTNAME").unwrap_or("kos"));
+            oprintln!("kOS {} 0.11 i686 (Rust no_std, milestone 11)", state::get("HOSTNAME").unwrap_or("kos"));
             return 0;
         }
         let part = match a {
             "-s" | "-o" => "kOS",
             "-n" => state::get("HOSTNAME").unwrap_or("kos"),
-            "-r" => "0.10",
+            "-r" => "0.11",
             "-m" => "i686",
-            "-v" => "milestone 10",
+            "-v" => "milestone 11",
             _ => {
                 errln!("uname: unknown option {}", a);
                 return 2;
@@ -607,7 +607,7 @@ pub fn unset(args: &[&str]) -> i32 {
 }
 
 pub fn about(_args: &[&str]) -> i32 {
-    oprintln!("kOS experimental kernel, milestone 10");
+    oprintln!("kOS experimental kernel, milestone 11");
     oprintln!("Rust no_std, x86 32-bit protected mode, multiboot1");
     oprintln!("PIC 8259, PIT 100 Hz, IRQ1 keyboard, paging (identity 64 MiB)");
     oprintln!("Heap allocator (2 MiB), ramfs (64 entries, dirs), scheduler with ring 3 tasks");
@@ -702,7 +702,7 @@ pub fn panic_cmd(_args: &[&str]) -> i32 {
 }
 
 pub fn version(_args: &[&str]) -> i32 {
-    oprintln!("kOS kernel 0.10 (milestone 10)");
+    oprintln!("kOS kernel 0.11 (milestone 11)");
     0
 }
 
@@ -714,7 +714,7 @@ pub fn motd(_args: &[&str]) -> i32 {
                 oprintln!();
             }
         }
-        None => oprintln!("Welcome to kOS kernel milestone 10!"),
+        None => oprintln!("Welcome to kOS kernel milestone 11!"),
     }
     0
 }
@@ -763,7 +763,7 @@ pub fn tty(_args: &[&str]) -> i32 {
 
 pub fn sysinfo(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
-    oprintln!("kOS 0.10 (milestone 10)");
+    oprintln!("kOS 0.11 (milestone 11)");
     oprintln!("uptime: {}.{:02} s", ms / 1000, (ms % 1000) / 10);
     oprintln!(
         "RAM: {} MiB, heap: {} KiB used / {} KiB, ramfs: {} entries",

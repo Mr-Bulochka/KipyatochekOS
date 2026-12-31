@@ -6,10 +6,13 @@
    иначе подмены не видны скриптам сайта.
 
    Что делает (аккуратно, без поломки обычных сайтов):
-   - canvas: добавляет незаметный детерминированный шум в toDataURL/toBlob;
+   - canvas: добавляет незаметный детерминированный шум в toDataURL/toBlob/getImageData;
    - WebGL: подменяет vendor/renderer и добавляет шум в маленькие readPixels;
    - аудио: добавляет едва слышимый шум в OfflineAudioContext и AnalyserNode;
-   - navigator: подменяет hardwareConcurrency, deviceMemory, webdriver;
+   - navigator: подменяет hardwareConcurrency, deviceMemory, webdriver, doNotTrack,
+     maxTouchPoints, plugins/mimeTypes, getBattery, enumerateDevices, network info;
+   - экран: стандартные width/height/colorDepth; WebGPU: обезличенный GPUAdapterInfo;
+   - ClientRects: стабильный субпиксельный шум для getBoundingClientRect/getClientRects;
    - маскирует обёртки под нативные функции (Function.prototype.toString).
    ========================================================================== */
 
@@ -259,8 +262,9 @@
   // ---------- Navigator: общие параметры железа ----------
   function spoofGetter(obj, prop, value) {
     try {
+      const getter = markNative(function () { return value; }, 'get ' + prop);
       Object.defineProperty(obj, prop, {
-        get: () => value,
+        get: getter,
         configurable: true,
         enumerable: true
       });
@@ -272,6 +276,305 @@
       spoofGetter(Navigator.prototype, 'hardwareConcurrency', 4);
       spoofGetter(Navigator.prototype, 'deviceMemory', 8);
       spoofGetter(Navigator.prototype, 'webdriver', false);
+      spoofGetter(Navigator.prototype, 'maxTouchPoints', 0);
+      spoofGetter(Navigator.prototype, 'doNotTrack', '1');
+    }
+  } catch (_) {}
+
+  // ---------- Экран: стандартные размеры и глубина цвета ----------
+  try {
+    if (window.Screen && Screen.prototype) {
+      const sp = Screen.prototype;
+      spoofGetter(sp, 'width', 1920);
+      spoofGetter(sp, 'height', 1080);
+      spoofGetter(sp, 'availWidth', 1920);
+      spoofGetter(sp, 'availHeight', 1040);
+      spoofGetter(sp, 'availLeft', 0);
+      spoofGetter(sp, 'availTop', 0);
+      spoofGetter(sp, 'colorDepth', 24);
+      spoofGetter(sp, 'pixelDepth', 24);
+    }
+  } catch (_) {}
+
+  // ---------- Canvas: шум и в getImageData (небольшие чтения) ----------
+  try {
+    if (window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype) {
+      const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      if (typeof origGetImageData === 'function') {
+        const wrappedGetImageData = function getImageData(sx, sy, sw, sh) {
+          const image = origGetImageData.apply(this, arguments);
+          try {
+            if (image && image.data && sw > 0 && sh > 0 && sw * sh <= 262144) {
+              perturbImageData(image.data, sw, sh);
+            }
+          } catch (_) {}
+          return image;
+        };
+        markNative(wrappedGetImageData, 'getImageData');
+        CanvasRenderingContext2D.prototype.getImageData = wrappedGetImageData;
+      }
+    }
+  } catch (_) {}
+
+  // ---------- navigator.plugins / navigator.mimeTypes ----------
+  function makeMimeTypeObject(type, suffixes, description, plugin) {
+    let obj;
+    try { obj = window.MimeType ? Object.create(MimeType.prototype) : {}; } catch (_) { obj = {}; }
+    Object.defineProperties(obj, {
+      type: { value: type, enumerable: true },
+      suffixes: { value: suffixes, enumerable: true },
+      description: { value: description, enumerable: true },
+      enabledPlugin: { value: plugin, enumerable: true }
+    });
+    return obj;
+  }
+
+  function buildPluginSet() {
+    const names = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'];
+    const plugins = [];
+    const mimeTypes = [];
+    for (const name of names) {
+      let plugin;
+      try { plugin = window.Plugin ? Object.create(Plugin.prototype) : {}; } catch (_) { plugin = {}; }
+      const mimeA = makeMimeTypeObject('application/pdf', 'pdf', 'Portable Document Format', plugin);
+      const mimeB = makeMimeTypeObject('text/pdf', 'pdf', 'Portable Document Format', plugin);
+      const entries = [mimeA, mimeB];
+      Object.defineProperties(plugin, {
+        name: { value: name, enumerable: true },
+        filename: { value: 'internal-pdf-viewer', enumerable: true },
+        description: { value: 'Portable Document Format', enumerable: true },
+        length: { value: entries.length, enumerable: false }
+      });
+      entries.forEach((m, i) => Object.defineProperty(plugin, i, { value: m, enumerable: true }));
+      Object.defineProperty(plugin, 'item', {
+        value: markNative(function item(i) { return entries[Number(i)] || null; }, 'item'),
+        enumerable: false
+      });
+      Object.defineProperty(plugin, 'namedItem', {
+        value: markNative(function namedItem(n) { return entries.find((m) => m.type === String(n)) || null; }, 'namedItem'),
+        enumerable: false
+      });
+      plugins.push(plugin);
+      if (!mimeTypes.some((m) => m.type === mimeA.type)) mimeTypes.push(mimeA);
+      if (!mimeTypes.some((m) => m.type === mimeB.type)) mimeTypes.push(mimeB);
+    }
+    return { plugins, mimeTypes };
+  }
+
+  function makeNamedCollection(items, proto, keyName) {
+    let col;
+    try { col = proto ? Object.create(proto) : {}; } catch (_) { col = {}; }
+    items.forEach((item, i) => Object.defineProperty(col, i, { value: item, enumerable: true }));
+    items.forEach((item) => {
+      const key = item[keyName];
+      if (key && !Object.prototype.hasOwnProperty.call(col, key)) {
+        Object.defineProperty(col, key, { value: item, enumerable: false });
+      }
+    });
+    Object.defineProperty(col, 'length', { value: items.length, enumerable: false });
+    Object.defineProperty(col, 'item', {
+      value: markNative(function item(i) { return items[Number(i)] || null; }, 'item'),
+      enumerable: false
+    });
+    Object.defineProperty(col, 'namedItem', {
+      value: markNative(function namedItem(n) {
+        const key = String(n);
+        return items.find((it) => String(it[keyName]) === key) || null;
+      }, 'namedItem'),
+      enumerable: false
+    });
+    return col;
+  }
+
+  try {
+    const set = buildPluginSet();
+    const pluginCol = makeNamedCollection(set.plugins, window.PluginArray ? PluginArray.prototype : null, 'name');
+    Object.defineProperty(pluginCol, 'refresh', {
+      value: markNative(function refresh() {}, 'refresh'),
+      enumerable: false
+    });
+    const mimeCol = makeNamedCollection(set.mimeTypes, window.MimeTypeArray ? MimeTypeArray.prototype : null, 'type');
+    if (window.Navigator && Navigator.prototype) {
+      spoofGetter(Navigator.prototype, 'plugins', pluginCol);
+      spoofGetter(Navigator.prototype, 'mimeTypes', mimeCol);
+    }
+  } catch (_) {}
+
+  // ---------- Батарея: фиксированное состояние ----------
+  try {
+    if (window.Navigator && Navigator.prototype && typeof Navigator.prototype.getBattery === 'function') {
+      const fakeBattery = {
+        charging: true,
+        chargingTime: 0,
+        dischargingTime: Infinity,
+        level: 1,
+        onchargingchange: null,
+        onchargingtimechange: null,
+        ondischargingtimechange: null,
+        onlevelchange: null
+      };
+      fakeBattery.addEventListener = markNative(function addEventListener() {}, 'addEventListener');
+      fakeBattery.removeEventListener = markNative(function removeEventListener() {}, 'removeEventListener');
+      fakeBattery.dispatchEvent = markNative(function dispatchEvent() { return true; }, 'dispatchEvent');
+      const wrappedGetBattery = function getBattery() {
+        return Promise.resolve(fakeBattery);
+      };
+      markNative(wrappedGetBattery, 'getBattery');
+      Navigator.prototype.getBattery = wrappedGetBattery;
+    }
+  } catch (_) {}
+
+  // ---------- Сеть: обезличенные NetworkInformation ----------
+  try {
+    if (window.NetworkInformation && NetworkInformation.prototype) {
+      const np = NetworkInformation.prototype;
+      spoofGetter(np, 'effectiveType', '4g');
+      spoofGetter(np, 'rtt', 50);
+      spoofGetter(np, 'downlink', 10);
+      spoofGetter(np, 'saveData', false);
+      if ('type' in np) spoofGetter(np, 'type', 'wifi');
+    }
+  } catch (_) {}
+
+  // ---------- Медиаустройства: фиксированный список ----------
+  function makeDeviceInfo(info) {
+    let obj;
+    try { obj = window.MediaDeviceInfo ? Object.create(MediaDeviceInfo.prototype) : {}; } catch (_) { obj = {}; }
+    Object.defineProperties(obj, {
+      deviceId: { value: info.deviceId, enumerable: true },
+      groupId: { value: info.groupId, enumerable: true },
+      kind: { value: info.kind, enumerable: true },
+      label: { value: info.label, enumerable: true },
+      toJSON: {
+        value: markNative(function toJSON() {
+          return { deviceId: info.deviceId, groupId: info.groupId, kind: info.kind, label: info.label };
+        }, 'toJSON'),
+        enumerable: false
+      }
+    });
+    return obj;
+  }
+
+  try {
+    if (window.MediaDevices && MediaDevices.prototype && typeof MediaDevices.prototype.enumerateDevices === 'function') {
+      const wrappedEnumerateDevices = function enumerateDevices() {
+        return Promise.resolve([
+          makeDeviceInfo({ deviceId: '', groupId: '', kind: 'audioinput', label: '' }),
+          makeDeviceInfo({ deviceId: '', groupId: '', kind: 'videoinput', label: '' })
+        ]);
+      };
+      markNative(wrappedEnumerateDevices, 'enumerateDevices');
+      MediaDevices.prototype.enumerateDevices = wrappedEnumerateDevices;
+    }
+  } catch (_) {}
+
+  // ---------- WebGPU: обезличенная информация об адаптере ----------
+  try {
+    if (window.GPUAdapterInfo && GPUAdapterInfo.prototype) {
+      const gp = GPUAdapterInfo.prototype;
+      if ('vendor' in gp) spoofGetter(gp, 'vendor', 'kOSb');
+      if ('architecture' in gp) spoofGetter(gp, 'architecture', '');
+      if ('device' in gp) spoofGetter(gp, 'device', '');
+      if ('description' in gp) spoofGetter(gp, 'description', '');
+      if ('subgroupMinSize' in gp) spoofGetter(gp, 'subgroupMinSize', 4);
+      if ('subgroupMaxSize' in gp) spoofGetter(gp, 'subgroupMaxSize', 32);
+    }
+  } catch (_) {}
+
+  // ---------- User-Agent Client Hints: стандартные high-entropy значения ----------
+  try {
+    if (window.NavigatorUAData && NavigatorUAData.prototype && typeof NavigatorUAData.prototype.getHighEntropyValues === 'function') {
+      const origHighEntropy = NavigatorUAData.prototype.getHighEntropyValues;
+      const wrappedHighEntropy = function getHighEntropyValues(hints) {
+        const promise = origHighEntropy.call(this, hints);
+        if (!promise || typeof promise.then !== 'function') return promise;
+        return promise.then((values) => {
+          try {
+            const out = { ...values };
+            if ('platformVersion' in out) out.platformVersion = '10.0.0';
+            if ('uaFullVersion' in out) out.uaFullVersion = '120.0.0.0';
+            if ('fullVersionList' in out) out.fullVersionList = [{ brand: 'Chromium', version: '120.0.0.0' }];
+            if ('model' in out) out.model = '';
+            if ('architecture' in out) out.architecture = 'x86';
+            if ('bitness' in out) out.bitness = '64';
+            if ('wow64' in out) out.wow64 = false;
+            if ('formFactors' in out) out.formFactors = ['Desktop'];
+            return out;
+          } catch (_) {
+            return values;
+          }
+        });
+      };
+      markNative(wrappedHighEntropy, 'getHighEntropyValues');
+      NavigatorUAData.prototype.getHighEntropyValues = wrappedHighEntropy;
+    }
+  } catch (_) {}
+
+  // ---------- ClientRects: стабильный субпиксельный шум ----------
+  try {
+    const rectIds = new WeakMap();
+    let rectSeq = 1;
+    function rectId(obj) {
+      try {
+        let id = rectIds.get(obj);
+        if (!id) { id = rectSeq++; rectIds.set(obj, id); }
+        return id;
+      } catch (_) {
+        return 1;
+      }
+    }
+    function rectNoise(salt, lane) {
+      const h = hash32(seed ^ Math.imul(salt, 2654435761) ^ Math.imul(lane + 1, 2246822519));
+      return ((h & 0xffff) / 0xffff - 0.5) * 0.0008;
+    }
+    function makeNoisyRect(rect, salt) {
+      if (!rect) return rect;
+      const dx = rectNoise(salt, 0);
+      const dy = rectNoise(salt, 1);
+      const dw = rectNoise(salt, 2);
+      const dh = rectNoise(salt, 3);
+      const x = Number(rect.x) + dx;
+      const y = Number(rect.y) + dy;
+      const width = Math.max(0, Number(rect.width) + dw);
+      const height = Math.max(0, Number(rect.height) + dh);
+      try {
+        if (typeof window.DOMRect === 'function') return new DOMRect(x, y, width, height);
+      } catch (_) {}
+      return {
+        x, y, width, height,
+        top: y, left: x, right: x + width, bottom: y + height,
+        toJSON() { return { x, y, width, height, top: y, left: x, right: x + width, bottom: y + height }; }
+      };
+    }
+    function wrapRectMethod(proto, method, isList) {
+      if (!proto || typeof proto[method] !== 'function') return;
+      const orig = proto[method];
+      const wrapped = function () {
+        const res = orig.apply(this, arguments);
+        try {
+          const salt = rectId(this);
+          if (!isList) return makeNoisyRect(res, salt);
+          const out = [];
+          for (let i = 0; i < res.length; i++) out.push(makeNoisyRect(res[i], salt + i * 131));
+          Object.defineProperty(out, 'item', {
+            value: markNative(function item(i) { return this[Number(i)] || null; }, 'item'),
+            enumerable: false
+          });
+          return out;
+        } catch (_) {
+          return res;
+        }
+      };
+      markNative(wrapped, method);
+      proto[method] = wrapped;
+    }
+    if (window.Element && Element.prototype) {
+      wrapRectMethod(Element.prototype, 'getBoundingClientRect', false);
+      wrapRectMethod(Element.prototype, 'getClientRects', true);
+    }
+    if (window.Range && Range.prototype) {
+      wrapRectMethod(Range.prototype, 'getBoundingClientRect', false);
+      wrapRectMethod(Range.prototype, 'getClientRects', true);
     }
   } catch (_) {}
 })();

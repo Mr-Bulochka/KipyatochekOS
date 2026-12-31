@@ -1,0 +1,33 @@
+/* XPM */
+/* kOS — пиксельная иконка «anon» 24x24. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_anon[] = {
+"24 24 4 1",
+". c None",
+"K c #2a1d13",
+"t c #6b5a4a",
+"w c #f1e8dd",
+"........................",
+"........................",
+"........KKKKKKKKK.......",
+"......KKtttttttttK......",
+"......KKtttttttttK......",
+".....KttttttttttttKK....",
+"...KKtttttttttttttttK...",
+"...KKtttttttttttttttK...",
+"..KKKKKKKKKKKKKKKKKKKKK.",
+"........................",
+"........................",
+"..KKKKKKKKKKKKKKKKKKKKK.",
+"..KwwwwwwKK...KwwwwwwKK.",
+"..KwwwwwwKK...KwwwwwwKK.",
+"..KwwKKKwKK...KwwKKKwKK.",
+"..KwwKKKwKK...KwwKKKwKK.",
+"..KwwKKKwKK...KwwKKKwKK.",
+"..KwwwwwwKK...KwwwwwwKK.",
+"..KKKKKKKKK...KKKKKKKKK.",
+"..KKKKKKKKK...KKKKKKKKK.",
+"........................",
+"........................",
+"........................",
+"........................"
+};

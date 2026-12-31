@@ -1,0 +1,197 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — громкость: status / up / down / mute / set
+# ==============================================================================
+# Работает с первым доступным бэкендом: wpctl (PipeWire), pactl (PulseAudio),
+# amixer (ALSA). Если звука нет (например, QEMU -NoAudio) — честно сообщает
+# об этом и завершается с кодом 3, без падений.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-volume КОМАНДА [ЗНАЧЕНИЕ]
+
+Громкость основного аудиовыхода kOS.
+
+Команды:
+  status            текущая громкость и состояние mute (по умолчанию)
+  up [N]            увеличить на N% (по умолчанию 5)
+  down [N]          уменьшить на N% (по умолчанию 5)
+  mute [on|off|toggle]  переключить/задать mute (по умолчанию toggle)
+  set N             установить громкость N% (0..100)
+  -h, --help        эта справка
+
+Бэкенды: wpctl -> pactl -> amixer (что найдено и работает).
+В QEMU с -NoAudio устройств нет: команда вернёт код 3 и не упадёт.
+
+Коды возврата: 0 — успех; 2 — ошибка аргументов; 3 — звук недоступен;
+1 — не удалось применить значение.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+need_num() {
+    case "$1" in
+        ''|*[!0-9]*) die "ожидается целое число 0..100, получено: $1" 2 ;;
+    esac
+    [ "$1" -le 100 ] || die "значение вне диапазона 0..100: $1" 2
+}
+
+dec_num() {
+    _dn=$1
+    while [ -n "$_dn" ] && [ "${_dn#0}" != "$_dn" ]; do
+        _dn=${_dn#0}
+    done
+    [ -n "$_dn" ] || _dn=0
+    printf '%s' "$_dn"
+}
+
+SINK="@DEFAULT_AUDIO_SINK@"
+DEFAULT_SINK="@DEFAULT_SINK@"
+
+detect_backend() {
+    if command -v wpctl >/dev/null 2>&1 && wpctl get-volume "$SINK" >/dev/null 2>&1; then
+        printf 'wpctl\n'; return 0
+    fi
+    if command -v pactl >/dev/null 2>&1 && pactl get-sink-volume "$DEFAULT_SINK" >/dev/null 2>&1; then
+        printf 'pactl\n'; return 0
+    fi
+    if command -v amixer >/dev/null 2>&1 && amixer -M get Master >/dev/null 2>&1; then
+        printf 'amixer\n'; return 0
+    fi
+    return 1
+}
+
+# Возвращает "ГРОМКОСТЬ MUTE(0/1)" в глобальные VOL, MUTED.
+read_state() {
+    b=$1
+    case "$b" in
+        wpctl)
+            line=$(wpctl get-volume "$SINK" 2>/dev/null) || return 1
+            VOL=$(printf '%s\n' "$line" | awk '{v=$2*100; printf "%d", v+0.5}')
+            case "$line" in *MUTED*) MUTED=1 ;; *) MUTED=0 ;; esac
+            ;;
+        pactl)
+            line=$(pactl get-sink-volume "$DEFAULT_SINK" 2>/dev/null | head -n 1) || return 1
+            VOL=$(printf '%s\n' "$line" | awk '{ if (match($0, /[0-9]+%/)) { s=substr($0, RSTART, RLENGTH-1); print s } }')
+            [ -n "$VOL" ] || return 1
+            m=$(pactl get-sink-mute "$DEFAULT_SINK" 2>/dev/null | awk '{print $2}')
+            case "$m" in yes|on|1) MUTED=1 ;; *) MUTED=0 ;; esac
+            ;;
+        amixer)
+            line=$(amixer -M get Master 2>/dev/null) || return 1
+            VOL=$(printf '%s\n' "$line" | awk '{ if (match($0, /\[[0-9]+%\]/)) { s=substr($0, RSTART+1, RLENGTH-2); print s; exit } }')
+            [ -n "$VOL" ] || return 1
+            case "$line" in *'[off]'*) MUTED=1 ;; *) MUTED=0 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+apply_volume() { # $1 backend, $2 percent
+    b=$1; p=$2
+    case "$b" in
+        wpctl) wpctl set-volume "$SINK" "${p}%" >/dev/null 2>&1 ;;
+        pactl) pactl set-sink-volume "$DEFAULT_SINK" "${p}%" >/dev/null 2>&1 ;;
+        amixer) amixer -M -q sset Master "${p}%" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+apply_mute() { # $1 backend, $2 on|off|toggle
+    b=$1; m=$2
+    case "$b" in
+        wpctl)
+            case "$m" in on|1) state=1 ;; off|0) state=0 ;; *) state=toggle ;; esac
+            wpctl set-mute "$SINK" "$state" >/dev/null 2>&1
+            ;;
+        pactl)
+            case "$m" in on|1) state=1 ;; off|0) state=0 ;; *) state=toggle ;; esac
+            pactl set-sink-mute "$DEFAULT_SINK" "$state" >/dev/null 2>&1
+            ;;
+        amixer)
+            case "$m" in on|1) state=unmute ;; off|0) state=mute ;; *) state=toggle ;; esac
+            amixer -q sset Master "$state" >/dev/null 2>&1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a kOS -t 1500 -h int:value:"$1" -h string:x-canonical-private-synchronous:kos-volume "Громкость" "$2" >/dev/null 2>&1 || :
+    fi
+}
+
+show_volume() { # $1 percent, $2 muted, $3 prefix
+    if [ "$2" -eq 1 ]; then
+        printf '%s%s%% (без звука)\n' "${3:-}" "$1"
+        notify "$1" "Без звука · ${1}%"
+    else
+        printf '%s%s%%\n' "${3:-}" "$1"
+        notify "$1" "${1}%"
+    fi
+}
+
+REQ=status
+A=0
+if [ $# -ge 1 ]; then
+    case "$1" in
+        -h|--help|help) usage; exit 0 ;;
+        status|info) REQ=status; A=${2:-} ;;
+        up|raise|+) REQ=up; A=${2:-5} ;;
+        down|lower|-) REQ=down; A=${2:-5} ;;
+        set) REQ=set; A=${2:-} ;;
+        mute|m) REQ=mute; A=${2:-toggle} ;;
+        *) die "неизвестная команда: $1 (см. --help)" 2 ;;
+    esac
+fi
+
+case "$REQ" in
+    up|down|set) need_num "$A"; A=$(dec_num "$A") ;;
+esac
+if [ "$REQ" = mute ]; then
+    case "$A" in on|off|toggle|1|0) : ;; *) die "mute: ожидается on, off или toggle (получено: $A)" 2 ;; esac
+fi
+
+BACKEND=$(detect_backend) || {
+    die "звук недоступен: нет работающего микшера (wpctl/pactl/amixer) или аудиоустройства. В QEMU с -NoAudio это ожидаемо." 3
+}
+
+case "$REQ" in
+    status)
+        read_state "$BACKEND" || die "не удалось прочитать состояние звука ($BACKEND)" 3
+        if [ "$MUTED" -eq 1 ]; then
+            printf '%s%% muted\n' "$VOL"
+        else
+            printf '%s%%\n' "$VOL"
+        fi
+        ;;
+    up|down|set)
+        read_state "$BACKEND" || die "не удалось прочитать текущую громкость ($BACKEND)" 3
+        case "$REQ" in
+            set) new=$A ;;
+            up) new=$((VOL + A)) ;;
+            down) new=$((VOL - A)) ;;
+        esac
+        [ "$new" -gt 100 ] && new=100
+        [ "$new" -lt 0 ] && new=0
+        apply_volume "$BACKEND" "$new" || die "не удалось установить громкость через $BACKEND" 1
+        read_state "$BACKEND" || die "не удалось перечитать громкость ($BACKEND)" 1
+        show_volume "$VOL" "$MUTED" ""
+        ;;
+    mute)
+        apply_mute "$BACKEND" "$A" || die "не удалось переключить mute через $BACKEND" 1
+        read_state "$BACKEND" || die "не удалось прочитать состояние звука ($BACKEND)" 1
+        if [ "$MUTED" -eq 1 ]; then
+            show_volume "$VOL" 1 ""
+        else
+            show_volume "$VOL" 0 ""
+        fi
+        ;;
+esac

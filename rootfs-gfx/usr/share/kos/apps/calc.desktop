@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Счёт
+Exec=/usr/bin/kos-term -e /usr/bin/kos-calc
+Icon=calc
+Category=Офис
+Workspace=6:sys

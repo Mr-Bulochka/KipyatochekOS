@@ -133,7 +133,8 @@ python build/gen_ui_assets.py
 
 - `Super+Return` — терминал, `Super+B` — браузер, `Super+E` — файлы,
   `Super+M` — музыка, `Super+S` — монитор, `Super+G` — игры;
-- `Super+Space` — меню разделов, `Super+Q` — закрыть окно;
+- `Super+Space` — меню разделов, `Super+Q` — закрыть окно, `Super+D` —
+  вернуться на рабочий стол (`1:home`);
 - `Super+1..7` — рабочие столы, `Super+Shift+1..7` — перенести окно;
 - `Super+ЛКМ` — перетащить окно, `Super+ПКМ` — изменить размер.
 
@@ -147,7 +148,9 @@ bindsym $mod+x exec /usr/bin/моя-программа
 
 - `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Space`: плавающее окно foot
   (`app_id kos-menu`), иконки Nerd Font, пункты `1`..`9`, `0` — выход,
-  `q` — закрыть. Открывает и закрывает его `kos-menu-toggle`.
+  `q` — закрыть. Второе меню (`0` — «Назад») открывает магазин, безопасность,
+  анонимность, пентест, обновления, заметки, калькулятор, приветствие и
+  бэкапы. Открывает и закрывает меню `kos-menu-toggle`.
 - `rootfs-gfx/etc/kos/templates/waybar/sidebar.json` и `sidebar.css` — левый
   сайдбар (Дом, Терминал, Файлы, Браузер, Настройки, Корзина; «Косынка» и
   Doom появляются, когда включены пасхалки). Он всегда на экране и не
@@ -164,11 +167,12 @@ bindsym $mod+x exec /usr/bin/моя-программа
 ## Настройки и календарь
 
 - `rootfs-gfx/usr/bin/kos-settings` — текстовые настройки (TUI в терминале):
-  `[1] тема и день/ночь`, `[2] пресеты`, `[3] система`, `[4] нижняя полоса`,
-  `[5] секретный раздел`, `[6] Косынка` (после `k`) и `[7] установить kOS на
-  диск`. Открываются из меню (пункт 8), из сайдбара и дока (кнопка
-  «Настройки») или командой `kos-settings`; `kos-settings --theme` (и
-  `kos-theme`) сразу открывает раздел темы.
+  тема и день/ночь, экран и доступность, звук, сеть, пользователи,
+  приложения, обновления, безопасность, пресеты, система, нижняя полоса,
+  установка kOS на диск и секретный раздел. Открываются из меню (пункт 8),
+  из сайдбара и дока (кнопка «Настройки») или командой `kos-settings`;
+  `kos-settings --theme` (и `kos-theme`) сразу открывает раздел темы,
+  `kos-settings --status` печатает краткую сводку.
 - `rootfs-gfx/usr/bin/kos-cal` — текстовый календарь в окне foot
   (`app_id kos-cal`): русский месяц, сетка Пн–Вс и подсветка сегодняшнего
   дня; позицию окна задаёт `kos-arrange-once`.
@@ -176,20 +180,31 @@ bindsym $mod+x exec /usr/bin/моя-программа
 Оба скрипта читают палитру из `/run/kos/theme.env` и перерисовываются при
 смене темы.
 
-## Экспериментальный пиксельный слой и ярлыки
+## Ярлыки рабочего стола и пиксельный слой
 
-В репозитории остаются наработки пиксельных приложений и ярлыков рабочего
-стола и таскбара, не включённые в стандартный интерфейс по умолчанию. Sway
-не запускает `kos-desktop`, а меню, настройки и календарь по умолчанию —
-терминальные скрипты выше.
+Полоса ярлыков рабочего стола активна в стандартном интерфейсе: Sway
+запускает `kos-desktop --band` (537x190 в (160,40) на `1:home`), а
+`kos-arrange-once` ставит её, не перекрывая сайдбар. Позиции ярлыков полосы
+хранятся отдельно в `/persist/kos-desktop-band.conf` (без `/persist` — в
+`/run/kos/kos-desktop-band.conf`), а не в `/persist/kos-desktop.conf` полного
+режима. Без конфига ярлыков в полосе десять приложений по умолчанию:
+`app:term`, `app:files`, `app:web`, `app:store`, `app:security`,
+`app:settings`, `app:music`, `app:monitor`, `app:notes`, `app:calc`. Меню,
+настройки и календарь по-прежнему
+терминальные (`kos-menu`, `kos-settings`, `kos-cal`), нижний док — Waybar;
+полный режим `kos-desktop` и пиксельные `kos-settings-pixel`/`kos-cal-pixel`
+в стандартном интерфейсе не запускаются.
 
-- **Пиксельные приложения на Rust + SDL2.** Исходники —
-  `rust/kos-desktop/`, `rust/kos-menu/`, `rust/kos-cal/`,
-  `rust/kos-settings/`; сборка — `python rust/build-desktop.py`,
-  `rust/build-menu.py`, `rust/build-cal.py`, `rust/build-settings.py`
-  (нужны `rustc` с целью `x86_64-unknown-linux-musl` и пакеты в
-  `build/pkgs`). Готовые бинарники `kos-desktop`, `kos-settings-pixel`,
-  `kos-cal-pixel` лежат в `rootfs-gfx/usr/bin/`, пиксельные иконки — в
+- **Приложения на Rust + SDL2.** Исходники — `rust/kos-desktop/`,
+  `rust/kos-menu/`, `rust/kos-cal/`, `rust/kos-settings/`,
+  `rust/kos-files-gui/`, `rust/kos-installer/`; сборка —
+  `python rust/build-desktop.py`, `rust/build-menu.py`,
+  `rust/build-cal.py`, `rust/build-settings.py`,
+  `rust/build-files-gui.py`, `rust/build-installer.py` (нужны `rustc` с
+  целью `x86_64-unknown-linux-musl` и пакеты в `build/pkgs`). Готовые
+  бинарники `kos-desktop`, `kos-settings-pixel`, `kos-cal-pixel`,
+  `kos-files-gui`, `kos-installer-gui` лежат в `rootfs-gfx/usr/bin/`,
+  пиксельные иконки — в
   `rootfs-gfx/usr/share/kos/icons/`, шрифт «kOS Pixel» — в
   `rootfs-gfx/usr/share/fonts/kos/kos-pixel.ttf`. Генераторы —
   `build/gen_pixel_icons.py` и `build/gen_pixel_font.py` (второму нужен
@@ -204,9 +219,18 @@ bindsym $mod+x exec /usr/bin/моя-программа
   `/persist/kos-desktop.conf` (`app:term=184,64`). Команды:
   `kos shortcut list|get|add|remove|toggle|reset` (то же самое у
   `kos-shortcuts`), запуск — `kos-launch <id>` и `kos-open <путь>`.
+  `kos-shortcuts render` собирает нижний таскбар `bottom.json`/`bottom.css`
+  по конфигу, если нужен динамический док вместо фиксированного шаблона.
+- **Файловый менеджер `kos-files-gui`.** Запускается по `Super+E` и из
+  меню; окно 960x600, слева места (Дом, `/persist`, `/disk`, `/run/kos`,
+  `/etc/kos`, `/usr/share/kos`, корень, Корзина), справа список файлов;
+  двойной клик открывает папку или файл через `kos-open`, F2 — переименовать,
+  Delete — в корзину с подтверждением, Ctrl+Shift+N — новая папка,
+  Ctrl+C/Ctrl+V — копировать/вставить, скрытые файлы — по переключателю.
 
-Эти файлы и команды остаются рабочими, но по умолчанию стандартный интерфейс
-их не вызывает.
+Свои приложения добавляйте файлом `.desktop` в
+`rootfs-gfx/usr/share/kos/apps/` (поля `Name`, `Exec`, `Icon`, `Category`,
+`Workspace`, `Hidden`, `Requires`).
 
 ## Пресеты и текстовый режим
 
@@ -234,6 +258,10 @@ kos selftest
 - **Doom (1993)** — Настройки → «секретный раздел (не нажимать)» → код из
   пяти букв (кто играл в Doom, тот помнит). После включения в сайдбаре
   появляется пиксельный Doomguy. Исходник — `games/doom/`.
+- **Терминальные игры:** `kos-mines`, `kos-2048`, `kos-sudoku` — лёгкие
+  игры на POSIX sh, запускаются из терминала; рекорды хранятся в
+  `/persist/kos-mines.best`, `/persist/kos-2048.best`. Справка —
+  `/usr/share/kos/games/README.md`.
 
 ## Браузер kOSb
 
@@ -246,16 +274,76 @@ kos selftest
 фингерпринтинга, запрет Referer и очистка данных при выходе. Подробности и
 честные ограничения — в `kosb/README.md`.
 
+Профиль браузера постоянный: `/persist/kosb-profile` (права 700/600), без
+`/persist` — `/run/kos/kosb-profile`; загрузки — в `/persist/Downloads`
+(или `/run/kos/Downloads`). Политики Chromium лежат в
+`rootfs-gfx/etc/chromium/policies/managed/kosb.json` (без входа в аккаунт и
+телеметрии, DuckDuckGo по умолчанию, каталог загрузок и т. д.), ассоциации
+браузера по умолчанию для `http`, `https`, `text/html` и PDF — в
+`rootfs-gfx/etc/xdg/mimeapps.list` (`kosb.desktop`). Свои правила
+блокировки — `rootfs-gfx/etc/kosb/extension/rules/*.json`.
+
+## Магазин, обновления и резервные копии
+
+- **Магазин приложений** — `kos-store`: TUI-каталог пакетов по разделам
+  (Браузеры, Игры, Утилиты, Сеть, Разработка, Мультимедиа), установка и
+  удаление через `apk`. Неинтерактивно: `kos-store --list`, `--search`,
+  `--install <пакет> --yes`, `--remove`, `--update`, `--status`. Обёртка над
+  `apk` для терминала — `kos-pkg` (`search`, `info`, `install`, `remove`,
+  `update`, `upgrade`, `list`, `clean`). Пакеты ставятся в образ: в
+  live-режиме изменения живут до перезагрузки.
+- **Свой APK-репозиторий** лежит в `/usr/share/kos/repo` и подключён в
+  `/etc/apk/repositories`; его ключ — `/etc/apk/keys/kos@kipyatochek.rsa.pub`.
+  Пересобирает репозиторий `python build/kos_repo.py` (пакеты `kos-tools`,
+  `kos-games`, `kos-docs` и метапакет `kos-meta`).
+- **Центр обновлений** — `kos-update`: `check` (apk update и список),
+  `apply [--yes]` (apk upgrade), `status`, `log [N]`, `rollback` (откат
+  конфигов через `kos-backup`). История пишется в `/persist/kos-update.log`
+  (без `/persist` — в `/run/kos/kos-update.log`).
+- **Резервные копии** — `kos-backup`: `backup`, `list`,
+  `restore <файл> [--yes]`, `prune [N]` (по умолчанию оставить 5), `status`.
+  Архивы конфигов `/persist` лежат в `/persist/backups/kos-backup-*.tar.gz`
+  с правами 600 (без `/persist` — в `/run/kos/backups`).
+- **Восстановление** — `kos-recover`: `status`, `check`, `restore [архив]`,
+  `reset-config`, `fix-persist`, `hints`; запускается и из второго меню
+  («Спасение»).
+- **Приветствие** — `kos-welcome`: меню первого запуска (тема, часовой
+  пояс, магазин, обновления, бэкапы, безопасность, настройки,
+  документация), флаг «больше не показывать» — `/persist/kos-welcome.done`,
+  автозапуск — `kos-welcome --if-needed`.
+
+## Пользователи, доступность и блокировка экрана
+
+- **Пользователи** — `kos-users`: `list`, `groups [имя]`, `add`, `del`,
+  `passwd`, `lock`, `unlock`, `backup`, `restore`. Системные пользователи
+  (UID < 1000) защищены, при наличии `/persist` копии
+  `passwd`/`shadow`/`group`/`gshadow` сохраняются в `/persist/users`.
+- **Доступность** — `kos-accessibility`: `on`/`off`, `large-font`,
+  `high-contrast`, `reduce-motion`, `apply`, `magnifier` (честно
+  недоступна), `speak [текст]` через espeak/espeak-ng. Настройки —
+  `/persist/kos-accessibility.conf` (по умолчанию всё выключено, значения
+  в `/etc/kos/accessibility.conf`); крупный шрифт и контраст применяются к
+  конфигам foot в `/run/kos/foot`.
+- **Экран блокировки** — `kos-screenlock`: `lock` (swaylock, fallback —
+  TUI), `idle` (swayidle), `status`, `set-password`/`clear-password`
+  (делегирует `kos-lock`), `pam-auth`. `Super+L` и автозапуск `swayidle`
+  подключены в `/etc/kos/sway/lock.conf`. Настройки — `/etc/kos/screenlock.conf`
+  и `/persist/kos-screenlock.conf`: `idle_timeout=600` (0 — выключить
+  автоблокировку), `login_lock=0` (1 — блокировать при старте сессии).
+
 ## Установка на диск и независимая загрузка
 
 ```
 kos install
 ```
 
-Или в настройках (`kos-settings`) выбери пункт `[7] установить kOS на диск`.
-Установщик покажет диски, спросит подтверждение, разметит диск (FAT32),
-скопирует ядро и систему, поставит загрузчик (BIOS и UEFI) и перенесёт
-настройки из `/persist`. Можно сразу указать диск: `kos install --disk /dev/vda`.
+Или графический установщик `kos-installer-gui` (Rust + SDL2, окно 760x520,
+запускается из меню пунктом 9 и ярлыком `install.desktop`; вызывает
+`kos-install`, лог — `/run/kos/kos-install.log`). В настройках
+(`kos-settings`) тоже есть раздел установки. Установщик покажет диски,
+спросит подтверждение, разметит диск (FAT32), скопирует ядро и систему,
+поставит загрузчик (BIOS и UEFI) и перенесёт настройки из `/persist`. Можно
+сразу указать диск: `kos install --disk /dev/vda`.
 
 После установки система грузится сама: на разделе `KOSBOOT` лежат syslinux,
 ядро `/boot/vmlinuz` и `/boot/initrd.gz`, а на `KOSDATA` — `/persist`.
@@ -275,6 +363,66 @@ alpha, версия берётся из `VERSION`): в `build/out` появят�
 Порядок сборки, проверки контрольных сумм и публикации релиза — в
 `docs/release.md`.
 
+## Безопасность, анонимность и пентест
+
+Политика безопасности и фаервола — обычные текстовые конфиги:
+
+- `/etc/kos/security.conf` — автозапуск фаервола, пути к правилам и паролю
+  блокировки, профиль браузера, минимальная длина пароля;
+- `/etc/kos/firewall.conf` — правила (`enabled`, `allow_tcp`, `allow_udp`,
+  `allow_icmp`); изменения сохраняются в `/persist/kos-firewall.conf`
+  (он перекрывает `/etc/kos/firewall.conf`);
+- `/etc/sysctl.d/99-kos.conf` — харденинг ядра и сети, применяется при
+  загрузке и командой `kos security sysctl`;
+- `/etc/kos/anonymity/torrc` и `proxychains.conf` — шаблоны для `kos-anon`;
+- `/persist/kos-lock.conf` — хэш пароля блокировки (600, создаёт
+  `kos-lock set-password`, по умолчанию пароля нет);
+- `/persist/kos-vault.enc` (или `~/.kos-vault`) — зашифрованное хранилище
+  `kos-vault`.
+
+Команды:
+
+```
+kos security status | audit | firewall --help | lock --help | sysctl
+kos-firewall status | on | off | restart | rules | set allow_tcp 22
+kos-lock set-password | lock | clear-password | status
+kos-anon status | check | proxy on | dns doh cloudflare | killswitch on
+kos-vault init | add <имя> | get <имя>
+kos-wipe <файл>            # затереть и удалить
+kos-passgen -l 24 -s -e    # пароль
+```
+
+Пентест и форензика (только свои системы, стенд `kos-lab` или цели с
+письменным разрешением): `kos-pentest`, `kos-recon <цель>`,
+`kos-lab start|status|stop|tasks`, `kos-netcheck`, `kos-hash`, `kos-strings`,
+`kos-hexdump`, `kos-forensics`, `kos-passaudit`, `kos-encrypt`/`kos-decrypt`.
+Справки — `/usr/share/kos/pentest/README.md` и
+`/usr/share/kos/tools/README.md`.
+
+## Приложения, игры и медиа
+
+- Продуктивность: `kos-notes`, `kos-calc`, `kos-todo`, `kos-timer` —
+  данные в `/persist` (без него — в `/run/kos`).
+- Медиа: `kos-screenshot`, `kos-clip`, `kos-volume`, `kos-brightness`,
+  `kos-color`, `kos-fonts`.
+- Файлы: `kos-files-gui` — графический менеджер, `kos-files` — терминальный.
+- Терминальные игры: `kos-mines`, `kos-2048`, `kos-sudoku` (рекорды в
+  `/persist`, `--selftest`); справка — `/usr/share/kos/games/README.md`.
+- Исходники `games/` (solitaire, doom) и `rust/` (kos-fetch, kos-snake,
+  kos-desktop и другие) — рядом в репозитории.
+
+## Лицензии и исходники
+
+- `LICENSE` — лицензия самого kOS (PolyForm Noncommercial 1.0.0).
+- `THIRD_PARTY_NOTICES.md` — перечень пакетов Alpine в образе с версиями,
+  лицензиями, `origin` и коммитом `aports`; генерируется
+  `python build/gen_third_party.py` по `build/pkgs/*.apk`.
+- `SOURCE_OFFER.md` — письменное предложение исходников для компонентов
+  GPL/LGPL/AGPL.
+- `licenses/` — канонические тексты лицензий; в образе всё это лежит в
+  `/usr/share/doc/kos/` (`LICENSE`, `THIRD_PARTY_NOTICES.md`,
+  `SOURCE_OFFER.md`, `licenses/`).
+
 ## Своё ядро
 
 В папке `kernel/` — отдельное экспериментальное ядро на Rust: свой shell
@@ -287,9 +435,11 @@ VBE-фреймбуфер 1024x768x32, шрифт 8x16 с кириллицей, �
 RTC, окно-терминал 80x25, PS/2-мышь и переключение в текст по `F1`/`text`.
 В milestone 10 добавлены copy-on-write `fork`, demand-zero страницы для
 `brk`/`mmap`, системный вызов `mprotect` и демо-программы `cowdemo`,
-`protdemo`, `demanddemo`; версия ядра — `0.10`. Сейчас ядро прошло
-milestone 10, работа над следующими вехами продолжается;
-планы и текущее состояние — в `kernel/README.md` (раздел «Что дальше»).
+`protdemo`, `demanddemo`. В milestone 11 появились пользовательские сокеты
+(`socket`/`bind`/`listen`/`accept`/`connect`/`send`/`recv`/`sendto`/
+`recvfrom`/`shutdown`), TCP-сервер и несколько соединений, UDP, loopback
+(работает и без NIC), демо `tcpdemo`, `udpdemo`, `tcpclient`; версия ядра —
+`0.11`. Текущее состояние и ограничения — в `kernel/README.md`.
 Собрать и запустить:
 
 ```

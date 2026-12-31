@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Обновления
+Exec=/usr/bin/kos-term -e /usr/bin/kos-update
+Icon=update
+Category=Система
+Workspace=6:sys

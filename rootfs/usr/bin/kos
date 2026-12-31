@@ -109,6 +109,7 @@ kOS — команды
   kos update                  обновить систему
   kos persist                 состояние постоянного диска
   kos selftest                самопроверка (диск, тема, графика)
+  kos security [cmd]          центр безопасности (статус, аудит, фаервол, блокировка)
   kos reboot | kos poweroff   перезагрузка / выключение
   kos coffee                  ASCII-чашка
   kos secret                  маленькая пасхалка
@@ -333,6 +334,14 @@ EOF
             /usr/bin/kos-selftest
         else
             echo "kos-selftest недоступен в этой сборке" >&2
+            exit 127
+        fi
+        ;;
+    security)
+        if [ -x /usr/bin/kos-security ]; then
+            exec /usr/bin/kos-security "$@"
+        else
+            echo "kos-security недоступен в этой сборке (нужен alpha/beta-образ)" >&2
             exit 127
         fi
         ;;

@@ -1,0 +1,592 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — фаервол: nftables / iptables / честный fallback
+# ==============================================================================
+# Политика по умолчанию: входящие запрещены, кроме loopback, established/related,
+# DHCP-ответов (67 -> 68), ICMPv6 neighbor discovery, ICMP echo (настраивается)
+# и явно разрешённых портов. Исходящие соединения разрешены — DHCP, DNS, HTTPS
+# и сеть QEMU работают.
+#
+# Команды:
+#   kos-firewall status          состояние и правила
+#   kos-firewall on|enable       включить (сохраняется в /persist)
+#   kos-firewall off|disable     выключить
+#   kos-firewall restart         перезапустить
+#   kos-firewall boot            применить при загрузке (если включён)
+#   kos-firewall rules           показать конфиг правил
+#   kos-firewall set <k> <v>     изменить правило (allow_tcp, allow_udp,
+#                                allow_icmp, enabled)
+#   kos-firewall active          код 0, если правила реально применены ядром
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+umask 077
+
+KOS_SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
+DEFAULT_CONF="${KOS_FIREWALL_CONF:-/etc/kos/firewall.conf}"
+PERSIST_CONF="${KOS_FIREWALL_PERSIST:-/persist/kos-firewall.conf}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+LOG="${KOS_FIREWALL_LOG:-$RUN_DIR/firewall.log}"
+
+conf_enabled=1
+conf_tcp=""
+conf_udp=""
+conf_icmp=1
+tcp_ports=""
+udp_ports=""
+
+trim() {
+    s="$1"
+    while :; do
+        case "$s" in
+            ' '*|'	'*) s=${s#?} ;;
+            *' '|*'	') s=${s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$s"
+}
+
+log_line() {
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------------------
+# Конфигурация.
+# ------------------------------------------------------------------------------
+load_conf_file() {
+    f="$1"
+    [ -f "$f" ] || return 0
+    cr=$(printf '\r')
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+        k="${k%"$cr"}"
+        k=$(trim "$k")
+        case "$k" in
+            ''|'#'*) continue ;;
+            enabled|allow_tcp|allow_udp|allow_icmp) ;;
+            *) continue ;;
+        esac
+        v="${v%"$cr"}"
+        v="${v%%#*}"
+        v=$(trim "$v")
+        case "$k" in
+            enabled)
+                case "$v" in 0|1) conf_enabled="$v" ;; esac
+                ;;
+            allow_tcp) conf_tcp="$v" ;;
+            allow_udp) conf_udp="$v" ;;
+            allow_icmp)
+                case "$v" in 0|1) conf_icmp="$v" ;; esac
+                ;;
+        esac
+    done < "$f"
+}
+
+valid_port() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 5 ] || return 1
+    [ "$1" -ge 1 ] 2>/dev/null || return 1
+    [ "$1" -le 65535 ] 2>/dev/null || return 1
+    return 0
+}
+
+normalize_ports() {
+    tcp_ports=""
+    udp_ports=""
+    for p in $(printf '%s' "$conf_tcp" | tr ',' ' '); do
+        valid_port "$p" && tcp_ports="$tcp_ports $p"
+    done
+    for p in $(printf '%s' "$conf_udp" | tr ',' ' '); do
+        valid_port "$p" && udp_ports="$udp_ports $p"
+    done
+    tcp_ports=$(trim "$tcp_ports")
+    udp_ports=$(trim "$udp_ports")
+}
+
+load_config() {
+    conf_enabled=1
+    conf_tcp=""
+    conf_udp=""
+    conf_icmp=1
+    load_conf_file "$DEFAULT_CONF"
+    [ "$PERSIST_CONF" = "$DEFAULT_CONF" ] || load_conf_file "$PERSIST_CONF"
+    normalize_ports
+}
+
+is_persist_mounted() {
+    [ -d /persist ] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q /persist 2>/dev/null && return 0
+    fi
+    grep -q ' /persist ' /proc/mounts 2>/dev/null
+}
+
+effective_conf_file() {
+    if is_persist_mounted; then
+        printf '%s\n' "$PERSIST_CONF"
+    else
+        printf '%s\n' "$DEFAULT_CONF"
+    fi
+}
+
+update_conf_key() {
+    key="$1"
+    val="$2"
+    file=$(effective_conf_file)
+    if [ "$file" = "$PERSIST_CONF" ] && [ ! -f "$file" ] && [ -f "$DEFAULT_CONF" ]; then
+        cp "$DEFAULT_CONF" "$file" 2>/dev/null || true
+    fi
+    dir=${file%/*}
+    [ "$dir" = "$file" ] && dir="."
+    mkdir -p "$dir" 2>/dev/null || true
+    tmp="${file}.tmp.$$"
+    : > "$tmp" 2>/dev/null || return 1
+    if [ -f "$file" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                "$key="*) printf '%s=%s\n' "$key" "$val" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$file" > "$tmp"
+    fi
+    grep -q "^$key=" "$tmp" 2>/dev/null || printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    chmod 600 "$tmp" 2>/dev/null || true
+    mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$file" 2>/dev/null || true
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Бэкенды: nftables, iptables (nft/legacy), fallback.
+# ------------------------------------------------------------------------------
+load_modules() {
+    command -v modprobe >/dev/null 2>&1 || return 0
+    for m in nf_tables nft_compat nft_ct nft_nat nf_conntrack nf_defrag_ipv4 nf_defrag_ipv6 xt_conntrack xt_state; do
+        modprobe -q "$m" 2>/dev/null || true
+    done
+}
+
+iptables_cmd() {
+    if command -v iptables-nft >/dev/null 2>&1 && iptables-nft -w -L -n >/dev/null 2>&1; then
+        printf 'iptables-nft'
+    elif command -v iptables >/dev/null 2>&1 && iptables -w -L -n >/dev/null 2>&1; then
+        printf 'iptables'
+    fi
+}
+
+ip6tables_cmd() {
+    if command -v ip6tables-nft >/dev/null 2>&1 && ip6tables-nft -w -L -n >/dev/null 2>&1; then
+        printf 'ip6tables-nft'
+    elif command -v ip6tables >/dev/null 2>&1 && ip6tables -w -L -n >/dev/null 2>&1; then
+        printf 'ip6tables'
+    fi
+}
+
+iptables_available() {
+    [ -n "$(iptables_cmd 2>/dev/null)" ]
+}
+
+detect_backend() {
+    forced="${KOS_FIREWALL_BACKEND:-auto}"
+    case "$forced" in
+        nft|iptables|fallback)
+            printf '%s\n' "$forced"
+            return 0
+            ;;
+    esac
+    load_modules
+    if command -v nft >/dev/null 2>&1 && nft list tables >/dev/null 2>&1; then
+        printf 'nft\n'
+        return 0
+    fi
+    if iptables_available; then
+        printf 'iptables\n'
+        return 0
+    fi
+    printf 'fallback\n'
+}
+
+nft_active() {
+    command -v nft >/dev/null 2>&1 || return 1
+    nft list table inet kos_fw >/dev/null 2>&1
+}
+
+iptables_active() {
+    cmd=$(iptables_cmd 2>/dev/null)
+    [ -n "$cmd" ] || return 1
+    "$cmd" -w -C INPUT -j KOS_INPUT >/dev/null 2>&1
+}
+
+detect_active() {
+    if nft_active; then
+        printf 'nft\n'
+        return 0
+    fi
+    if iptables_active; then
+        printf 'iptables\n'
+        return 0
+    fi
+    return 1
+}
+
+remove_nft() {
+    command -v nft >/dev/null 2>&1 || return 0
+    if nft list table inet kos_fw >/dev/null 2>&1; then
+        nft delete table inet kos_fw >/dev/null 2>&1 || true
+    fi
+}
+
+remove_iptables() {
+    for cmd in iptables-nft iptables ip6tables-nft ip6tables; do
+        command -v "$cmd" >/dev/null 2>&1 || continue
+        "$cmd" -w -D INPUT -j KOS_INPUT >/dev/null 2>&1 || true
+        "$cmd" -w -F KOS_INPUT >/dev/null 2>&1 || true
+        "$cmd" -w -X KOS_INPUT >/dev/null 2>&1 || true
+    done
+}
+
+apply_nft() {
+    command -v nft >/dev/null 2>&1 || return 1
+    script_file=$(mktemp "${TMPDIR:-/tmp}/kos-fw.XXXXXX") || return 1
+    {
+        printf 'table inet kos_fw\n'
+        printf 'delete table inet kos_fw\n'
+        printf 'table inet kos_fw {\n'
+        printf '    chain input {\n'
+        printf '        type filter hook input priority 0; policy drop;\n'
+        printf '        iifname "lo" accept\n'
+        printf '        ct state established,related accept\n'
+        printf '        ct state invalid drop\n'
+        printf '        udp sport 67 udp dport 68 accept\n'
+        printf '        udp dport 546 accept\n'
+        if [ "$conf_icmp" = "1" ]; then
+            printf '        icmp type echo-request accept\n'
+        fi
+        printf '        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept\n'
+        for p in $tcp_ports; do
+            printf '        tcp dport %s accept\n' "$p"
+        done
+        for p in $udp_ports; do
+            printf '        udp dport %s accept\n' "$p"
+        done
+        printf '        counter drop\n'
+        printf '    }\n'
+        printf '    chain output {\n'
+        printf '        type filter hook output priority 0; policy accept;\n'
+        printf '    }\n'
+        printf '}\n'
+    } > "$script_file"
+    out=$(nft -f "$script_file" 2>&1)
+    rc=$?
+    rm -f "$script_file"
+    if [ "$rc" -ne 0 ]; then
+        log_line "nft: $out"
+    fi
+    return "$rc"
+}
+
+apply_iptables() {
+    cmd=$(iptables_cmd 2>/dev/null)
+    [ -n "$cmd" ] || return 1
+
+    apply_family() {
+        c="$1"
+        fam="$2"
+        "$c" -w -N KOS_INPUT 2>/dev/null || true
+        "$c" -w -F KOS_INPUT 2>/dev/null || return 1
+        "$c" -w -A KOS_INPUT -i lo -j ACCEPT || return 1
+        "$c" -w -A KOS_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+        "$c" -w -A KOS_INPUT -m conntrack --ctstate INVALID -j DROP || return 1
+        if [ "$fam" = "v4" ]; then
+            "$c" -w -A KOS_INPUT -p udp --sport 67 --dport 68 -j ACCEPT || return 1
+            if [ "$conf_icmp" = "1" ]; then
+                "$c" -w -A KOS_INPUT -p icmp --icmp-type 8 -j ACCEPT || return 1
+            fi
+        else
+            "$c" -w -A KOS_INPUT -p udp --dport 546 -j ACCEPT || return 1
+            for t in 1 2 3 4 133 134 135 136; do
+                "$c" -w -A KOS_INPUT -p ipv6-icmp --icmpv6-type "$t" -j ACCEPT || return 1
+            done
+            if [ "$conf_icmp" = "1" ]; then
+                "$c" -w -A KOS_INPUT -p ipv6-icmp --icmpv6-type 128 -j ACCEPT || return 1
+            fi
+        fi
+        for p in $tcp_ports; do
+            "$c" -w -A KOS_INPUT -p tcp --dport "$p" -j ACCEPT || return 1
+        done
+        for p in $udp_ports; do
+            "$c" -w -A KOS_INPUT -p udp --dport "$p" -j ACCEPT || return 1
+        done
+        "$c" -w -A KOS_INPUT -j DROP || return 1
+        "$c" -w -C INPUT -j KOS_INPUT 2>/dev/null || "$c" -w -I INPUT 1 -j KOS_INPUT || return 1
+        return 0
+    }
+
+    rollback_family() {
+        c="$1"
+        "$c" -w -D INPUT -j KOS_INPUT 2>/dev/null || true
+        "$c" -w -F KOS_INPUT 2>/dev/null || true
+        "$c" -w -X KOS_INPUT 2>/dev/null || true
+    }
+
+    if ! apply_family "$cmd" v4; then
+        log_line "iptables: не удалось применить правила IPv4 ($cmd)"
+        rollback_family "$cmd"
+        return 1
+    fi
+    cmd6=$(ip6tables_cmd 2>/dev/null)
+    if [ -n "$cmd6" ]; then
+        if ! apply_family "$cmd6" v6; then
+            log_line "iptables: не удалось применить правила IPv6 (продолжаю с IPv4)"
+            rollback_family "$cmd6"
+        fi
+    fi
+    return 0
+}
+
+apply_firewall() {
+    load_config
+    backend=$(detect_backend)
+    case "$backend" in
+        nft)
+            remove_iptables
+            if apply_nft; then
+                log_line "firewall: применён nftables (входящие: drop)"
+                return 0
+            fi
+            log_line "firewall: nftables не сработал"
+            if [ "${KOS_FIREWALL_BACKEND:-auto}" = "auto" ] && iptables_available; then
+                remove_nft
+                if apply_iptables; then
+                    log_line "firewall: применён iptables (после ошибки nft)"
+                    return 0
+                fi
+            fi
+            remove_nft
+            return 1
+            ;;
+        iptables)
+            remove_nft
+            if apply_iptables; then
+                log_line "firewall: применён iptables (входящие: drop)"
+                return 0
+            fi
+            log_line "firewall: iptables не сработал"
+            return 1
+            ;;
+        fallback)
+            log_line "firewall: fallback — nft/iptables или модули ядра недоступны"
+            return 1
+            ;;
+    esac
+    return 1
+}
+
+# ------------------------------------------------------------------------------
+# Команды.
+# ------------------------------------------------------------------------------
+print_status() {
+    load_config
+    active=$(detect_active 2>/dev/null || true)
+    printf 'Фаервол kOS\n'
+    if [ -n "$active" ]; then
+        printf '  Состояние: активен (backend: %s)\n' "$active"
+        printf '  Политика: входящие запрещены, кроме loopback, established/related,\n'
+        printf '            DHCP (67->68), ICMPv6 ND и разрешённых портов\n'
+    else
+        printf '  Состояние: не активен\n'
+        if [ "$conf_enabled" = "1" ]; then
+            if ! command -v nft >/dev/null 2>&1 && [ -z "$(iptables_cmd 2>/dev/null)" ]; then
+                printf '  Режим: fallback (nft/iptables не найдены в системе)\n'
+            else
+                printf '  Режим: fallback (nft/iptables есть, но правила ядром не применены)\n'
+            fi
+            printf '  Правила сохранены в конфиге; ядро входящие не фильтрует.\n'
+        fi
+    fi
+    if [ "$conf_enabled" = "1" ]; then
+        printf '  Включён в конфиге: да\n'
+    else
+        printf '  Включён в конфиге: нет\n'
+    fi
+    if [ "$conf_icmp" = "1" ]; then
+        printf '  ICMP echo (ping): разрешён\n'
+    else
+        printf '  ICMP echo (ping): запрещён\n'
+    fi
+    [ -n "$tcp_ports" ] && printf '  Разрешённые TCP-порты: %s\n' "$tcp_ports" || printf '  Разрешённые TCP-порты: —\n'
+    [ -n "$udp_ports" ] && printf '  Разрешённые UDP-порты: %s\n' "$udp_ports" || printf '  Разрешённые UDP-порты: —\n'
+    printf '  Конфиг правил: %s\n' "$DEFAULT_CONF"
+    if [ -f "$PERSIST_CONF" ]; then
+        printf '  Постоянные настройки: %s\n' "$PERSIST_CONF"
+    fi
+    if command -v nft >/dev/null 2>&1; then
+        printf '  nft: есть\n'
+    else
+        printf '  nft: нет\n'
+    fi
+    if iptables_available; then
+        printf '  iptables: есть\n'
+    else
+        printf '  iptables: нет или недоступен\n'
+    fi
+    if [ -z "$active" ] && [ "$conf_enabled" = "1" ]; then
+        last=$(tail -n 1 "$LOG" 2>/dev/null || true)
+        [ -n "$last" ] && printf '  Последний лог: %s\n' "$last"
+    fi
+    return 0
+}
+
+cmd_on() {
+    if ! update_conf_key enabled 1; then
+        echo "kos-firewall: не удалось сохранить настройку в конфиге" >&2
+        return 1
+    fi
+    if apply_firewall; then
+        echo "Фаервол включён."
+        return 0
+    fi
+    echo "Фаервол: правила сохранены (enabled=1), но применить их не удалось." >&2
+    echo "Причина: nft/iptables или модули ядра недоступны (fallback). Смотри $LOG" >&2
+    return 1
+}
+
+cmd_off() {
+    rc=0
+    if ! update_conf_key enabled 0; then
+        echo "kos-firewall: не удалось сохранить настройку в конфиге" >&2
+        rc=1
+    fi
+    load_config
+    remove_nft
+    remove_iptables
+    echo "Фаервол выключен."
+    return "$rc"
+}
+
+cmd_restart() {
+    if apply_firewall; then
+        echo "Фаервол перезапущен."
+        return 0
+    fi
+    echo "Фаервол: применить правила не удалось (fallback). Смотри $LOG" >&2
+    return 1
+}
+
+cmd_boot() {
+    autostart=1
+    if [ -f "$KOS_SECURITY_CONF" ]; then
+        v=$(sed -n 's/^[[:space:]]*firewall_autostart[[:space:]]*=[[:space:]]*//p' "$KOS_SECURITY_CONF" 2>/dev/null | tail -n 1 | tr -d '\r')
+        v="${v%%#*}"
+        v=$(trim "$v")
+        case "$v" in 0|1) autostart="$v" ;; esac
+    fi
+    if [ "$autostart" != "1" ]; then
+        log_line "firewall: автозапуск отключён в $KOS_SECURITY_CONF"
+        return 0
+    fi
+    load_config
+    if [ "$conf_enabled" != "1" ]; then
+        log_line "firewall: выключен в конфиге"
+        return 0
+    fi
+    if apply_firewall; then
+        return 0
+    fi
+    return 1
+}
+
+cmd_rules() {
+    if [ -f "$DEFAULT_CONF" ]; then
+        echo "== $DEFAULT_CONF =="
+        cat "$DEFAULT_CONF"
+    else
+        echo "Конфиг не найден: $DEFAULT_CONF"
+    fi
+    if [ "$PERSIST_CONF" != "$DEFAULT_CONF" ] && [ -f "$PERSIST_CONF" ]; then
+        echo
+        echo "== $PERSIST_CONF (перекрывает значения выше) =="
+        cat "$PERSIST_CONF"
+    fi
+}
+
+cmd_set() {
+    key="${1:-}"
+    val="${2:-}"
+    case "$key" in
+        allow_tcp|allow_udp)
+            if [ -n "$val" ]; then
+                for p in $(printf '%s' "$val" | tr ',' ' '); do
+                    if ! valid_port "$p"; then
+                        echo "Недопустимый порт: $p (нужно 1..65535)" >&2
+                        return 1
+                    fi
+                done
+            fi
+            ;;
+        allow_icmp|enabled)
+            case "$val" in 0|1) ;; *) echo "$key: нужно 0 или 1" >&2; return 1 ;; esac
+            ;;
+        *)
+            echo "Неизвестный ключ: '$key' (allow_tcp, allow_udp, allow_icmp, enabled)" >&2
+            return 1
+            ;;
+    esac
+    if ! update_conf_key "$key" "$val"; then
+        echo "Не удалось сохранить $key" >&2
+        return 1
+    fi
+    load_config
+    if [ "$conf_enabled" = "1" ]; then
+        apply_firewall || true
+    fi
+    echo "Сохранено: $key=$val"
+    return 0
+}
+
+usage() {
+    cat <<'EOF'
+kOS — фаервол
+
+  kos-firewall status          состояние, правила и бэкенд
+  kos-firewall on|enable       включить (сохраняется в /persist)
+  kos-firewall off|disable     выключить
+  kos-firewall restart         перезапустить
+  kos-firewall boot            применить при загрузке (если включён)
+  kos-firewall rules           показать конфиг правил
+  kos-firewall set allow_tcp 22,80
+  kos-firewall set allow_udp 53
+  kos-firewall set allow_icmp 0|1
+  kos-firewall active          код 0, если фаервол реально активен
+
+Правила: /etc/kos/firewall.conf (и /persist/kos-firewall.conf поверх).
+По умолчанию входящие запрещены, кроме loopback, established/related,
+DHCP (67->68), ICMPv6 ND, ICMP echo (настраивается) и разрешённых портов.
+EOF
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+case "$cmd" in
+    status) print_status ;;
+    on|enable) cmd_on ;;
+    off|disable) cmd_off ;;
+    restart) cmd_restart ;;
+    boot) cmd_boot ;;
+    rules|show) cmd_rules ;;
+    set) cmd_set "$@" ;;
+    active|is-active)
+        if active=$(detect_active 2>/dev/null) && [ -n "$active" ]; then
+            printf '%s\n' "$active"
+            exit 0
+        fi
+        exit 1
+        ;;
+    help|-h|--help) usage ;;
+    *)
+        echo "kos-firewall: неизвестная команда '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

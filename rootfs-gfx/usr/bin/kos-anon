@@ -1,0 +1,2291 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-anon: центр анонимности и приватности
+# ==============================================================================
+# TUI и CLI: Tor/прокси, DNS, kill switch, MAC/hostname, проверка утечек,
+# очистка следов. Всё честно сообщает о недоступных компонентах и ничего не
+# делает молча. Анонимность не абсолютна — см. kos-anon help и README.
+#
+# Конфигурация: /etc/kos/anonymity (KOS_ANON_CONF)
+# Состояние:    /persist/kos-anon или /run/kos/anonymity (KOS_ANON_STATE)
+# ==============================================================================
+
+umask 077
+
+VERSION="1.0"
+SELF_DIR=$(dirname "$0")
+CONF_DIR="${KOS_ANON_CONF:-/etc/kos/anonymity}"
+RESOLV="${KOS_ANON_RESOLV:-/etc/resolv.conf}"
+HOSTFILE="${KOS_ANON_HOSTNAME_FILE:-/etc/hostname}"
+OFFLINE="${KOS_ANON_OFFLINE:-0}"
+TOR_PID=""
+WIPE_MODE=""
+WIPE_BIN=""
+CLEAN_YES=0
+CLEAN_BROWSER=0
+CLEAN_FREE=0
+CLEAN_MAX_MB=""
+CLEAN_SECONDS=""
+
+persist_writable() {
+    [ -d /persist ] || return 1
+    _t="/persist/.kos-anon-test.$$"
+    if ( : > "$_t" ) 2>/dev/null; then
+        rm -f "$_t" 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
+STATE_DIR="${KOS_ANON_STATE:-}"
+if [ -z "$STATE_DIR" ]; then
+    if persist_writable; then
+        STATE_DIR="/persist/kos-anon"
+    else
+        STATE_DIR="/run/kos/anonymity"
+    fi
+fi
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_B=$(printf '\033[1m')
+    C_R=$(printf '\033[0m')
+    C_G=$(printf '\033[32m')
+    C_Y=$(printf '\033[33m')
+    C_RED=$(printf '\033[31m')
+else
+    C_B=""
+    C_R=""
+    C_G=""
+    C_Y=""
+    C_RED=""
+fi
+
+say() {
+    printf '%s\n' "$*"
+}
+
+err() {
+    printf 'kos-anon: %s\n' "$*" >&2
+}
+
+warn() {
+    printf 'kos-anon: предупреждение: %s\n' "$*" >&2
+}
+
+is_root() {
+    [ "$(id -u 2>/dev/null)" = "0" ]
+}
+
+ensure_state() {
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 1
+    chmod 700 "$STATE_DIR" 2>/dev/null
+    return 0
+}
+
+ensure_conf() {
+    mkdir -p "$CONF_DIR" 2>/dev/null || return 1
+    return 0
+}
+
+run_timeout() {
+    _rt_sec=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$_rt_sec" "$@"
+    else
+        "$@"
+    fi
+}
+
+confirm_yn() {
+    _cy_prompt=$1
+    if [ "${CLEAN_YES:-0}" = 1 ]; then
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        err "нужно подтверждение (запустите в терминале или добавьте --yes)"
+        return 1
+    fi
+    printf '%s [да/нет]: ' "$_cy_prompt" >&2
+    IFS= read -r _cy_ans || return 1
+    case "$_cy_ans" in
+        да|ДА|Да|д|Д|yes|YES|Yes|y|Y) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+legal_note() {
+    cat <<'EOF'
+Важно:
+  * Анонимность не абсолютна. Провайдер, сайты, DNS, IPv6, WebRTC и особенности
+    QEMU NAT могут раскрыть ваш трафик и личность.
+  * Используйте инструменты только законно, для собственных данных и с
+    согласия владельца системы. Блокировки и Tor регулируются законодательством
+    вашей страны — проверяйте его.
+  * Настройки live-системы (resolv.conf, MAC, hostname, iptables) живут до
+    перезагрузки; kos-anon сохраняет параметры в /persist/kos-anon для
+    повторного применения.
+EOF
+}
+
+usage() {
+    cat <<'EOF'
+kos-anon — центр анонимности и приватности kOS (TUI + CLI)
+
+Использование:
+  kos-anon                 интерактивное меню (TUI), если есть терминал
+  kos-anon КОМАНДА [...]   выполнить команду и выйти
+
+Статус и проверки:
+  status                   сводка: Tor, прокси, DNS, IPv6, MAC, hostname, kill switch
+  check                    проверка утечек: IP, DNS, IPv6, Tor, WebRTC (что можно из CLI)
+  help                     эта справка
+
+Tor:
+  tor status               установлен ли tor, запущен ли, слушает ли SOCKS5 127.0.0.1:9050
+  tor start                запустить tor с /etc/kos/anonymity/torrc (если пакет tor есть)
+  tor stop                 остановить tor, запущенный через kos-anon
+  tor check                проверить трафик через Tor (check.torproject.org)
+  Примечание: пакет tor НЕ входит в образ по умолчанию. Без него kos-anon честно
+  показывает «не установлен»; для приложений можно указать внешний SOCKS5-прокси.
+
+Прокси (SOCKS5/HTTP) для приложений:
+  proxy status             включён ли прокси и доступен ли порт
+  proxy on [ХОСТ:ПОРТ]     записать proxy.env и proxychains-конфиг (по умолчанию
+                           127.0.0.1:9050 — Tor); политика Chromium, если возможно
+  proxy off                выключить прокси и восстановить системные конфиги
+  proxy env                вывести export-строки (eval "$(kos-anon proxy env)")
+  Подключение: . /etc/kos/anonymity/proxy.env
+
+DNS:
+  dns status               текущие nameserver, провайдер, наличие DoH/DoT-демона
+  dns doh [ПРОВАЙДЕР|IP...] переключить /etc/resolv.conf на провайдера:
+                           cloudflare (по умолчанию), quad9, google, adguard
+                           или список IP-адресов; резервная копия сохраняется
+  dns apply                применить сохранённого провайдера после перезагрузки
+  dns restore              восстановить исходный /etc/resolv.conf из копии
+  dns leak                 проверка утечек DNS (10.0.2.3, DoH, сравнение ответов)
+  Примечание: musl не умеет DoH/DoT сам по себе; kos-anon пишет IP провайдера
+  в resolv.conf (обычный DNS:53). Для шифрования нужен DoH/DoT-демон или DoH
+  в приложении. В QEMU slirp DNS на порт 53 может идти через резолвер хоста.
+
+Kill switch:
+  killswitch status        включён ли фильтр (iptables/nftables)
+  killswitch on            разрешить loopback, established, DHCP, DNS к текущим
+                           резолверам и Tor; остальное исходящее — DROP
+  killswitch off           снять правила kos-anon
+  Без iptables/nftables или без root — честный отказ, правила не применяются.
+
+MAC и hostname:
+  mac status [ИНТЕРФЕЙС]   текущий MAC и сохранённый исходный
+  mac randomize [ИНТЕРФЕЙС] сменить MAC на случайный локально управляемый (02:...)
+  mac restore [ИНТЕРФЕЙС]  восстановить исходный MAC
+  hostname status          текущий hostname и сохранённый исходный
+  hostname randomize       сменить hostname на kos-XXXXXX
+  hostname restore         восстановить исходный hostname
+
+Очистка следов:
+  clean [--browser] [--free] [--all] [--yes] [--max-mb N] [--seconds N]
+                           очистить историю shell, /tmp, /run/kos/*.log;
+                           --browser — кэши Chromium/kOSb (с подтверждением);
+                           --free — затереть свободное место через kos-wipe
+                           (лимит по умолчанию 64 МиБ / 15 с)
+
+Прочее:
+  version                  версия kos-anon
+
+Примеры:
+  kos-anon status
+  kos-anon dns doh cloudflare
+  kos-anon proxy on 127.0.0.1:9050
+  kos-anon killswitch on
+  kos-anon mac randomize eth0
+  kos-anon hostname randomize
+  kos-anon check
+  kos-anon clean --browser
+
+Файлы: /etc/kos/anonymity/README.md, torrc, proxychains.conf;
+       состояние: /persist/kos-anon (или /run/kos/anonymity).
+EOF
+    legal_note
+}
+
+# ------------------------------------------------------------------------------
+# Общие помощники
+# ------------------------------------------------------------------------------
+
+default_iface() {
+    if [ -d /sys/class/net/eth0 ]; then
+        printf 'eth0\n'
+        return 0
+    fi
+    for _di in /sys/class/net/*; do
+        [ -e "$_di" ] || continue
+        _dn=${_di##*/}
+        [ "$_dn" = "lo" ] && continue
+        printf '%s\n' "$_dn"
+        return 0
+    done
+    if command -v ip >/dev/null 2>&1; then
+        _dn=$(ip -o link show 2>/dev/null | awk -F': ' '{ print $2 }' | grep -v '^lo$' | head -n 1)
+        if [ -n "$_dn" ]; then
+            printf '%s\n' "$_dn"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+iface_exists() {
+    [ -n "$1" ] || return 1
+    [ -d "/sys/class/net/$1" ] && return 0
+    if command -v ip >/dev/null 2>&1; then
+        ip link show dev "$1" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+iface_mac() {
+    if [ -r "/sys/class/net/$1/address" ]; then
+        tr 'A-F' 'a-f' < "/sys/class/net/$1/address" 2>/dev/null | tr -d ' \t\r\n'
+        return 0
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        ip link show dev "$1" 2>/dev/null | awk '/link\/ether/ { print tolower($2); exit }'
+        return 0
+    fi
+    return 1
+}
+
+rand_hex() {
+    _rh_bytes=$1
+    _rh=""
+    if [ -r /dev/urandom ]; then
+        _rh=$(od -An -tx1 -N "$_rh_bytes" /dev/urandom 2>/dev/null | tr -d ' \t\r\n')
+    fi
+    if [ -z "$_rh" ] && command -v openssl >/dev/null 2>&1; then
+        _rh=$(openssl rand -hex "$_rh_bytes" 2>/dev/null | tr -d ' \t\r\n')
+    fi
+    [ -n "$_rh" ] || return 1
+    printf '%s\n' "$_rh"
+}
+
+random_mac() {
+    _rm_bytes=$(od -An -tu1 -N 5 /dev/urandom 2>/dev/null | tr -s ' \t\r\n' ' ')
+    if [ -n "$_rm_bytes" ]; then
+        # shellcheck disable=SC2086
+        set -- $_rm_bytes
+        if [ $# -ge 5 ]; then
+            printf '02:%02x:%02x:%02x:%02x:%02x\n' "$1" "$2" "$3" "$4" "$5"
+            return 0
+        fi
+    fi
+    if command -v openssl >/dev/null 2>&1; then
+        _rm_h=$(openssl rand -hex 5 2>/dev/null)
+        if [ -n "$_rm_h" ]; then
+            printf '%s\n' "$_rm_h" | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)/02:\1:\2:\3:\4:\5/'
+            return 0
+        fi
+    fi
+    return 1
+}
+
+port_open() {
+    _po_h=$1
+    _po_p=$2
+    if command -v nc >/dev/null 2>&1; then
+        nc -z -w 2 "$_po_h" "$_po_p" >/dev/null 2>&1 && return 0
+        return 1
+    fi
+    if [ -r /proc/net/tcp ]; then
+        _po_hex=$(printf '%04X' "$_po_p" 2>/dev/null)
+        if [ -n "$_po_hex" ]; then
+            awk -v p=":$_po_hex" '$2 ~ p"$" && $4 == "0A" { f=1 } END { exit !f }' /proc/net/tcp
+            return $?
+        fi
+    fi
+    return 2
+}
+
+# ------------------------------------------------------------------------------
+# DNS
+# ------------------------------------------------------------------------------
+
+current_ns() {
+    [ -r "$RESOLV" ] || return 0
+    awk '/^[ \t]*nameserver[ \t]+/ { print $2 }' "$RESOLV" 2>/dev/null
+}
+
+is_ipv4() {
+    case "$1" in
+        ''|*[!0-9.]*) return 1 ;;
+    esac
+    printf '%s\n' "$1" | awk -F. '
+        NF == 4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
+        $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 { ok = 1 }
+        END { exit !ok }
+    '
+}
+
+provider_ips() {
+    case "$1" in
+        cloudflare) printf '1.1.1.1 1.0.0.1\n' ;;
+        quad9) printf '9.9.9.9 149.112.112.112\n' ;;
+        google) printf '8.8.8.8 8.8.4.4\n' ;;
+        adguard) printf '94.140.14.14 94.140.15.15\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+provider_from_ns() {
+    _pf_ns=$(current_ns | head -n 1)
+    case "$_pf_ns" in
+        1.1.1.1|1.0.0.1) printf 'cloudflare\n' ;;
+        9.9.9.9|149.112.112.112) printf 'quad9\n' ;;
+        8.8.8.8|8.8.4.4) printf 'google\n' ;;
+        94.140.14.14|94.140.15.15) printf 'adguard\n' ;;
+        *) printf '' ;;
+    esac
+}
+
+local_doh_daemon() {
+    for _ld in dnscrypt-proxy stubby dnsproxy cloudflared; do
+        if command -v "$_ld" >/dev/null 2>&1; then
+            printf '%s\n' "$_ld"
+            return 0
+        fi
+    done
+    return 1
+}
+
+dns_status() {
+    if [ ! -e "$RESOLV" ]; then
+        say "DNS: файл $RESOLV отсутствует"
+    else
+        _ds_ns=$(current_ns | tr '\n' ' ')
+        _ds_ns=$(printf '%s' "$_ds_ns" | sed 's/ *$//')
+        if [ -z "$_ds_ns" ]; then
+            say "DNS: в $RESOLV нет nameserver"
+        else
+            say "DNS: системные резолверы: $_ds_ns"
+        fi
+        if current_ns | grep -qx '10.0.2.3'; then
+            say "     ! 10.0.2.3 — DNS QEMU NAT (slirp): запросы уходят через резолвер хоста"
+        fi
+        _ds_prov=$(provider_from_ns)
+        if [ -n "$_ds_prov" ]; then
+            say "     провайдер: $_ds_prov ($(provider_ips "$_ds_prov"))"
+            case "$_ds_prov" in
+                cloudflare) say "     DoH: https://cloudflare-dns.com/dns-query  DoT: one.one.one.one" ;;
+                quad9) say "     DoH: https://dns.quad9.net/dns-query  DoT: dns.quad9.net" ;;
+                google) say "     DoH: https://dns.google/dns-query  DoT: dns.google" ;;
+                adguard) say "     DoH: https://dns.adguard-dns.com/dns-query  DoT: dns.adguard-dns.com" ;;
+            esac
+        fi
+    fi
+    if _ds_dd=$(local_doh_daemon); then
+        say "DNS-шифрование: локальный DoH/DoT-демон найден: $_ds_dd (kos-anon его не настраивает)"
+    else
+        say "DNS-шифрование: локальный DoH/DoT-демон не установлен"
+        say "     (нужен dnscrypt-proxy, stubby, dnsproxy или cloudflared — их нет в образе)"
+    fi
+    _ds_saved=$(cat "$STATE_DIR/dns.provider" 2>/dev/null)
+    if [ -n "$_ds_saved" ]; then
+        say "     сохранено для повторного применения: $_ds_saved (kos-anon dns apply)"
+    fi
+    if [ -f /etc/kosb/doh.conf ]; then
+        say "     kOSb: браузерный DoH настраивается отдельно (/etc/kosb/doh.conf)"
+    fi
+}
+
+cmd_dns_set() {
+    if [ $# -eq 0 ]; then
+        set -- cloudflare
+    fi
+    _ds_provider=""
+    _ds_ips=""
+    case "$1" in
+        cloudflare|quad9|google|adguard)
+            _ds_provider=$1
+            _ds_ips=$(provider_ips "$1")
+            ;;
+        *)
+            for _ds_a in "$@"; do
+                if ! is_ipv4 "$_ds_a"; then
+                    err "некорректный IP-адрес: $_ds_a"
+                    exit 2
+                fi
+                _ds_ips="$_ds_ips $_ds_a"
+            done
+            ;;
+    esac
+    _ds_ips=$(printf '%s' "$_ds_ips" | sed 's/^ *//')
+    if [ -z "$_ds_ips" ]; then
+        err "нет адресов DNS"
+        exit 2
+    fi
+    ensure_state || {
+        err "не удалось создать каталог состояния: $STATE_DIR"
+        exit 1
+    }
+    if [ -e "$RESOLV" ] && [ ! -f "$STATE_DIR/resolv.conf.orig" ]; then
+        if cp "$RESOLV" "$STATE_DIR/resolv.conf.orig" 2>/dev/null; then
+            chmod 600 "$STATE_DIR/resolv.conf.orig" 2>/dev/null
+        else
+            warn "не удалось сохранить резервную копию $RESOLV"
+        fi
+    fi
+    if [ -f "$RESOLV" ] && [ ! -w "$RESOLV" ]; then
+        err "нет прав на запись в $RESOLV (нужен root)"
+        exit 1
+    fi
+    _ds_dir=$(dirname "$RESOLV")
+    if [ ! -d "$_ds_dir" ]; then
+        err "каталог не существует: $_ds_dir"
+        exit 1
+    fi
+    _ds_tmp="$RESOLV.kos-anon.$$"
+    {
+        printf '# kOS kos-anon: DNS провайдера (%s)\n' "${_ds_provider:-custom}"
+        printf '# В QEMU slirp обычный DNS (порт 53) может идти через резолвер хоста.\n'
+        for _ds_ip in $_ds_ips; do
+            printf 'nameserver %s\n' "$_ds_ip"
+        done
+        printf 'options timeout:2 attempts:2\n'
+    } > "$_ds_tmp" 2>/dev/null || {
+        rm -f "$_ds_tmp" 2>/dev/null
+        err "не удалось записать $_ds_tmp"
+        exit 1
+    }
+    chmod 644 "$_ds_tmp" 2>/dev/null
+    if ! mv -f "$_ds_tmp" "$RESOLV" 2>/dev/null; then
+        rm -f "$_ds_tmp" 2>/dev/null
+        err "не удалось заменить $RESOLV"
+        exit 1
+    fi
+    printf '%s\n' "${_ds_provider:-$_ds_ips}" > "$STATE_DIR/dns.provider" 2>/dev/null
+    chmod 600 "$STATE_DIR/dns.provider" 2>/dev/null
+    say "DNS переключён на ${_ds_provider:-custom}: $_ds_ips"
+    say "Файл: $RESOLV (права 644). Резервная копия: $STATE_DIR/resolv.conf.orig"
+    case "$_ds_provider" in
+        cloudflare) say "DoH: https://cloudflare-dns.com/dns-query  DoT: one.one.one.one" ;;
+        quad9) say "DoH: https://dns.quad9.net/dns-query  DoT: dns.quad9.net" ;;
+        google) say "DoH: https://dns.google/dns-query  DoT: dns.google" ;;
+        adguard) say "DoH: https://dns.adguard-dns.com/dns-query  DoT: dns.adguard-dns.com" ;;
+    esac
+    say "Примечание: это обычный DNS (порт 53), без шифрования. В QEMU slirp"
+    say "запросы на порт 53 могут уходить через резолвер хоста. Для шифрования"
+    say "нужен DoH/DoT-демон (dnscrypt-proxy/stubby) или DoH в приложении."
+}
+
+cmd_dns_apply() {
+    _da_saved=$(cat "$STATE_DIR/dns.provider" 2>/dev/null)
+    if [ -z "$_da_saved" ]; then
+        err "сохранённый DNS не найден (сначала: kos-anon dns doh ПРОВАЙДЕР)"
+        exit 1
+    fi
+    case "$_da_saved" in
+        cloudflare|quad9|google|adguard)
+            cmd_dns_set "$_da_saved"
+            ;;
+        *)
+            # shellcheck disable=SC2086
+            cmd_dns_set $_da_saved
+            ;;
+    esac
+}
+
+cmd_dns_restore() {
+    _dr_orig="$STATE_DIR/resolv.conf.orig"
+    if [ -f "$_dr_orig" ]; then
+        if [ -f "$RESOLV" ] && [ ! -w "$RESOLV" ]; then
+            err "нет прав на запись в $RESOLV (нужен root)"
+            exit 1
+        fi
+        _dr_tmp="$RESOLV.kos-anon.$$"
+        if cp "$_dr_orig" "$_dr_tmp" 2>/dev/null && chmod 644 "$_dr_tmp" 2>/dev/null && mv -f "$_dr_tmp" "$RESOLV" 2>/dev/null; then
+            rm -f "$STATE_DIR/dns.provider" 2>/dev/null
+            say "Восстановлен исходный $RESOLV из резервной копии."
+            return 0
+        fi
+        rm -f "$_dr_tmp" 2>/dev/null
+        err "не удалось восстановить $RESOLV"
+        exit 1
+    fi
+    if command -v ip >/dev/null 2>&1 && ip route 2>/dev/null | grep -q '10\.0\.2\.'; then
+        if [ -f "$RESOLV" ] && [ ! -w "$RESOLV" ]; then
+            err "нет прав на запись в $RESOLV (нужен root)"
+            exit 1
+        fi
+        {
+            printf '# kOS kos-anon: восстановлен DNS QEMU по умолчанию\n'
+            printf 'nameserver 10.0.2.3\n'
+        } > "$RESOLV" 2>/dev/null || {
+            err "не удалось записать $RESOLV"
+            exit 1
+        }
+        chmod 644 "$RESOLV" 2>/dev/null
+        rm -f "$STATE_DIR/dns.provider" 2>/dev/null
+        say "Резервная копия не найдена; восстановлен DNS QEMU по умолчанию (10.0.2.3)."
+        return 0
+    fi
+    err "резервная копия не найдена: $_dr_orig (нечего восстанавливать)"
+    exit 1
+}
+
+resolve_host() {
+    _rh_host=$1
+    _rh_srv=$2
+    if command -v dig >/dev/null 2>&1; then
+        if [ -n "$_rh_srv" ]; then
+            _rh_out=$(run_timeout 4 dig +short +time=2 +tries=1 "@$_rh_srv" "$_rh_host" A 2>/dev/null)
+        else
+            _rh_out=$(run_timeout 4 dig +short +time=2 +tries=1 "$_rh_host" A 2>/dev/null)
+        fi
+        printf '%s\n' "$_rh_out" | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }'
+        return 0
+    fi
+    if command -v nslookup >/dev/null 2>&1; then
+        if [ -n "$_rh_srv" ]; then
+            _rh_out=$(run_timeout 4 nslookup "$_rh_host" "$_rh_srv" 2>/dev/null)
+        else
+            _rh_out=$(run_timeout 4 nslookup "$_rh_host" 2>/dev/null)
+        fi
+        printf '%s\n' "$_rh_out" | awk '
+            /^Name:/ { seen = 1; next }
+            seen && /^Address/ {
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }
+                }
+            }
+        '
+        return 0
+    fi
+    return 1
+}
+
+doh_test() {
+    _dt_prov=${1:-cloudflare}
+    case "$_dt_prov" in
+        cloudflare) _dt_host=cloudflare-dns.com; _dt_ip=1.1.1.1 ;;
+        quad9) _dt_host=dns.quad9.net; _dt_ip=9.9.9.9 ;;
+        google) _dt_host=dns.google; _dt_ip=8.8.8.8 ;;
+        adguard) _dt_host=dns.adguard-dns.com; _dt_ip=94.140.14.14 ;;
+        *) _dt_host=cloudflare-dns.com; _dt_ip=1.1.1.1 ;;
+    esac
+    if ! command -v curl >/dev/null 2>&1; then
+        printf 'DoH: curl не установлен\n'
+        return 2
+    fi
+    _dt_resp=$(curl -fsS --max-time 6 --connect-timeout 4 --resolve "$_dt_host:443:$_dt_ip" \
+        -H 'accept: application/dns-json' \
+        "https://$_dt_host/dns-query?name=example.com&type=A" 2>/dev/null)
+    if [ $? -ne 0 ] || [ -z "$_dt_resp" ]; then
+        printf 'DoH (%s) недоступен: нет сети или запрос заблокирован\n' "$_dt_host"
+        return 1
+    fi
+    case "$_dt_resp" in
+        *'"Answer"'*)
+            printf 'DoH (%s) работает: получен ответ для example.com\n' "$_dt_host"
+            return 0
+            ;;
+        *)
+            printf 'DoH (%s) ответил неожиданно\n' "$_dt_host"
+            return 1
+            ;;
+    esac
+}
+
+dns_leak_report() {
+    say "DNS:"
+    _dl_ns=$(current_ns | tr '\n' ' ')
+    _dl_ns=$(printf '%s' "$_dl_ns" | sed 's/ *$//')
+    if [ -z "$_dl_ns" ]; then
+        say "  резолверы: не заданы (файл $RESOLV отсутствует или пуст)"
+    else
+        say "  резолверы в $RESOLV: $_dl_ns"
+    fi
+    _dl_qemu=0
+    if current_ns | grep -qx '10.0.2.3'; then
+        _dl_qemu=1
+        say "  ! 10.0.2.3 — DNS QEMU NAT (slirp): запросы уходят через резолвер хоста (утечка DNS)"
+    fi
+    if current_ns | grep -q '^127\.'; then
+        say "  локальный резолвер 127.x — убедитесь, что он действительно шифрует (DoH/DoT)"
+    fi
+    if [ "$OFFLINE" = 1 ]; then
+        say "  сетевая проверка пропущена (KOS_ANON_OFFLINE=1)"
+        return 0
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        _dl_prov=$(provider_from_ns)
+        [ -n "$_dl_prov" ] || _dl_prov=cloudflare
+        say "  $(doh_test "$_dl_prov")"
+    else
+        say "  DoH-проверка: curl не установлен"
+    fi
+    if command -v dig >/dev/null 2>&1 || command -v nslookup >/dev/null 2>&1; then
+        _dl_sys=$(resolve_host example.com "")
+        _dl_pub=$(resolve_host example.com 1.1.1.1)
+        if [ -z "$_dl_sys" ] && [ -z "$_dl_pub" ]; then
+            say "  сравнение резолверов: нет ответа (сеть недоступна?)"
+        elif [ -n "$_dl_sys" ] && [ -n "$_dl_pub" ]; then
+            if [ "$_dl_sys" = "$_dl_pub" ]; then
+                say "  сравнение: система -> $_dl_sys, 1.1.1.1 -> $_dl_pub (совпадает)"
+            else
+                say "  сравнение: система -> $_dl_sys, 1.1.1.1 -> $_dl_pub (различаются: возможен фильтр/подмена)"
+            fi
+        else
+            say "  сравнение: система -> ${_dl_sys:-нет ответа}, 1.1.1.1 -> ${_dl_pub:-нет ответа}"
+        fi
+    else
+        say "  сравнение резолверов: dig/nslookup не установлены"
+    fi
+    if [ "$_dl_qemu" = 1 ]; then
+        say "  Вывод: в QEMU slirp даже смена nameserver на 1.1.1.1 не гарантирует обход DNS хоста;"
+        say "  используйте DoH в браузере (kOSb) и DoH-клиенты (curl --doh-url)."
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Tor
+# ------------------------------------------------------------------------------
+
+tor_installed() {
+    command -v tor >/dev/null 2>&1
+}
+
+tor_log() {
+    printf '%s\n' "${KOS_ANON_TOR_LOG:-/run/kos/tor.log}"
+}
+
+tor_running() {
+    _tr_pid=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
+    case "$_tr_pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    if ! kill -0 "$_tr_pid" 2>/dev/null; then
+        rm -f "$STATE_DIR/tor.pid" 2>/dev/null
+        return 1
+    fi
+    if [ -r "/proc/$_tr_pid/cmdline" ]; then
+        if ! tr '\0' ' ' < "/proc/$_tr_pid/cmdline" 2>/dev/null | grep -q 'tor'; then
+            return 1
+        fi
+    fi
+    TOR_PID=$_tr_pid
+    return 0
+}
+
+ensure_torrc() {
+    if [ -f "$CONF_DIR/torrc" ]; then
+        return 0
+    fi
+    ensure_conf || return 1
+    cat > "$CONF_DIR/torrc" <<'EOF'
+# kOS kos-anon: конфиг Tor (шаблон)
+SocksPort 127.0.0.1:9050
+# ControlPort 127.0.0.1:9051
+# CookieAuthentication 1
+DataDirectory /persist/tor
+# Лог задаётся kos-anon при запуске; при ручном запуске раскомментируйте:
+# Log notice file /run/kos/tor.log
+# DNSPort 127.0.0.1:5353
+# TransPort 127.0.0.1:9040
+# ExitNodes {de},{nl}
+# StrictNodes 1
+# UseBridges 1
+# Bridge obfs4 127.0.0.1:1 CERT=... # пример, укажите реальный мост
+ClientUseIPv6 0
+EOF
+    chmod 644 "$CONF_DIR/torrc" 2>/dev/null
+    return 0
+}
+
+cmd_tor_status() {
+    say "Tor:"
+    if tor_installed; then
+        _ts_ver=$(tor --version 2>/dev/null | head -n 1)
+        say "  бинарник: $(command -v tor)${_ts_ver:+ ($_ts_ver)}"
+    else
+        say "  бинарник: не установлен (пакет tor отсутствует в образе)"
+    fi
+    if tor_running; then
+        say "  процесс: запущен (pid $TOR_PID)"
+        if port_open 127.0.0.1 9050; then
+            say "  SOCKS5 127.0.0.1:9050: доступен"
+        else
+            say "  SOCKS5 127.0.0.1:9050: пока не отвечает (идёт bootstrap?)"
+        fi
+        _ts_log=$(tor_log)
+        if [ -f "$_ts_log" ]; then
+            say "  лог: $_ts_log"
+        fi
+    else
+        if command -v pidof >/dev/null 2>&1 && pidof tor >/dev/null 2>&1; then
+            _ts_p=$(pidof tor 2>/dev/null | awk '{ print $1 }')
+            say "  процесс: tor запущен вне kos-anon (pid $_ts_p)"
+        else
+            say "  процесс: не запущен"
+        fi
+        say "  SOCKS5 127.0.0.1:9050: не слушает"
+    fi
+    if [ -f "$CONF_DIR/torrc" ]; then
+        say "  конфиг: $CONF_DIR/torrc"
+    else
+        say "  конфиг: $CONF_DIR/torrc (не создан)"
+    fi
+    if ! tor_installed; then
+        say "  Установка: apk add tor (в образе пакет tor не включён)"
+        say "  Альтернатива: внешний SOCKS5-прокси — kos-anon proxy on ХОСТ:ПОРТ"
+    fi
+}
+
+cmd_tor_start() {
+    if ! tor_installed; then
+        err "tor не установлен в образе — запуск невозможен"
+        say "Установите пакет tor (apk add tor) или используйте внешний SOCKS5-прокси:"
+        say "  kos-anon proxy on 127.0.0.1:1080"
+        exit 1
+    fi
+    ensure_state || {
+        err "нет доступа к каталогу состояния: $STATE_DIR"
+        exit 1
+    }
+    if tor_running; then
+        say "Tor уже запущен (pid $TOR_PID)."
+        return 0
+    fi
+    ensure_torrc || {
+        err "не удалось создать $CONF_DIR/torrc"
+        exit 1
+    }
+    _tst_datadir=$(awk -F'[ \t]+' '$1 == "DataDirectory" { print $2; exit }' "$CONF_DIR/torrc" 2>/dev/null)
+    [ -n "$_tst_datadir" ] || _tst_datadir=/persist/tor
+    _tst_extra=""
+    if ! mkdir -p "$_tst_datadir" 2>/dev/null || [ ! -w "$_tst_datadir" ]; then
+        _tst_datadir="$STATE_DIR/tor-data"
+        mkdir -p "$_tst_datadir" 2>/dev/null || {
+            err "не удалось создать DataDirectory для Tor"
+            exit 1
+        }
+        _tst_extra="--DataDirectory $_tst_datadir"
+    fi
+    chmod 700 "$_tst_datadir" 2>/dev/null
+    _tst_log=$(tor_log)
+    mkdir -p "$(dirname "$_tst_log")" 2>/dev/null
+    _tst_pidfile="$STATE_DIR/tor.pid"
+    _tst_user=""
+    if id tor >/dev/null 2>&1; then
+        if chown -R tor "$_tst_datadir" 2>/dev/null; then
+            _tst_user="--User tor"
+        fi
+    fi
+    # shellcheck disable=SC2086
+    if tor -f "$CONF_DIR/torrc" --RunAsDaemon 1 --PidFile "$_tst_pidfile" \
+        --Log "notice file $_tst_log" $_tst_extra $_tst_user >/dev/null 2>&1; then
+        _tst_i=0
+        while [ "$_tst_i" -lt 10 ]; do
+            sleep 0.5 2>/dev/null || sleep 1
+            port_open 127.0.0.1 9050 && break
+            _tst_i=$((_tst_i + 1))
+        done
+        if port_open 127.0.0.1 9050; then
+            say "Tor запущен: SOCKS5 127.0.0.1:9050 (pid $(cat "$_tst_pidfile" 2>/dev/null))"
+            say "Подключение приложений: kos-anon proxy on  (или . $CONF_DIR/proxy.env)"
+        else
+            say "Tor запущен (pid $(cat "$_tst_pidfile" 2>/dev/null)), но SOCKS5 127.0.0.1:9050 пока не отвечает"
+            say "Проверьте лог: $_tst_log"
+        fi
+    else
+        err "не удалось запустить tor (см. $_tst_log)"
+        [ -f "$_tst_log" ] && tail -n 5 "$_tst_log" >&2
+        exit 1
+    fi
+}
+
+cmd_tor_stop() {
+    if ! tor_running; then
+        say "Tor не запущен (через kos-anon)."
+        return 0
+    fi
+    kill "$TOR_PID" 2>/dev/null
+    _tsp_i=0
+    while [ "$_tsp_i" -lt 10 ] && kill -0 "$TOR_PID" 2>/dev/null; do
+        sleep 0.3 2>/dev/null || sleep 1
+        _tsp_i=$((_tsp_i + 1))
+    done
+    if kill -0 "$TOR_PID" 2>/dev/null; then
+        kill -9 "$TOR_PID" 2>/dev/null
+    fi
+    rm -f "$STATE_DIR/tor.pid" 2>/dev/null
+    say "Tor остановлен."
+}
+
+cmd_tor_check() {
+    if ! tor_installed; then
+        say "Tor не установлен — проверка невозможна (tor отсутствует в образе)."
+        return 0
+    fi
+    if ! tor_running; then
+        say "Tor не запущен — сначала: kos-anon tor start"
+        return 0
+    fi
+    if [ "$OFFLINE" = 1 ]; then
+        say "Проверка Tor пропущена (KOS_ANON_OFFLINE=1)."
+        return 0
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        say "curl не установлен — проверка Tor недоступна."
+        return 0
+    fi
+    _tck_resp=$(curl -fsS --max-time 10 --connect-timeout 5 --socks5-hostname 127.0.0.1:9050 \
+        https://check.torproject.org/api/ip 2>/dev/null)
+    if [ -z "$_tck_resp" ]; then
+        say "Проверка Tor: не удалось связаться с check.torproject.org (нет сети или Tor ещё строит цепь)."
+        return 1
+    fi
+    say "Ответ check.torproject.org: $_tck_resp"
+    if printf '%s' "$_tck_resp" | grep -q '"IsTor"[[:space:]]*:[[:space:]]*true'; then
+        say "Результат: трафик идёт через Tor (IsTor=true)."
+    else
+        say "Результат: ВНИМАНИЕ — IsTor не true; трафик НЕ через Tor."
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Прокси для приложений
+# ------------------------------------------------------------------------------
+
+proxy_env_file() {
+    printf '%s/proxy.env\n' "$CONF_DIR"
+}
+
+proxy_socks_url() {
+    _psu_f=$(proxy_env_file)
+    if [ -f "$_psu_f" ]; then
+        _psu_u=$(sed -n 's/^export ALL_PROXY="\(.*\)"$/\1/p' "$_psu_f" 2>/dev/null | head -n 1)
+        if [ -n "$_psu_u" ]; then
+            printf '%s\n' "$_psu_u"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+cmd_proxy_status() {
+    _pst_f=$(proxy_env_file)
+    if [ -f "$_pst_f" ]; then
+        _pst_url=$(proxy_socks_url)
+        if [ -z "$_pst_url" ]; then
+            say "Прокси: файл $_pst_f есть, но повреждён (нет ALL_PROXY)"
+            say "  пересоздайте: kos-anon proxy on"
+        else
+            say "Прокси: включён ($_pst_url)"
+            _pst_hp=${_pst_url#*://}
+            _pst_hp=${_pst_hp%%/*}
+            _pst_h=${_pst_hp%:*}
+            _pst_p=${_pst_hp##*:}
+            if port_open "$_pst_h" "$_pst_p"; then
+                say "  порт $_pst_h:$_pst_p: доступен"
+            else
+                _pst_rc=$?
+                if [ "$_pst_rc" = 2 ]; then
+                    say "  порт $_pst_h:$_pst_p: проверить не удалось (нет nc)"
+                else
+                    say "  порт $_pst_h:$_pst_p: НЕ доступен (Tor/прокси не запущен?)"
+                fi
+            fi
+        fi
+        say "  файл: $_pst_f (подключение: . $_pst_f)"
+        [ -f "$CONF_DIR/proxychains.conf" ] && say "  proxychains: $CONF_DIR/proxychains.conf"
+        [ -f /etc/chromium/policies/managed/kos-anon-proxy.json ] && \
+            say "  Chromium: политика прокси /etc/chromium/policies/managed/kos-anon-proxy.json"
+    else
+        say "Прокси: выключен (файл $_pst_f отсутствует)"
+    fi
+}
+
+cmd_proxy_on() {
+    _po_arg=${1:-127.0.0.1:9050}
+    case "$_po_arg" in
+        *://*)
+            _po_scheme=${_po_arg%%://*}
+            _po_rest=${_po_arg#*://}
+            _po_hp=${_po_rest%%/*}
+            ;;
+        *)
+            _po_scheme=socks5h
+            _po_hp=$_po_arg
+            ;;
+    esac
+    case "$_po_scheme" in
+        socks5|socks5h|http|https) ;;
+        *)
+            err "неподдерживаемая схема прокси: $_po_scheme (socks5h, socks5, http, https)"
+            exit 2
+            ;;
+    esac
+    _po_host=${_po_hp%:*}
+    _po_port=${_po_hp##*:}
+    if [ "$_po_host" = "$_po_hp" ] || [ -z "$_po_host" ] || [ -z "$_po_port" ]; then
+        err "формат адреса: ХОСТ:ПОРТ (например 127.0.0.1:9050)"
+        exit 2
+    fi
+    case "$_po_host" in
+        *[!A-Za-z0-9._-]*)
+            err "некорректный хост: $_po_host"
+            exit 2
+            ;;
+    esac
+    case "$_po_port" in
+        ''|*[!0-9]*)
+            err "некорректный порт: $_po_port"
+            exit 2
+            ;;
+    esac
+    [ "$_po_port" -ge 1 ] && [ "$_po_port" -le 65535 ] || {
+        err "порт вне диапазона 1..65535"
+        exit 2
+    }
+    _po_url="$_po_scheme://$_po_host:$_po_port"
+    ensure_conf || {
+        err "не удалось создать $CONF_DIR"
+        exit 1
+    }
+    _po_env=$(proxy_env_file)
+    _po_tmp="$_po_env.tmp.$$"
+    cat > "$_po_tmp" <<EOF
+# kOS kos-anon: SOCKS5/HTTP-прокси для приложений
+# Подключение в текущей оболочке: . $_po_env
+export ALL_PROXY="$_po_url"
+export all_proxy="$_po_url"
+export HTTP_PROXY="$_po_url"
+export http_proxy="$_po_url"
+export HTTPS_PROXY="$_po_url"
+export https_proxy="$_po_url"
+export NO_PROXY="localhost,127.0.0.1,::1"
+export no_proxy="localhost,127.0.0.1,::1"
+EOF
+    chmod 644 "$_po_tmp" 2>/dev/null
+    mv -f "$_po_tmp" "$_po_env" 2>/dev/null || {
+        rm -f "$_po_tmp" 2>/dev/null
+        err "не удалось записать $_po_env"
+        exit 1
+    }
+
+    case "$_po_scheme" in
+        socks5|socks5h) _po_pc_proto=socks5 ;;
+        http|https) _po_pc_proto=http ;;
+        *) _po_pc_proto=socks5 ;;
+    esac
+    _po_pc="$CONF_DIR/proxychains.conf"
+    cat > "$_po_pc" <<EOF
+# kOS kos-anon: конфиг proxychains (proxychains-ng)
+dynamic_chain
+proxy_dns
+tcp_read_time_out 15000
+tcp_connect_time_out 8000
+[ProxyList]
+$_po_pc_proto $_po_host $_po_port
+EOF
+    chmod 644 "$_po_pc" 2>/dev/null
+    say "Прокси включён: $_po_url"
+    say "Файл окружения: $_po_env"
+    say "Подключение: . $_po_env   (или: eval \"\$(kos-anon proxy env)\")"
+    say "proxychains-конфиг: $_po_pc"
+
+    if command -v proxychains >/dev/null 2>&1 || command -v proxychains4 >/dev/null 2>&1; then
+        for _po_syspc in /etc/proxychains.conf /etc/proxychains/proxychains.conf; do
+            if [ -f "$_po_syspc" ] && [ -w "$_po_syspc" ]; then
+                _po_bak="$STATE_DIR/proxychains.orig.${_po_syspc##*/}"
+                if ensure_state && [ ! -f "$_po_bak" ]; then
+                    cp "$_po_syspc" "$_po_bak" 2>/dev/null
+                    chmod 600 "$_po_bak" 2>/dev/null
+                fi
+                if cp "$_po_pc" "$_po_syspc" 2>/dev/null; then
+                    say "Обновлён системный конфиг proxychains: $_po_syspc (резервная копия: $_po_bak)"
+                fi
+            fi
+        done
+    fi
+
+    if is_root || [ -d /etc/chromium/policies/managed ]; then
+        _po_cdir=/etc/chromium/policies/managed
+        if mkdir -p "$_po_cdir" 2>/dev/null; then
+            _po_chromium_url="$_po_scheme://$_po_host:$_po_port"
+            case "$_po_scheme" in
+                socks5h) _po_chromium_url="socks5://$_po_host:$_po_port" ;;
+            esac
+            if printf '{\n  "ProxyMode": "fixed_servers",\n  "ProxyServer": "%s",\n  "ProxyBypassList": "localhost,127.0.0.1,::1"\n}\n' \
+                "$_po_chromium_url" > "$_po_cdir/kos-anon-proxy.json" 2>/dev/null; then
+                chmod 644 "$_po_cdir/kos-anon-proxy.json" 2>/dev/null
+                say "Chromium: политика прокси записана ($_po_cdir/kos-anon-proxy.json); перезапустите браузер"
+            fi
+        fi
+    fi
+    say "Примечание: не все программы слушают переменные прокси; для них используйте"
+    say "proxychains (если установлен) или флаг приложения (Chromium: --proxy-server)."
+}
+
+cmd_proxy_off() {
+    _pof_env=$(proxy_env_file)
+    _pof_any=0
+    if [ -f "$_pof_env" ]; then
+        rm -f "$_pof_env" 2>/dev/null
+        _pof_any=1
+    fi
+    if [ -f "$CONF_DIR/proxychains.conf" ]; then
+        rm -f "$CONF_DIR/proxychains.conf" 2>/dev/null
+        _pof_any=1
+    fi
+    if [ -f /etc/chromium/policies/managed/kos-anon-proxy.json ]; then
+        rm -f /etc/chromium/policies/managed/kos-anon-proxy.json 2>/dev/null
+        _pof_any=1
+    fi
+    for _pof_bak in "$STATE_DIR"/proxychains.orig.*; do
+        [ -f "$_pof_bak" ] || continue
+        _pof_base=${_pof_bak##*/proxychains.orig.}
+        for _pof_syspc in /etc/proxychains.conf /etc/proxychains/proxychains.conf; do
+            if [ "${_pof_syspc##*/}" = "$_pof_base" ] && [ -d "$(dirname "$_pof_syspc")" ]; then
+                if cp "$_pof_bak" "$_pof_syspc" 2>/dev/null; then
+                    rm -f "$_pof_bak" 2>/dev/null
+                    say "Восстановлен системный конфиг proxychains: $_pof_syspc"
+                fi
+            fi
+        done
+    done
+    if [ "$_pof_any" = 1 ]; then
+        say "Прокси выключен."
+        say "В текущей оболочке выполните: unset ALL_PROXY all_proxy HTTP_PROXY http_proxy HTTPS_PROXY https_proxy"
+    else
+        say "Прокси уже выключен."
+    fi
+}
+
+cmd_proxy_env() {
+    _pve_f=$(proxy_env_file)
+    if [ ! -f "$_pve_f" ]; then
+        err "прокси выключен (нет $_pve_f); включите: kos-anon proxy on"
+        exit 1
+    fi
+    cat "$_pve_f"
+}
+
+# ------------------------------------------------------------------------------
+# Kill switch (iptables / nftables)
+# ------------------------------------------------------------------------------
+
+ks_backend() {
+    if command -v iptables >/dev/null 2>&1; then
+        if iptables -L OUTPUT -n >/dev/null 2>&1; then
+            printf 'iptables\n'
+            return 0
+        fi
+        if ! is_root; then
+            printf 'iptables-noroot\n'
+            return 2
+        fi
+    fi
+    if command -v nft >/dev/null 2>&1; then
+        if nft list ruleset >/dev/null 2>&1; then
+            printf 'nft\n'
+            return 0
+        fi
+        if ! is_root; then
+            printf 'nft-noroot\n'
+            return 2
+        fi
+    fi
+    printf 'none\n'
+    return 1
+}
+
+ks_on_ip6tables() {
+    command -v ip6tables >/dev/null 2>&1 || return 2
+    ip6tables -L OUTPUT -n >/dev/null 2>&1 || return 2
+    if ip6tables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+        return 0
+    fi
+    _k6_cleanup() {
+        ip6tables -D OUTPUT -j KOS_ANON 2>/dev/null
+        ip6tables -F KOS_ANON 2>/dev/null
+        ip6tables -X KOS_ANON 2>/dev/null
+    }
+    if ! ip6tables -N KOS_ANON 2>/dev/null; then
+        ip6tables -F KOS_ANON 2>/dev/null || return 1
+    fi
+    if ! ip6tables -A KOS_ANON -o lo -j ACCEPT 2>/dev/null; then
+        _k6_cleanup
+        return 1
+    fi
+    if ! ip6tables -A KOS_ANON -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
+        if ! ip6tables -A KOS_ANON -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
+            _k6_cleanup
+            return 1
+        fi
+    fi
+    if ! ip6tables -A KOS_ANON -p udp --dport 547 -j ACCEPT 2>/dev/null; then
+        _k6_cleanup
+        return 1
+    fi
+    for _k6_ns in $(current_ns); do
+        case "$_k6_ns" in
+            *:*) ;;
+            *) continue ;;
+        esac
+        if ! ip6tables -A KOS_ANON -p udp -d "$_k6_ns" --dport 53 -j ACCEPT 2>/dev/null; then
+            _k6_cleanup
+            return 1
+        fi
+        if ! ip6tables -A KOS_ANON -p tcp -d "$_k6_ns" --dport 53 -j ACCEPT 2>/dev/null; then
+            _k6_cleanup
+            return 1
+        fi
+    done
+    if [ -n "$_ks_tor_user" ]; then
+        if ! ip6tables -A KOS_ANON -m owner --uid-owner "$_ks_tor_user" -j ACCEPT 2>/dev/null; then
+            _k6_cleanup
+            return 1
+        fi
+    elif tor_installed; then
+        if ! ip6tables -A KOS_ANON -p tcp -m multiport --dports 443,9001,9030 -j ACCEPT 2>/dev/null; then
+            _k6_cleanup
+            return 1
+        fi
+    fi
+    if ! ip6tables -A KOS_ANON -j DROP 2>/dev/null; then
+        _k6_cleanup
+        return 1
+    fi
+    if ! ip6tables -I OUTPUT 1 -j KOS_ANON 2>/dev/null; then
+        _k6_cleanup
+        return 1
+    fi
+    return 0
+}
+
+cmd_killswitch_status() {
+    _ks_b=$(ks_backend 2>/dev/null)
+    say "Kill switch:"
+    case "$_ks_b" in
+        iptables)
+            if iptables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+                say "  статус: включён (iptables, цепочка KOS_ANON)"
+                if command -v ip6tables >/dev/null 2>&1 && ip6tables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+                    say "  IPv6: тоже ограничен (ip6tables)"
+                else
+                    say "  IPv6: ip6tables не активен (IPv6 может обходить фильтр)"
+                fi
+            else
+                say "  статус: выключен (iptables доступен)"
+            fi
+            ;;
+        nft)
+            if nft list table inet kos_anon >/dev/null 2>&1; then
+                say "  статус: включён (nftables, table inet kos_anon)"
+            else
+                say "  статус: выключен (nftables доступен)"
+            fi
+            ;;
+        iptables-noroot|nft-noroot)
+            say "  статус: проверить нельзя без root (инструмент найден, прав нет)"
+            ;;
+        *)
+            say "  статус: недоступен (iptables/nftables не найдены)"
+            say "  честный fallback: правила не применяются; используйте прокси/Tor в приложениях"
+            ;;
+    esac
+}
+
+ks_on_iptables() {
+    if iptables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+        say "Kill switch уже включён (iptables)."
+        return 0
+    fi
+    _ks_add() {
+        iptables -A KOS_ANON "$@" 2>/dev/null
+    }
+    _ks_cleanup() {
+        iptables -D OUTPUT -j KOS_ANON 2>/dev/null
+        iptables -F KOS_ANON 2>/dev/null
+        iptables -X KOS_ANON 2>/dev/null
+    }
+    if ! iptables -N KOS_ANON 2>/dev/null; then
+        if ! iptables -F KOS_ANON 2>/dev/null; then
+            err "iptables: не удалось создать цепочку KOS_ANON"
+            return 1
+        fi
+    fi
+    if ! _ks_add -o lo -j ACCEPT; then
+        _ks_cleanup
+        err "iptables: не удалось добавить правило loopback"
+        return 1
+    fi
+    if ! _ks_add -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; then
+        if ! _ks_add -m state --state ESTABLISHED,RELATED -j ACCEPT; then
+            _ks_cleanup
+            err "iptables: нет модуля conntrack/state"
+            return 1
+        fi
+    fi
+    if ! _ks_add -p udp --dport 67 -j ACCEPT; then
+        _ks_cleanup
+        err "iptables: не удалось разрешить DHCP"
+        return 1
+    fi
+    _ks_dns_any=0
+    for _ks_ns in $(current_ns); do
+        case "$_ks_ns" in
+            *:*|''|*[!0-9.]*) continue ;;
+        esac
+        _ks_dns_any=1
+        if ! _ks_add -p udp -d "$_ks_ns" --dport 53 -j ACCEPT; then
+            _ks_cleanup
+            err "iptables: ошибка правила DNS для $_ks_ns"
+            return 1
+        fi
+        if ! _ks_add -p tcp -d "$_ks_ns" --dport 53 -j ACCEPT; then
+            _ks_cleanup
+            err "iptables: ошибка правила DNS для $_ks_ns"
+            return 1
+        fi
+    done
+    _ks_tor_user=""
+    for _ks_u in tor debian-tor _tor; do
+        if id "$_ks_u" >/dev/null 2>&1; then
+            _ks_tor_user=$_ks_u
+            break
+        fi
+    done
+    if [ -n "$_ks_tor_user" ]; then
+        if ! _ks_add -m owner --uid-owner "$_ks_tor_user" -j ACCEPT; then
+            _ks_cleanup
+            err "iptables: не удалось разрешить пользователя $_ks_tor_user"
+            return 1
+        fi
+    elif tor_installed; then
+        if ! _ks_add -p tcp -m multiport --dports 443,9001,9030 -j ACCEPT; then
+            if ! _ks_add -p tcp --dport 443 -j ACCEPT || \
+               ! _ks_add -p tcp --dport 9001 -j ACCEPT || \
+               ! _ks_add -p tcp --dport 9030 -j ACCEPT; then
+                _ks_cleanup
+                err "iptables: не удалось разрешить порты Tor"
+                return 1
+            fi
+        fi
+        warn "Tor установлен, но пользователя tor нет: разрешены TCP 443/9001/9030 (приложения могут обойти kill switch по 443)"
+    fi
+    if ! _ks_add -j DROP; then
+        _ks_cleanup
+        err "iptables: не удалось добавить DROP"
+        return 1
+    fi
+    if ! iptables -I OUTPUT 1 -j KOS_ANON 2>/dev/null; then
+        _ks_cleanup
+        err "iptables: не удалось вставить правило в OUTPUT"
+        return 1
+    fi
+    if ks_on_ip6tables; then
+        say "IPv6: исходящий трафик тоже ограничен (ip6tables, цепочка KOS_ANON)."
+    else
+        _ks6_rc=$?
+        if [ "$_ks6_rc" = 1 ]; then
+            warn "ip6tables: не удалось применить правила IPv6 — IPv6 не фильтруется"
+        else
+            say "IPv6: ip6tables недоступен — IPv6 не фильтруется (используйте nftables или отключите IPv6)."
+        fi
+    fi
+    say "Kill switch включён (iptables)."
+    say "Разрешены: loopback, установленные соединения, DHCP, DNS к текущим резолверам."
+    if [ -n "$_ks_tor_user" ]; then
+        say "Разрешён трафик пользователя $_ks_tor_user (Tor)."
+    elif tor_installed; then
+        say "Tor установлен без отдельного пользователя: разрешены TCP 443/9001/9030."
+    else
+        say "Tor не установлен: исходящий трафик в интернет заблокирован (кроме DNS/DHCP)."
+    fi
+    if current_ns | grep -qx '10.0.2.3'; then
+        warn "DNS разрешён к 10.0.2.3 (QEMU NAT) — это DNS-утечка; смените DNS: kos-anon dns doh"
+    fi
+    say "Выключить: kos-anon killswitch off (или перезагрузка — правила живут в памяти)."
+    return 0
+}
+
+ks_on_nft() {
+    if nft list table inet kos_anon >/dev/null 2>&1; then
+        say "Kill switch уже включён (nftables)."
+        return 0
+    fi
+    _ks_rules='table inet kos_anon {
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+    udp dport 67 accept
+'
+    for _ks_ns in $(current_ns); do
+        case "$_ks_ns" in
+            *:*|''|*[!0-9.]*) continue ;;
+        esac
+        _ks_rules="${_ks_rules}    ip daddr $_ks_ns udp dport 53 accept
+    ip daddr $_ks_ns tcp dport 53 accept
+"
+    done
+    _ks_tor_user=""
+    for _ks_u in tor debian-tor _tor; do
+        if id "$_ks_u" >/dev/null 2>&1; then
+            _ks_tor_user=$_ks_u
+            break
+        fi
+    done
+    if [ -n "$_ks_tor_user" ]; then
+        _ks_uid=$(id -u "$_ks_tor_user" 2>/dev/null)
+        if [ -n "$_ks_uid" ]; then
+            _ks_rules="${_ks_rules}    meta skuid $_ks_uid accept
+"
+        fi
+    elif tor_installed; then
+        _ks_rules="${_ks_rules}    tcp dport { 443, 9001, 9030 } accept
+"
+        warn "Tor установлен, но пользователя tor нет: разрешены TCP 443/9001/9030 (приложения могут обойти kill switch по 443)"
+    fi
+    _ks_rules="${_ks_rules}  }
+}
+"
+    if printf '%s' "$_ks_rules" | nft -f - 2>/dev/null; then
+        say "Kill switch включён (nftables, table inet kos_anon)."
+        say "Разрешены: loopback, установленные соединения, DHCP, DNS к текущим резолверам, Tor."
+        say "Выключить: kos-anon killswitch off (или перезагрузка)."
+        return 0
+    fi
+    nft delete table inet kos_anon 2>/dev/null
+    err "nftables: не удалось применить правила"
+    return 1
+}
+
+cmd_killswitch_on() {
+    if ! is_root; then
+        err "нужны права root для iptables/nftables"
+        exit 1
+    fi
+    _ks_b=$(ks_backend 2>/dev/null)
+    case "$_ks_b" in
+        iptables)
+            ks_on_iptables || exit 1
+            ;;
+        nft)
+            ks_on_nft || exit 1
+            ;;
+        *)
+            err "kill switch недоступен: iptables/nftables не работают (нет пакета, модулей ядра или прав)"
+            say "Fallback: используйте kos-anon proxy on и приложения через прокси, либо отключите сеть."
+            exit 1
+            ;;
+    esac
+}
+
+cmd_killswitch_off() {
+    if ! is_root; then
+        err "нужны права root для iptables/nftables"
+        exit 1
+    fi
+    _ks_b=$(ks_backend 2>/dev/null)
+    case "$_ks_b" in
+        iptables)
+            if ! iptables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+                say "Kill switch не был включён (iptables)."
+                return 0
+            fi
+            while iptables -C OUTPUT -j KOS_ANON 2>/dev/null; do
+                iptables -D OUTPUT -j KOS_ANON 2>/dev/null || break
+            done
+            iptables -F KOS_ANON 2>/dev/null
+            iptables -X KOS_ANON 2>/dev/null
+            if command -v ip6tables >/dev/null 2>&1 && ip6tables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+                while ip6tables -C OUTPUT -j KOS_ANON 2>/dev/null; do
+                    ip6tables -D OUTPUT -j KOS_ANON 2>/dev/null || break
+                done
+                ip6tables -F KOS_ANON 2>/dev/null
+                ip6tables -X KOS_ANON 2>/dev/null
+            fi
+            say "Kill switch выключен (iptables)."
+            ;;
+        nft)
+            if nft delete table inet kos_anon 2>/dev/null; then
+                say "Kill switch выключен (nftables)."
+            else
+                say "Kill switch не был включён (nftables)."
+            fi
+            ;;
+        *)
+            say "Kill switch недоступен (iptables/nftables не найдены) — снимать нечего."
+            ;;
+    esac
+}
+
+# ------------------------------------------------------------------------------
+# MAC и hostname
+# ------------------------------------------------------------------------------
+
+mac_state_file() {
+    printf '%s/mac.state\n' "$STATE_DIR"
+}
+
+mac_get_saved() {
+    _mgs_f=$(mac_state_file)
+    [ -f "$_mgs_f" ] || return 1
+    _mgs_v=$(awk -v i="$1" '$1 == i { print $2; exit }' "$_mgs_f" 2>/dev/null)
+    [ -n "$_mgs_v" ] || return 1
+    printf '%s\n' "$_mgs_v"
+}
+
+mac_set_saved() {
+    ensure_state || return 1
+    _mss_f=$(mac_state_file)
+    _mss_tmp="$_mss_f.tmp.$$"
+    if [ -f "$_mss_f" ]; then
+        awk -v i="$1" '$1 != i { print }' "$_mss_f" > "$_mss_tmp" 2>/dev/null
+    else
+        : > "$_mss_tmp" 2>/dev/null
+    fi
+    printf '%s %s\n' "$1" "$2" >> "$_mss_tmp"
+    chmod 600 "$_mss_tmp" 2>/dev/null
+    mv -f "$_mss_tmp" "$_mss_f" 2>/dev/null
+}
+
+mac_del_saved() {
+    _mds_f=$(mac_state_file)
+    [ -f "$_mds_f" ] || return 0
+    _mds_tmp="$_mds_f.tmp.$$"
+    awk -v i="$1" '$1 != i { print }' "$_mds_f" > "$_mds_tmp" 2>/dev/null
+    chmod 600 "$_mds_tmp" 2>/dev/null
+    mv -f "$_mds_tmp" "$_mds_f" 2>/dev/null
+}
+
+cmd_mac_status() {
+    _ms_if=${1:-$(default_iface 2>/dev/null)}
+    if [ -z "$_ms_if" ] || ! iface_exists "$_ms_if"; then
+        say "MAC: сетевой интерфейс не найден"
+        return 0
+    fi
+    _ms_cur=$(iface_mac "$_ms_if")
+    _ms_orig=$(mac_get_saved "$_ms_if" 2>/dev/null)
+    if [ -n "$_ms_orig" ]; then
+        if [ "$_ms_cur" = "$_ms_orig" ]; then
+            say "MAC $_ms_if: $_ms_cur (восстановлен исходный; сохранён: $_ms_orig)"
+        else
+            say "MAC $_ms_if: $_ms_cur (рандомизирован; исходный: $_ms_orig)"
+        fi
+    else
+        say "MAC $_ms_if: $_ms_cur (исходный, не рандомизирован)"
+    fi
+}
+
+cmd_mac_randomize() {
+    _mr_if=${1:-$(default_iface 2>/dev/null)}
+    if [ -z "$_mr_if" ] || ! iface_exists "$_mr_if"; then
+        err "интерфейс не найден: ${_mr_if:-?}"
+        exit 1
+    fi
+    if ! is_root; then
+        err "нужны права root для смены MAC"
+        exit 1
+    fi
+    if ! command -v ip >/dev/null 2>&1; then
+        err "команда ip не найдена (нужен пакет iproute2)"
+        exit 1
+    fi
+    _mr_cur=$(iface_mac "$_mr_if")
+    _mr_orig=$(mac_get_saved "$_mr_if" 2>/dev/null)
+    if [ -z "$_mr_orig" ]; then
+        _mr_orig=$_mr_cur
+        mac_set_saved "$_mr_if" "$_mr_orig" || {
+            err "не удалось сохранить исходный MAC в $STATE_DIR"
+            exit 1
+        }
+    fi
+    _mr_new=""
+    _mr_try=0
+    while [ "$_mr_try" -lt 5 ]; do
+        _mr_new=$(random_mac 2>/dev/null)
+        if [ -n "$_mr_new" ] && [ "$_mr_new" != "$_mr_cur" ]; then
+            break
+        fi
+        _mr_new=""
+        _mr_try=$((_mr_try + 1))
+    done
+    if [ -z "$_mr_new" ]; then
+        err "не удалось сгенерировать MAC"
+        exit 1
+    fi
+    ip link set dev "$_mr_if" down 2>/dev/null
+    if ! ip link set dev "$_mr_if" address "$_mr_new" 2>/dev/null; then
+        ip link set dev "$_mr_if" up 2>/dev/null
+        err "не удалось сменить MAC на $_mr_if (драйвер или права?)"
+        exit 1
+    fi
+    ip link set dev "$_mr_if" up 2>/dev/null
+    _mr_now=$(iface_mac "$_mr_if")
+    if [ "$_mr_now" != "$_mr_new" ]; then
+        warn "MAC не подтверждён: ожидался $_mr_new, сейчас ${_mr_now:-?}"
+    fi
+    say "MAC $_mr_if изменён: $_mr_cur -> ${_mr_now:-$_mr_new}"
+    say "Исходный MAC сохранён: $_mr_orig (восстановить: kos-anon mac restore $_mr_if)"
+    say "Для реального DHCP обновите аренду: udhcpc -i $_mr_if -n -q"
+}
+
+cmd_mac_restore() {
+    _mrr_if=${1:-$(default_iface 2>/dev/null)}
+    if [ -z "$_mrr_if" ]; then
+        err "интерфейс не найден"
+        exit 1
+    fi
+    if ! is_root; then
+        err "нужны права root для смены MAC"
+        exit 1
+    fi
+    if ! command -v ip >/dev/null 2>&1; then
+        err "команда ip не найдена (нужен пакет iproute2)"
+        exit 1
+    fi
+    _mrr_orig=$(mac_get_saved "$_mrr_if" 2>/dev/null)
+    if [ -z "$_mrr_orig" ]; then
+        err "сохранённого исходного MAC для $_mrr_if нет (rand не запускался?)"
+        exit 1
+    fi
+    ip link set dev "$_mrr_if" down 2>/dev/null
+    if ! ip link set dev "$_mrr_if" address "$_mrr_orig" 2>/dev/null; then
+        ip link set dev "$_mrr_if" up 2>/dev/null
+        err "не удалось восстановить MAC на $_mrr_if"
+        exit 1
+    fi
+    ip link set dev "$_mrr_if" up 2>/dev/null
+    mac_del_saved "$_mrr_if"
+    say "MAC $_mrr_if восстановлен: $_mrr_orig"
+}
+
+current_hostname() {
+    if command -v hostname >/dev/null 2>&1; then
+        _ch=$(hostname 2>/dev/null)
+        if [ -n "$_ch" ]; then
+            printf '%s\n' "$_ch"
+            return 0
+        fi
+    fi
+    if [ -r /proc/sys/kernel/hostname ]; then
+        cat /proc/sys/kernel/hostname 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
+set_hostname() {
+    _sh_new=$1
+    _sh_ok=0
+    if command -v hostname >/dev/null 2>&1; then
+        hostname "$_sh_new" 2>/dev/null && _sh_ok=1
+    fi
+    if [ "$_sh_ok" = 0 ] && [ -w /proc/sys/kernel/hostname ]; then
+        printf '%s\n' "$_sh_new" > /proc/sys/kernel/hostname 2>/dev/null && _sh_ok=1
+    fi
+    if [ "$_sh_ok" = 1 ]; then
+        _sh_dir=$(dirname "$HOSTFILE")
+        if [ -d "$_sh_dir" ]; then
+            if printf '%s\n' "$_sh_new" > "$HOSTFILE" 2>/dev/null; then
+                chmod 644 "$HOSTFILE" 2>/dev/null
+            fi
+        fi
+    fi
+    [ "$_sh_ok" = 1 ]
+}
+
+cmd_hostname_status() {
+    _hs_cur=$(current_hostname 2>/dev/null)
+    _hs_orig=$(cat "$STATE_DIR/hostname.orig" 2>/dev/null)
+    if [ -n "$_hs_orig" ]; then
+        if [ "$_hs_cur" = "$_hs_orig" ]; then
+            say "Hostname: $_hs_cur (восстановлен исходный)"
+        else
+            say "Hostname: $_hs_cur (рандомизирован; исходный: $_hs_orig)"
+        fi
+    else
+        say "Hostname: ${_hs_cur:-?} (текущий)"
+    fi
+    if [ -f "$HOSTFILE" ]; then
+        say "  $HOSTFILE: $(cat "$HOSTFILE" 2>/dev/null)"
+    fi
+}
+
+cmd_hostname_randomize() {
+    if ! is_root; then
+        err "нужны права root для смены hostname"
+        exit 1
+    fi
+    _hr_cur=$(current_hostname 2>/dev/null)
+    _hr_orig=$(cat "$STATE_DIR/hostname.orig" 2>/dev/null)
+    if [ -z "$_hr_orig" ]; then
+        ensure_state || {
+            err "не удалось создать каталог состояния: $STATE_DIR"
+            exit 1
+        }
+        printf '%s\n' "$_hr_cur" > "$STATE_DIR/hostname.orig" 2>/dev/null
+        chmod 600 "$STATE_DIR/hostname.orig" 2>/dev/null
+    fi
+    _hr_hex=$(rand_hex 3 2>/dev/null)
+    if [ -z "$_hr_hex" ]; then
+        err "не удалось сгенерировать hostname"
+        exit 1
+    fi
+    _hr_new="kos-$_hr_hex"
+    if ! set_hostname "$_hr_new"; then
+        err "не удалось сменить hostname"
+        exit 1
+    fi
+    _hr_now=$(current_hostname 2>/dev/null)
+    say "Hostname изменён: ${_hr_cur:-?} -> ${_hr_now:-$_hr_new}"
+    say "Исходный сохранён: $_hr_orig (восстановить: kos-anon hostname restore)"
+}
+
+cmd_hostname_restore() {
+    if ! is_root; then
+        err "нужны права root для смены hostname"
+        exit 1
+    fi
+    _hnr_orig=$(cat "$STATE_DIR/hostname.orig" 2>/dev/null)
+    if [ -z "$_hnr_orig" ]; then
+        err "сохранённого исходного hostname нет (randomize не запускался?)"
+        exit 1
+    fi
+    if ! set_hostname "$_hnr_orig"; then
+        err "не удалось восстановить hostname"
+        exit 1
+    fi
+    rm -f "$STATE_DIR/hostname.orig" 2>/dev/null
+    say "Hostname восстановлен: $_hnr_orig"
+}
+
+# ------------------------------------------------------------------------------
+# Очистка следов
+# ------------------------------------------------------------------------------
+
+find_wipe_cmd() {
+    if [ -n "${KOS_WIPE_BIN:-}" ] && [ -f "$KOS_WIPE_BIN" ]; then
+        WIPE_MODE=sh
+        WIPE_BIN=$KOS_WIPE_BIN
+        return 0
+    fi
+    if command -v kos-wipe >/dev/null 2>&1; then
+        WIPE_MODE=direct
+        WIPE_BIN=kos-wipe
+        return 0
+    fi
+    if [ -f "$SELF_DIR/kos-wipe" ]; then
+        WIPE_MODE=sh
+        WIPE_BIN="$SELF_DIR/kos-wipe"
+        return 0
+    fi
+    return 1
+}
+
+run_kos_wipe() {
+    if [ "$WIPE_MODE" = "sh" ]; then
+        sh "$WIPE_BIN" "$@"
+    else
+        "$WIPE_BIN" "$@"
+    fi
+}
+
+cmd_clean() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --browser) CLEAN_BROWSER=1; shift ;;
+            --free) CLEAN_FREE=1; shift ;;
+            --all) CLEAN_BROWSER=1; CLEAN_FREE=1; shift ;;
+            -y|--yes) CLEAN_YES=1; shift ;;
+            --max-mb)
+                [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+                CLEAN_MAX_MB=$2
+                shift 2
+                ;;
+            --seconds)
+                [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+                CLEAN_SECONDS=$2
+                shift 2
+                ;;
+            -h|--help) usage; exit 0 ;;
+            *)
+                err "clean: неизвестный параметр: $1"
+                exit 2
+                ;;
+        esac
+    done
+
+    if ! confirm_yn "Очистить историю shell, /tmp и /run/kos/*.log?"; then
+        say "отменено."
+        return 0
+    fi
+    _cl_browser_ok=0
+    if [ "$CLEAN_BROWSER" = 1 ]; then
+        if confirm_yn "Очистить кэши браузера (только кэш, не профиль/пароли)?"; then
+            _cl_browser_ok=1
+        fi
+    fi
+    _cl_free_ok=0
+    if [ "$CLEAN_FREE" = 1 ]; then
+        if confirm_yn "Затереть свободное место (по умолчанию /persist, до 64 МиБ / 15 с)?"; then
+            _cl_free_ok=1
+        fi
+    fi
+
+    if find_wipe_cmd; then
+        if [ "$_cl_browser_ok" = 1 ]; then
+            run_kos_wipe --caches --browser --yes
+        else
+            run_kos_wipe --caches --yes
+        fi
+        if [ "$_cl_free_ok" = 1 ]; then
+            _cl_fargs="--free --yes"
+            [ -n "$CLEAN_MAX_MB" ] && _cl_fargs="$_cl_fargs --max-mb $CLEAN_MAX_MB"
+            [ -n "$CLEAN_SECONDS" ] && _cl_fargs="$_cl_fargs --seconds $CLEAN_SECONDS"
+            # shellcheck disable=SC2086
+            run_kos_wipe $_cl_fargs
+        fi
+    else
+        warn "kos-wipe не найден — обычная очистка без затирания"
+        _cl_home=${HOME:-/root}
+        for _cl_f in \
+            "$_cl_home/.ash_history" "$_cl_home/.sh_history" \
+            "$_cl_home/.bash_history" "$_cl_home/.zsh_history" \
+            "$_cl_home/.zhistory" "$_cl_home/.lesshst" "$_cl_home/.wget-hsts"
+        do
+            [ -f "$_cl_f" ] || continue
+            if : > "$_cl_f" 2>/dev/null; then
+                say "очищена история: $_cl_f"
+            fi
+        done
+        if [ -d /tmp ]; then
+            find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} \; 2>/dev/null
+            say "очищен: /tmp"
+        fi
+        for _cl_f in /run/kos/*.log; do
+            [ -f "$_cl_f" ] || continue
+            rm -f "$_cl_f" 2>/dev/null && say "очищен лог: $_cl_f"
+        done
+        [ "$_cl_browser_ok" = 1 ] && warn "кэши браузера: нужен kos-wipe"
+        [ "$_cl_free_ok" = 1 ] && warn "затирание свободного места: нужен kos-wipe"
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Проверка утечек
+# ------------------------------------------------------------------------------
+
+cmd_check() {
+    say "=== Проверка утечек и анонимности (kOS) ==="
+
+    if ! tor_installed; then
+        say "[Tor] не установлен в образе — трафик НЕ через Tor."
+    elif tor_running; then
+        say "[Tor] запущен (pid $TOR_PID)."
+        if [ "$OFFLINE" = 1 ]; then
+            say "  проверка check.torproject.org пропущена (KOS_ANON_OFFLINE=1)"
+        else
+            cmd_tor_check | sed 's/^/  /'
+        fi
+    else
+        say "[Tor] установлен, но не запущен."
+    fi
+
+    say "[Прокси]"
+    cmd_proxy_status | sed 's/^/  /'
+
+    say "[IP]"
+    if [ "$OFFLINE" = 1 ]; then
+        say "  внешний IP: проверка пропущена (KOS_ANON_OFFLINE=1)"
+    else
+        if command -v ip >/dev/null 2>&1; then
+            _ck_l4=$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" { split($4, a, "/"); print a[1] }' | tr '\n' ' ')
+            _ck_l4=$(printf '%s' "$_ck_l4" | sed 's/ *$//')
+            [ -n "$_ck_l4" ] && say "  локальные IPv4: $_ck_l4"
+        fi
+        if tor_running; then
+            say "  прямой запрос внешнего IP не выполняется, пока Tor запущен (чтобы не светить реальный IP)."
+            say "  внешний IP через Tor проверяется в разделе [Tor] выше."
+        else
+            _ck_ext=""
+            if command -v curl >/dev/null 2>&1; then
+                _ck_ext=$(curl -fsS --max-time 6 --connect-timeout 4 https://api.ipify.org 2>/dev/null)
+                if [ -z "$_ck_ext" ]; then
+                    _ck_ext=$(curl -fsS --max-time 6 --connect-timeout 4 https://ifconfig.me/ip 2>/dev/null)
+                fi
+            fi
+            if [ -n "$_ck_ext" ]; then
+                say "  внешний IP (как видят сайты): $_ck_ext"
+                case "$_ck_ext" in
+                    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|127.*)
+                        say "  ! это приватный/локальный адрес — проверьте сеть"
+                        ;;
+                esac
+                say "  В QEMU NAT внешний IP — это IP вашего хоста/провайдера; он не скрыт."
+            else
+                say "  внешний IP: не удалось получить (нет сети, curl отсутствует или сервис недоступен)"
+            fi
+        fi
+    fi
+
+    say "[DNS]"
+    dns_leak_report | sed 's/^/  /'
+
+    say "[IPv6]"
+    _ck_v6=""
+    if command -v ip >/dev/null 2>&1; then
+        _ck_v6=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6/ { print $2 }' | tr '\n' ' ')
+    fi
+    if [ -z "$_ck_v6" ] && [ -r /proc/net/if_inet6 ]; then
+        _ck_v6=$(awk '$1 != "00000000000000000000000000000001" && $1 !~ /^fe80/ { print $1 }' /proc/net/if_inet6 2>/dev/null | tr '\n' ' ')
+    fi
+    if [ -n "$_ck_v6" ]; then
+        _ck_v6=$(printf '%s' "$_ck_v6" | sed 's/ *$//')
+        say "  глобальные IPv6-адреса: $_ck_v6"
+        say "  ! IPv6 может обходить Tor/прокси (утечка). Отключите IPv6 или используйте kill switch."
+    else
+        say "  глобальных IPv6-адресов нет (хорошо: утечка по IPv6 маловероятна)"
+    fi
+
+    say "[MAC/hostname]"
+    cmd_mac_status | sed 's/^/  /'
+    cmd_hostname_status | sed 's/^/  /'
+
+    say "[Kill switch]"
+    cmd_killswitch_status | sed 's/^/  /'
+
+    say "[WebRTC]"
+    say "  из CLI не проверяется. kOSb запускается с --force-webrtc-ip-handling-policy=default_public_interface_only."
+    say "  Для полной проверки откройте тест WebRTC в браузере при включённом прокси/Tor."
+
+    say ""
+    say "Анонимность не абсолютна: QEMU NAT, DNS, IPv6, WebRTC, cookies и поведение"
+    say "могут раскрыть вас. Используйте инструменты законно и только для своих данных."
+}
+
+# ------------------------------------------------------------------------------
+# Статус
+# ------------------------------------------------------------------------------
+
+cmd_status() {
+    say "=== kOS — Центр анонимности ==="
+    if tor_installed; then
+        if tor_running; then
+            if port_open 127.0.0.1 9050; then
+                _st_t="запущен, SOCKS5 127.0.0.1:9050 доступен"
+            else
+                _st_t="запущен (pid $TOR_PID), SOCKS5 127.0.0.1:9050 не отвечает"
+            fi
+        else
+            _st_t="установлен, не запущен (kos-anon tor start)"
+        fi
+    else
+        _st_t="не установлен (пакет tor отсутствует в образе)"
+    fi
+    say "Tor:         $_st_t"
+
+    _st_f=$(proxy_env_file)
+    if [ -f "$_st_f" ]; then
+        _st_u=$(proxy_socks_url)
+        if [ -z "$_st_u" ]; then
+            _st_proxy="файл $_st_f повреждён (пересоздайте: kos-anon proxy on)"
+        else
+            _st_hp=${_st_u#*://}
+            _st_hp=${_st_hp%%/*}
+            _st_h=${_st_hp%:*}
+            _st_p=${_st_hp##*:}
+            if port_open "$_st_h" "$_st_p"; then
+                _st_pr="порт доступен"
+            else
+                _st_rc=$?
+                if [ "$_st_rc" = 2 ]; then _st_pr="порт не проверен (нет nc)"; else _st_pr="порт не отвечает"; fi
+            fi
+            _st_proxy="включён ($_st_u, $_st_pr)"
+        fi
+    else
+        _st_proxy="выключен (kos-anon proxy on)"
+    fi
+    say "Прокси:      $_st_proxy"
+
+    _st_ns=$(current_ns | tr '\n' ' ')
+    _st_ns=$(printf '%s' "$_st_ns" | sed 's/ *$//')
+    if [ -z "$_st_ns" ]; then
+        _st_dns="нет данных в $RESOLV"
+    else
+        _st_dns="$_st_ns"
+        if current_ns | grep -qx '10.0.2.3'; then
+            _st_dns="$_st_dns — QEMU NAT (утечка DNS!)"
+        fi
+        _st_prov=$(provider_from_ns)
+        [ -n "$_st_prov" ] && _st_dns="$_st_dns ($_st_prov)"
+    fi
+    say "DNS:         $_st_dns"
+    if _st_dd=$(local_doh_daemon); then
+        say "DNS-шифр.:   локальный демон $_st_dd"
+    else
+        say "DNS-шифр.:   нет локального DoH/DoT-демона (только обычный DNS:53)"
+    fi
+
+    _st_v6=""
+    if command -v ip >/dev/null 2>&1; then
+        _st_v6=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6/ { print $2; exit }')
+    elif [ -r /proc/net/if_inet6 ]; then
+        _st_v6=$(awk '$1 != "00000000000000000000000000000001" && $1 !~ /^fe80/ { print $1; exit }' /proc/net/if_inet6 2>/dev/null)
+    fi
+    if [ -n "$_st_v6" ]; then
+        say "IPv6:        есть глобальный адрес ($_st_v6) — риск утечки"
+    else
+        say "IPv6:        глобальных адресов нет"
+    fi
+
+    _st_if=$(default_iface 2>/dev/null)
+    if [ -n "$_st_if" ]; then
+        _st_mac=$(iface_mac "$_st_if")
+        _st_morig=$(mac_get_saved "$_st_if" 2>/dev/null)
+        if [ -n "$_st_morig" ]; then
+            if [ "$_st_mac" = "$_st_morig" ]; then
+                _st_m="$_st_if $_st_mac (восстановлен исходный)"
+            else
+                _st_m="$_st_if $_st_mac (рандомизирован, исходный $_st_morig)"
+            fi
+        else
+            _st_m="$_st_if $_st_mac (исходный)"
+        fi
+    else
+        _st_m="сетевой интерфейс не найден"
+    fi
+    say "MAC:         $_st_m"
+
+    _st_hn=$(current_hostname 2>/dev/null)
+    _st_horig=$(cat "$STATE_DIR/hostname.orig" 2>/dev/null)
+    if [ -n "$_st_horig" ]; then
+        if [ "$_st_hn" = "$_st_horig" ]; then
+            _st_h="$_st_hn (восстановлен исходный)"
+        else
+            _st_h="$_st_hn (рандомизирован, исходный $_st_horig)"
+        fi
+    else
+        _st_h="${_st_hn:-?} (текущий)"
+    fi
+    say "Hostname:    $_st_h"
+
+    _st_kb=$(ks_backend 2>/dev/null)
+    case "$_st_kb" in
+        iptables)
+            if iptables -C OUTPUT -j KOS_ANON 2>/dev/null; then
+                _st_k="включён (iptables)"
+            else
+                _st_k="выключен (iptables доступен)"
+            fi
+            ;;
+        nft)
+            if nft list table inet kos_anon >/dev/null 2>&1; then
+                _st_k="включён (nftables)"
+            else
+                _st_k="выключен (nftables доступен)"
+            fi
+            ;;
+        iptables-noroot|nft-noroot)
+            _st_k="проверка недоступна без root"
+            ;;
+        *)
+            _st_k="недоступен (нет iptables/nftables)"
+            ;;
+    esac
+    say "Kill switch: $_st_k"
+
+    if command -v kos-vault >/dev/null 2>&1 || [ -f "$SELF_DIR/kos-vault" ]; then
+        say "kos-vault:   доступен (kos-vault status)"
+    fi
+    say ""
+    say "Команды: kos-anon help | Проверка утечек: kos-anon check | Меню: kos-anon"
+    say "Анонимность не абсолютна. Используйте инструменты законно."
+}
+
+# ------------------------------------------------------------------------------
+# TUI
+# ------------------------------------------------------------------------------
+
+tui_pause() {
+    printf '\nНажмите Enter...'
+    IFS= read -r _tui_x || :
+}
+
+tui_header() {
+    printf '\033[2J\033[H'
+    say "kOS — Центр анонимности"
+    say "Анонимность не абсолютна. Только законное использование."
+    say ""
+}
+
+tui_tor() {
+    while :; do
+        tui_header
+        cmd_tor_status
+        say ""
+        say "1) Запустить Tor    2) Остановить Tor"
+        say "3) Проверить Tor    0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) cmd_tor_start ;;
+            2) cmd_tor_stop ;;
+            3) cmd_tor_check ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_proxy() {
+    while :; do
+        tui_header
+        cmd_proxy_status
+        say ""
+        say "1) Включить (Tor 127.0.0.1:9050)   2) Указать SOCKS5 ХОСТ:ПОРТ"
+        say "3) Выключить                       4) Показать export-строки"
+        say "0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) cmd_proxy_on 127.0.0.1:9050 ;;
+            2)
+                printf 'ХОСТ:ПОРТ: '
+                IFS= read -r _tui_addr || :
+                [ -n "$_tui_addr" ] && cmd_proxy_on "$_tui_addr"
+                ;;
+            3) cmd_proxy_off ;;
+            4) cmd_proxy_env ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_dns() {
+    while :; do
+        tui_header
+        dns_status
+        say ""
+        say "1) Cloudflare (1.1.1.1)   2) Quad9 (9.9.9.9)"
+        say "3) Google (8.8.8.8)       4) AdGuard (94.140.14.14)"
+        say "5) Проверка утечек DNS    6) Восстановить исходный resolv.conf"
+        say "7) Применить сохранённый  0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) cmd_dns_set cloudflare ;;
+            2) cmd_dns_set quad9 ;;
+            3) cmd_dns_set google ;;
+            4) cmd_dns_set adguard ;;
+            5) dns_leak_report ;;
+            6) cmd_dns_restore ;;
+            7) cmd_dns_apply ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_killswitch() {
+    while :; do
+        tui_header
+        cmd_killswitch_status
+        say ""
+        say "1) Включить   2) Выключить   0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) cmd_killswitch_on ;;
+            2) cmd_killswitch_off ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_machost() {
+    while :; do
+        tui_header
+        cmd_mac_status
+        cmd_hostname_status
+        say ""
+        say "1) Рандомизировать MAC      2) Восстановить MAC"
+        say "3) Рандомизировать hostname 4) Восстановить hostname"
+        say "0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) cmd_mac_randomize ;;
+            2) cmd_mac_restore ;;
+            3) cmd_hostname_randomize ;;
+            4) cmd_hostname_restore ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_clean() {
+    while :; do
+        tui_header
+        say "Очистка следов"
+        say ""
+        say "1) История shell, /tmp, /run/kos/*.log"
+        say "2) То же + кэши браузера (с подтверждением)"
+        say "3) Затереть свободное место (kos-wipe, до 64 МиБ / 15 с)"
+        say "0) Назад"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) CLEAN_YES=0; CLEAN_BROWSER=0; CLEAN_FREE=0; cmd_clean ;;
+            2) CLEAN_YES=0; CLEAN_BROWSER=1; CLEAN_FREE=0; cmd_clean --browser ;;
+            3) CLEAN_YES=0; CLEAN_BROWSER=0; CLEAN_FREE=0; cmd_clean --free ;;
+            0) return 0 ;;
+        esac
+        tui_pause
+    done
+}
+
+tui_main() {
+    while :; do
+        printf '\033[2J\033[H'
+        cmd_status
+        say ""
+        say "1) Tor            2) Прокси         3) DNS"
+        say "4) Kill switch    5) MAC/hostname   6) Проверка утечек"
+        say "7) Очистка следов 8) Справка        0) Выход"
+        printf 'Выбор: '
+        IFS= read -r _tui_c || return 0
+        case "$_tui_c" in
+            1) tui_tor ;;
+            2) tui_proxy ;;
+            3) tui_dns ;;
+            4) tui_killswitch ;;
+            5) tui_machost ;;
+            6) cmd_check; tui_pause ;;
+            7) tui_clean ;;
+            8) printf '\033[2J\033[H'; usage; tui_pause ;;
+            0|q|Q) return 0 ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Диспетчер команд
+# ------------------------------------------------------------------------------
+
+_cmd=${1:-}
+if [ $# -gt 0 ]; then
+    shift
+fi
+
+case "$_cmd" in
+    ''|tui|menu)
+        if [ -t 0 ] && [ -t 1 ]; then
+            tui_main
+        else
+            cmd_status
+        fi
+        ;;
+    status|st) cmd_status ;;
+    help|-h|--help) usage ;;
+    version|--version) say "kos-anon $VERSION" ;;
+    check|leaks|leak) cmd_check ;;
+    clean|wipe) cmd_clean "$@" ;;
+    tor)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) cmd_tor_status ;;
+            start|on) cmd_tor_start ;;
+            stop|off) cmd_tor_stop ;;
+            restart) cmd_tor_stop; cmd_tor_start ;;
+            check|test) cmd_tor_check ;;
+            *)
+                err "tor: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    proxy)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) cmd_proxy_status ;;
+            on|start|enable) cmd_proxy_on "$@" ;;
+            off|stop|disable) cmd_proxy_off ;;
+            env|vars|show-env) cmd_proxy_env ;;
+            *)
+                err "proxy: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    dns)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) dns_status ;;
+            doh|set|use) cmd_dns_set "$@" ;;
+            apply) cmd_dns_apply ;;
+            restore|reset|off) cmd_dns_restore ;;
+            leak|check|test) dns_leak_report ;;
+            *)
+                err "dns: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    killswitch|ks)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) cmd_killswitch_status ;;
+            on|enable|start) cmd_killswitch_on ;;
+            off|disable|stop) cmd_killswitch_off ;;
+            *)
+                err "killswitch: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    mac)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) cmd_mac_status "$@" ;;
+            randomize|random|on) cmd_mac_randomize "$@" ;;
+            restore|off) cmd_mac_restore "$@" ;;
+            *)
+                err "mac: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    hostname|host)
+        _sub=${1:-status}
+        [ $# -gt 0 ] && shift
+        case "$_sub" in
+            status|show) cmd_hostname_status ;;
+            randomize|random|on) cmd_hostname_randomize ;;
+            restore|off) cmd_hostname_restore ;;
+            *)
+                err "hostname: неизвестная подкоманда: $_sub"
+                exit 2
+                ;;
+        esac
+        ;;
+    *)
+        err "неизвестная команда: $_cmd"
+        usage >&2
+        exit 2
+        ;;
+esac

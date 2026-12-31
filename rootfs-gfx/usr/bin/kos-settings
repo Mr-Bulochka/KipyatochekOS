@@ -15,18 +15,46 @@
 # ==============================================================================
 
 export TERM=xterm-256color
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 
 # Пути можно переопределить переменными окружения — удобно для проверок.
 KOS_READKEY="${KOS_READKEY:-/usr/bin/kos-readkey}"
 KOS_CLI="${KOS_CLI:-/usr/bin/kos}"
 KOS_DAYNIGHT="${KOS_DAYNIGHT:-/usr/bin/kos-daynight}"
+KOS_USERS_BIN="${KOS_USERS_BIN:-/usr/bin/kos-users}"
+KOS_A11Y_BIN="${KOS_ACCESSIBILITY_BIN:-/usr/bin/kos-accessibility}"
+KOS_VOLUME_BIN="${KOS_VOLUME_BIN:-/usr/bin/kos-volume}"
+KOS_LOCK_BIN="${KOS_LOCK_BIN:-/usr/bin/kos-lock}"
+KOS_SECURITY_BIN="${KOS_SECURITY_BIN:-/usr/bin/kos-security}"
+KOS_ANON_BIN="${KOS_ANON_BIN:-/usr/bin/kos-anon}"
+KOS_FIREWALL_BIN="${KOS_FIREWALL_BIN:-/usr/bin/kos-firewall}"
+KOS_UPDATE_BIN="${KOS_UPDATE_BIN:-/usr/bin/kos-update}"
+KOS_STORE_BIN="${KOS_STORE_BIN:-/usr/bin/kos-store}"
+KOS_PRESETS_BIN="${KOS_PRESETS_BIN:-/usr/bin/kos-presets}"
+KOS_SYSINFO_BIN="${KOS_SYSINFO_BIN:-/usr/bin/kos-sysinfo}"
+KOS_KEYBAR_BIN="${KOS_KEYBAR_BIN:-/usr/bin/kos-keybar-toggle}"
+KOS_SOLITAIRE_BIN="${KOS_SOLITAIRE_BIN:-/usr/bin/kos-solitaire-toggle}"
+KOS_INSTALL_BIN="${KOS_INSTALL_BIN:-/usr/bin/kos-install}"
+KOS_RESOLV="${KOS_RESOLV:-/etc/resolv.conf}"
+KOS_PROC="${KOS_PROC:-/proc}"
+KOS_SYS="${KOS_SYS:-/sys}"
+KOS_APK_DB="${KOS_APK_DB:-/lib/apk/db/installed}"
+KOS_VERSION_FILE="${KOS_VERSION_FILE:-/etc/kos/version}"
+KOS_BUILD_FILE="${KOS_BUILD_FILE:-/etc/kos/build}"
+KOS_SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
 
 # Запуск без терминала (например, из ярлыка рабочего стола) — откроем себя
 # в окне kos-term, иначе TUI некуда рисовать и неоткуда читать клавиши.
-if [ ! -t 1 ] && [ "$KOS_READKEY" = "/usr/bin/kos-readkey" ] &&
-   [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
-    exec /usr/bin/kos-term -e /usr/bin/kos-settings "$@"
-fi
+# --help/--status не требуют интерактивного окна.
+case "${1:-}" in
+    -h|--help|--status|status) ;;
+    *)
+        if [ ! -t 1 ] && [ "$KOS_READKEY" = "/usr/bin/kos-readkey" ] &&
+           [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
+            exec /usr/bin/kos-term -e /usr/bin/kos-settings "$@"
+        fi
+        ;;
+esac
 
 reveal=0
 msg=""
@@ -455,6 +483,769 @@ theme_section() {
 }
 
 # ------------------------------------------------------------------------------
+# Справка и сводка (неинтерактивный режим).
+# ------------------------------------------------------------------------------
+settings_usage() {
+    cat <<'EOF'
+kos-settings — настройки kOS (TUI)
+
+Использование:
+  kos-settings                 открыть меню настроек
+  kos-settings --theme         сразу открыть раздел «Тема и день/ночь»
+  kos-settings --status        краткая сводка (без интерактива)
+  kos-settings -h | --help     эта справка
+
+Разделы меню:
+  тема и день/ночь, экран и доступность, звук, сеть, пользователи,
+  приложения, обновления, безопасность, пресеты, система, нижняя полоса,
+  установка kOS на диск, секретный раздел.
+
+Управление в меню: цифры/буквы — выбор, q — назад/выход.
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# Сеть: интерфейсы, IP, шлюз, DNS, Wi-Fi, Bluetooth.
+# ------------------------------------------------------------------------------
+net_state() {
+    NET_IFACES=""
+    if command -v ip >/dev/null 2>&1; then
+        NET_IFACES=$(ip -br addr 2>/dev/null | sed 's/[[:space:]]*$//' | head -n 8)
+    fi
+    if [ -z "$NET_IFACES" ] && command -v ifconfig >/dev/null 2>&1; then
+        NET_IFACES=$(ifconfig -a 2>/dev/null | awk '
+            /^[^[:space:]]/ { iface=$1; sub(/:$/, "", iface); next }
+            /inet / { printf "%s %s\n", iface, $2 }
+        ' | head -n 8)
+    fi
+    if [ -z "$NET_IFACES" ] && [ -r "$KOS_PROC/net/dev" ]; then
+        NET_IFACES=$(awk 'NR>2 { sub(/:$/, "", $1); printf "%s ", $1 }' "$KOS_PROC/net/dev" 2>/dev/null)
+    fi
+    [ -n "$NET_IFACES" ] || NET_IFACES="интерфейсы недоступны в этой среде"
+
+    NET_IP=""
+    if command -v ip >/dev/null 2>&1; then
+        NET_IP=$(ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ { sub(/\/.*/, "", $2); print $2; exit }')
+    fi
+    if [ -z "$NET_IP" ] && command -v ifconfig >/dev/null 2>&1; then
+        NET_IP=$(ifconfig 2>/dev/null | awk '/inet / && $2 !~ /^(addr:)?127\./ { v=$2; sub(/^addr:/, "", v); print v; exit }')
+    fi
+    [ -n "$NET_IP" ] || NET_IP="offline"
+
+    NET_GW=""
+    if command -v ip >/dev/null 2>&1; then
+        NET_GW=$(ip route show default 2>/dev/null | awk '/^default/ { for (i=1; i<=NF; i++) if ($i == "via") { print $(i+1); exit } }')
+    fi
+    if [ -z "$NET_GW" ] && command -v route >/dev/null 2>&1; then
+        NET_GW=$(route -n 2>/dev/null | awk '$1 == "0.0.0.0" { print $2; exit }')
+    fi
+    [ -n "$NET_GW" ] || NET_GW="—"
+
+    NET_DNS=""
+    if [ -r "$KOS_RESOLV" ]; then
+        NET_DNS=$(awk '/^[[:space:]]*nameserver[[:space:]]/ { printf "%s ", $2 }' "$KOS_RESOLV" 2>/dev/null | sed 's/[[:space:]]*$//')
+    fi
+    [ -n "$NET_DNS" ] || NET_DNS="—"
+}
+
+wifi_info() {
+    has_wireless=0
+    for w in "$KOS_SYS"/class/net/*/wireless; do
+        if [ -e "$w" ]; then has_wireless=1; break; fi
+    done
+    if [ "$has_wireless" = "0" ] && command -v iw >/dev/null 2>&1; then
+        if iw dev 2>/dev/null | grep -q 'Interface'; then has_wireless=1; fi
+    fi
+    if [ "$has_wireless" = "0" ]; then
+        WIFI_STATE="Wi-Fi недоступен в этой среде (нет беспроводного адаптера)"
+        return 0
+    fi
+    if command -v wpa_cli >/dev/null 2>&1; then
+        s=$(wpa_cli status 2>/dev/null | awk -F= '/^ssid=/{ print $2; exit }')
+        if [ -n "$s" ]; then
+            WIFI_STATE="Wi-Fi подключён: $s"
+        else
+            WIFI_STATE="Wi-Fi: адаптер есть, wpa_cli не подключён к wpa_supplicant"
+        fi
+    elif command -v iw >/dev/null 2>&1; then
+        s=$(iw dev 2>/dev/null | awk '/[[:space:]]ssid[[:space:]]/ { print $2; exit }')
+        if [ -n "$s" ]; then
+            WIFI_STATE="Wi-Fi: $s"
+        else
+            WIFI_STATE="Wi-Fi: адаптер есть, сеть не выбрана (iw)"
+        fi
+    elif command -v iwconfig >/dev/null 2>&1; then
+        s=$(iwconfig 2>/dev/null | awk -F'"' '/ESSID:/ { print $2; exit }')
+        if [ -n "$s" ]; then
+            WIFI_STATE="Wi-Fi: $s"
+        else
+            WIFI_STATE="Wi-Fi: адаптер есть, сеть не выбрана (iwconfig)"
+        fi
+    else
+        WIFI_STATE="Wi-Fi: адаптер есть, но нет wpa_cli/iw — управление недоступно"
+    fi
+}
+
+bt_info() {
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        p=$(bluetoothctl show 2>/dev/null | awk -F': ' '/Powered/ { print $2; exit }')
+        if [ -n "$p" ]; then
+            BT_STATE="Bluetooth доступен (Powered: $p)"
+        else
+            BT_STATE="Bluetooth: адаптер не найден"
+        fi
+        return 0
+    fi
+    has_bt=0
+    for b in "$KOS_SYS"/class/bluetooth/*; do
+        if [ -e "$b" ]; then has_bt=1; break; fi
+    done
+    if [ "$has_bt" = "1" ]; then
+        BT_STATE="Bluetooth: адаптер есть, но bluetoothctl не установлен"
+    else
+        BT_STATE="Bluetooth недоступен в этой среде (нет адаптера и утилит)"
+    fi
+}
+
+net_dhcp_renew() {
+    iface=""
+    if command -v ip >/dev/null 2>&1; then
+        iface=$(ip route show default 2>/dev/null | awk '/^default/ { for (i=1; i<=NF; i++) if ($i == "dev") { print $(i+1); exit } }')
+    fi
+    [ -n "$iface" ] || iface=eth0
+    if command -v udhcpc >/dev/null 2>&1; then
+        out=$(udhcpc -i "$iface" -n -q -t 2 -T 2 2>&1)
+        if [ $? -eq 0 ]; then
+            net_msg="DHCP обновлён на $iface. $out"
+        else
+            net_msg="Не удалось обновить DHCP на $iface: $out"
+        fi
+    elif command -v dhclient >/dev/null 2>&1; then
+        out=$(dhclient -1 "$iface" 2>&1)
+        if [ $? -eq 0 ]; then
+            net_msg="DHCP обновлён на $iface. $out"
+        else
+            net_msg="Не удалось обновить DHCP на $iface: $out"
+        fi
+    elif command -v dhcpcd >/dev/null 2>&1; then
+        out=$(dhcpcd -n "$iface" 2>&1)
+        if [ $? -eq 0 ]; then
+            net_msg="DHCP обновлён на $iface. $out"
+        else
+            net_msg="Не удалось обновить DHCP на $iface: $out"
+        fi
+    else
+        net_msg="Перезапуск DHCP недоступен: нет udhcpc/dhclient/dhcpcd"
+    fi
+}
+
+net_section() {
+    net_msg=""
+    while :; do
+        clear_screen
+        net_state
+        wifi_info
+        bt_info
+        printf '\n  %sСеть%s\n\n' "$ACC" "$RST"
+        printf '  Интерфейсы:\n'
+        printf '%s\n' "$NET_IFACES" | sed 's/^/    /'
+        printf '\n  IP: %s%s%s   Шлюз: %s%s%s\n' "$TXT" "$NET_IP" "$RST" "$TXT" "$NET_GW" "$RST"
+        printf '  DNS: %s%s%s (%s)\n\n' "$TXT" "$NET_DNS" "$RST" "$KOS_RESOLV"
+        printf '  %s%s%s\n' "$TXT" "$WIFI_STATE" "$RST"
+        printf '  %s%s%s\n\n' "$TXT" "$BT_STATE" "$RST"
+        printf '  %s[1]%s обновить статус\n' "$ACC" "$RST"
+        printf '  %s[2]%s перезапустить DHCP\n' "$ACC" "$RST"
+        if [ -x "$KOS_ANON_BIN" ]; then
+            printf '  %s[3]%s анонимность и приватность (kos-anon)\n' "$ACC" "$RST"
+        fi
+        if [ -x "$KOS_FIREWALL_BIN" ]; then
+            printf '  %s[4]%s фаервол: статус (kos-firewall)\n' "$ACC" "$RST"
+        fi
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$net_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$net_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        net_msg=""
+        case "$key" in
+            1) : ;;
+            2) net_dhcp_renew ;;
+            3)
+                if [ -x "$KOS_ANON_BIN" ]; then
+                    "$KOS_ANON_BIN"
+                else
+                    net_msg="kos-anon не найден ($KOS_ANON_BIN)"
+                fi
+                ;;
+            4)
+                if [ -x "$KOS_FIREWALL_BIN" ]; then
+                    out=$("$KOS_FIREWALL_BIN" status 2>&1 | head -n 12)
+                    net_msg="$out"
+                else
+                    net_msg="kos-firewall не найден ($KOS_FIREWALL_BIN)"
+                fi
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Звук: громкость через kos-volume, выбор выхода (pactl/wpctl).
+# ------------------------------------------------------------------------------
+sound_info() {
+    if [ -x "$KOS_VOLUME_BIN" ]; then
+        SND_STATE=$("$KOS_VOLUME_BIN" status 2>&1)
+        SND_RC=$?
+    else
+        SND_STATE="kos-volume не найден ($KOS_VOLUME_BIN)"
+        SND_RC=127
+    fi
+    SND_BACKENDS=""
+    for b in wpctl pactl amixer; do
+        if command -v "$b" >/dev/null 2>&1; then
+            if [ -n "$SND_BACKENDS" ]; then SND_BACKENDS="$SND_BACKENDS, $b"; else SND_BACKENDS="$b"; fi
+        fi
+    done
+    [ -n "$SND_BACKENDS" ] || SND_BACKENDS="микшеры не найдены"
+    SND_SINKS=""
+    if command -v wpctl >/dev/null 2>&1; then
+        SND_SINKS=$(wpctl status 2>/dev/null | sed -n '/Sinks:/,/^$/p' | sed -n '2,8p' | sed 's/^[[:space:]]*//')
+    elif command -v pactl >/dev/null 2>&1; then
+        SND_SINKS=$(pactl list short sinks 2>/dev/null | head -n 8)
+    fi
+}
+
+sound_section() {
+    snd_msg=""
+    while :; do
+        clear_screen
+        sound_info
+        printf '\n  %sЗвук%s\n\n' "$ACC" "$RST"
+        printf '  Громкость: %s%s%s\n' "$TXT" "$SND_STATE" "$RST"
+        printf '  Бэкенды в системе: %s%s%s\n' "$MUTE" "$SND_BACKENDS" "$RST"
+        if [ -n "$SND_SINKS" ]; then
+            printf '\n  Выходы:\n'
+            printf '%s\n' "$SND_SINKS" | sed 's/^/    /'
+        else
+            printf '\n  %sВыходы не перечислены (нет pactl/wpctl с активными устройствами).%s\n' "$MUTE" "$RST"
+        fi
+        if [ "$SND_RC" -ne 0 ]; then
+            printf '\n  %sЗвук недоступен в этой среде (например, QEMU без аудиоустройства).%s\n' "$MUTE" "$RST"
+        fi
+        printf '\n  %s[1]%s громкость +5%%\n' "$ACC" "$RST"
+        printf '  %s[2]%s громкость -5%%\n' "$ACC" "$RST"
+        printf '  %s[3]%s выключить/включить звук (mute)\n' "$ACC" "$RST"
+        printf '  %s[4]%s установить громкость (0..100)\n' "$ACC" "$RST"
+        printf '  %s[5]%s выбрать выход (если есть pactl/wpctl)\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$snd_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$snd_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        snd_msg=""
+        case "$key" in
+            1|2|3|4)
+                if [ ! -x "$KOS_VOLUME_BIN" ]; then
+                    snd_msg="kos-volume не найден ($KOS_VOLUME_BIN)"
+                else
+                    case "$key" in
+                        1) out=$("$KOS_VOLUME_BIN" up 5 2>&1) ;;
+                        2) out=$("$KOS_VOLUME_BIN" down 5 2>&1) ;;
+                        3) out=$("$KOS_VOLUME_BIN" mute toggle 2>&1) ;;
+                        4)
+                            printf '  Громкость 0..100: '
+                            read -r vol
+                            vol=$(printf '%s' "$vol" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                            if [ -z "$vol" ]; then
+                                continue
+                            fi
+                            out=$("$KOS_VOLUME_BIN" set "$vol" 2>&1)
+                            ;;
+                    esac
+                    if [ $? -eq 0 ]; then
+                        snd_msg="$out"
+                    else
+                        snd_msg="Не удалось: $out"
+                    fi
+                fi
+                ;;
+            5)
+                if command -v pactl >/dev/null 2>&1 && [ -n "$(pactl list short sinks 2>/dev/null)" ]; then
+                    printf '  Имя/id выхода: '
+                    read -r sink
+                    sink=$(printf '%s' "$sink" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                    if [ -n "$sink" ]; then
+                        if out=$(pactl set-default-sink "$sink" 2>&1); then
+                            snd_msg="Выход по умолчанию: $sink"
+                        else
+                            snd_msg="Не удалось выбрать выход: $out"
+                        fi
+                    fi
+                elif command -v wpctl >/dev/null 2>&1 && [ -n "$SND_SINKS" ]; then
+                    printf '  ID выхода (из списка выше): '
+                    read -r sink
+                    sink=$(printf '%s' "$sink" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                    case "$sink" in
+                        ''|*[!0-9]*) [ -n "$sink" ] && snd_msg="ID выхода должен быть числом" ;;
+                        *)
+                            if out=$(wpctl set-default "$sink" 2>&1); then
+                                snd_msg="Выход по умолчанию: $sink"
+                            else
+                                snd_msg="Не удалось выбрать выход: $out"
+                            fi
+                            ;;
+                    esac
+                else
+                    snd_msg="Выбор выхода недоступен: нет pactl/wpctl с активными устройствами"
+                fi
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Экран и доступность.
+# ------------------------------------------------------------------------------
+screen_section() {
+    screen_msg=""
+    while :; do
+        clear_screen
+        cur_mode=$(daynight mode 2>/dev/null)
+        cur_tz=$(daynight timezone 2>/dev/null)
+        mode_label "$cur_mode"
+        if [ -x "$KOS_A11Y_BIN" ]; then
+            a11y_txt=$("$KOS_A11Y_BIN" --status 2>&1)
+        else
+            a11y_txt="kos-accessibility не найден ($KOS_A11Y_BIN)"
+        fi
+        printf '\n  %sЭкран и доступность%s\n\n' "$ACC" "$RST"
+        printf '  Тема: %s%s%s   Часовой пояс: %s%s%s\n\n' \
+            "$TXT" "$MODE_LABEL" "$RST" "$TXT" "$cur_tz" "$RST"
+        printf '%s\n\n' "$a11y_txt" | sed 's/^/  /'
+        printf '  %s[1]%s крупный шрифт (переключить)\n' "$ACC" "$RST"
+        printf '  %s[2]%s высокий контраст (переключить)\n' "$ACC" "$RST"
+        printf '  %s[3]%s уменьшить анимации (переключить)\n' "$ACC" "$RST"
+        printf '  %s[4]%s часовой пояс\n' "$ACC" "$RST"
+        printf '  %s[5]%s язык интерфейса (ru/en)\n' "$ACC" "$RST"
+        printf '  %s[6]%s тема и день/ночь\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$screen_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$screen_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        screen_msg=""
+        case "$key" in
+            1|2|3)
+                if [ ! -x "$KOS_A11Y_BIN" ]; then
+                    screen_msg="kos-accessibility не найден ($KOS_A11Y_BIN)"
+                else
+                    case "$key" in
+                        1) args="large-font toggle" ;;
+                        2) args="high-contrast toggle" ;;
+                        3) args="reduce-motion toggle" ;;
+                    esac
+                    out=$("$KOS_A11Y_BIN" $args 2>&1)
+                    screen_msg="$out"
+                fi
+                ;;
+            4)
+                theme_timezone_input
+                screen_msg="$theme_msg"
+                theme_msg=""
+                ;;
+            5)
+                screen_msg="Язык интерфейса: русский (ru). Переключение на English пока недоступно: переводов в этой сборке нет."
+                ;;
+            6) theme_section ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Пользователи и пароль блокировки.
+# ------------------------------------------------------------------------------
+lock_section() {
+    lock_msg=""
+    while :; do
+        clear_screen
+        printf '\n  %sБлокировка экрана (kos-lock)%s\n\n' "$ACC" "$RST"
+        if [ -x "$KOS_LOCK_BIN" ]; then
+            printf '%s\n\n' "$("$KOS_LOCK_BIN" status 2>&1 | head -n 6)" | sed 's/^/  /'
+        else
+            printf '  %s\n\n' "kos-lock не найден ($KOS_LOCK_BIN)"
+        fi
+        printf '  %s[1]%s задать/сменить пароль блокировки\n' "$ACC" "$RST"
+        printf '  %s[2]%s удалить пароль блокировки\n' "$ACC" "$RST"
+        printf '  %s[3]%s заблокировать экран сейчас\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$lock_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$lock_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        lock_msg=""
+        case "$key" in
+            1|2|3)
+                if [ ! -x "$KOS_LOCK_BIN" ]; then
+                    lock_msg="kos-lock не найден ($KOS_LOCK_BIN)"
+                else
+                    case "$key" in
+                        1) "$KOS_LOCK_BIN" set-password; lock_msg="Пароль блокировки обновлён." ;;
+                        2) out=$("$KOS_LOCK_BIN" clear-password 2>&1); lock_msg="$out" ;;
+                        3) "$KOS_LOCK_BIN" lock ;;
+                    esac
+                fi
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+users_section() {
+    users_msg=""
+    while :; do
+        clear_screen
+        printf '\n  %sПользователи%s\n\n' "$ACC" "$RST"
+        printf '  %sВнимание: kOS — однопользовательская live-среда; вход выполняется под root без пароля.%s\n' "$MUTE" "$RST"
+        printf '  %sИзменения в /etc сохраняются только при постоянном диске /persist (копия в /persist/users).%s\n\n' "$MUTE" "$RST"
+        if [ -x "$KOS_USERS_BIN" ]; then
+            printf '%s\n\n' "$("$KOS_USERS_BIN" list 2>&1 | sed -n '1,18p')" | sed 's/^/  /'
+        else
+            printf '  kos-users не найден (%s)\n\n' "$KOS_USERS_BIN"
+        fi
+        if [ -x "$KOS_LOCK_BIN" ]; then
+            printf '  Блокировка экрана: %s\n\n' "$("$KOS_LOCK_BIN" status 2>&1 | head -n 2 | tr '\n' ' ')"
+        fi
+        printf '  %s[1]%s добавить пользователя\n' "$ACC" "$RST"
+        printf '  %s[2]%s удалить пользователя\n' "$ACC" "$RST"
+        printf '  %s[3]%s сменить пароль пользователя\n' "$ACC" "$RST"
+        printf '  %s[4]%s заблокировать / разблокировать пользователя\n' "$ACC" "$RST"
+        printf '  %s[5]%s группы\n' "$ACC" "$RST"
+        printf '  %s[6]%s пароль блокировки экрана (kos-lock)\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$users_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$users_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        users_msg=""
+        case "$key" in
+            1|2|3)
+                if [ ! -x "$KOS_USERS_BIN" ]; then
+                    users_msg="kos-users не найден ($KOS_USERS_BIN)"
+                    continue
+                fi
+                printf '  Имя пользователя: '
+                read -r uname
+                uname=$(printf '%s' "$uname" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                [ -n "$uname" ] || continue
+                case "$key" in
+                    1) out=$("$KOS_USERS_BIN" add "$uname" 2>&1) ;;
+                    2) out=$("$KOS_USERS_BIN" del "$uname" 2>&1) ;;
+                    3) "$KOS_USERS_BIN" passwd "$uname"; out="" ;;
+                esac
+                if [ -n "$out" ]; then
+                    users_msg="$out"
+                elif [ "$key" = "1" ]; then
+                    users_msg="Пользователь добавлен: $uname"
+                elif [ "$key" = "2" ]; then
+                    users_msg="Пользователь удалён: $uname"
+                fi
+                ;;
+            4)
+                if [ ! -x "$KOS_USERS_BIN" ]; then
+                    users_msg="kos-users не найден ($KOS_USERS_BIN)"
+                    continue
+                fi
+                printf '  Имя пользователя: '
+                read -r uname
+                uname=$(printf '%s' "$uname" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                [ -n "$uname" ] || continue
+                printf '  [l] заблокировать / [u] разблокировать: '
+                read -r act
+                case "$act" in
+                    l|L) out=$("$KOS_USERS_BIN" lock "$uname" 2>&1); users_msg="$out" ;;
+                    u|U) out=$("$KOS_USERS_BIN" unlock "$uname" 2>&1); users_msg="$out" ;;
+                    *) users_msg="Отменено" ;;
+                esac
+                ;;
+            5)
+                if [ -x "$KOS_USERS_BIN" ]; then
+                    users_msg=$("$KOS_USERS_BIN" groups 2>&1)
+                else
+                    users_msg="kos-users не найден ($KOS_USERS_BIN)"
+                fi
+                ;;
+            6) lock_section ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Обновления.
+# ------------------------------------------------------------------------------
+update_info() {
+    ver=""
+    if [ -r "$KOS_VERSION_FILE" ]; then
+        ver=$(head -n 1 "$KOS_VERSION_FILE" 2>/dev/null)
+    fi
+    [ -n "$ver" ] || ver="неизвестна"
+    build=""
+    if [ -r "$KOS_BUILD_FILE" ]; then
+        build=$(head -n 1 "$KOS_BUILD_FILE" 2>/dev/null)
+    fi
+    [ -n "$build" ] || build="неизвестна"
+    VER_NOW=$ver
+    BUILD_NOW=$build
+}
+
+updates_section() {
+    upd_msg=""
+    while :; do
+        clear_screen
+        update_info
+        printf '\n  %sОбновления%s\n\n' "$ACC" "$RST"
+        printf '  Версия kOS: %s%s%s\n' "$TXT" "$VER_NOW" "$RST"
+        printf '  Сборка: %s%s%s\n\n' "$TXT" "$BUILD_NOW" "$RST"
+        if [ -x "$KOS_UPDATE_BIN" ]; then
+            printf '  Способ: %skos-update%s\n' "$ACC" "$RST"
+        elif [ -x "$KOS_CLI" ] && command -v apk >/dev/null 2>&1; then
+            printf '  Способ: %skos update%s (apk update && apk upgrade)\n' "$ACC" "$RST"
+        elif command -v apk >/dev/null 2>&1; then
+            printf '  Способ: %sapk update && apk upgrade%s\n' "$ACC" "$RST"
+        else
+            printf '  %sОбновления недоступны: нет kos-update и apk.%s\n' "$MUTE" "$RST"
+        fi
+        printf '\n  %s[1]%s проверить и установить обновления\n' "$ACC" "$RST"
+        printf '  %s[2]%s история обновлений\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$upd_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$upd_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        upd_msg=""
+        case "$key" in
+            1)
+                if [ -x "$KOS_UPDATE_BIN" ]; then
+                    out=$("$KOS_UPDATE_BIN" 2>&1 | tail -n 12)
+                    upd_msg="Обновление завершено: $out"
+                elif [ -x "$KOS_CLI" ] && command -v apk >/dev/null 2>&1; then
+                    out=$("$KOS_CLI" update 2>&1 | tail -n 12)
+                    upd_msg="Обновление завершено: $out"
+                elif command -v apk >/dev/null 2>&1; then
+                    out=$(apk update 2>&1 && apk upgrade 2>&1 | tail -n 12)
+                    upd_msg="Обновление завершено: $out"
+                else
+                    upd_msg="Обновления недоступны: нет kos-update и apk"
+                fi
+                ;;
+            2)
+                log=""
+                for l in /persist/kos-update.log /var/log/apk.log; do
+                    if [ -r "$l" ]; then log=$l; break; fi
+                done
+                if [ -n "$log" ]; then
+                    upd_msg=$(tail -n 12 "$log" 2>&1)
+                else
+                    upd_msg="История обновлений недоступна (журнал не ведётся)"
+                fi
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Безопасность.
+# ------------------------------------------------------------------------------
+security_section() {
+    sec_msg=""
+    while :; do
+        clear_screen
+        printf '\n  %sБезопасность%s\n\n' "$ACC" "$RST"
+        if [ -x "$KOS_SECURITY_BIN" ]; then
+            printf '%s\n\n' "$("$KOS_SECURITY_BIN" status 2>&1 | head -n 14)" | sed 's/^/  /'
+        else
+            printf '  kos-security не найден (%s)\n\n' "$KOS_SECURITY_BIN"
+        fi
+        printf '  %s[1]%s открыть kos-security\n' "$ACC" "$RST"
+        if [ -x "$KOS_FIREWALL_BIN" ]; then
+            printf '  %s[2]%s фаервол: статус (kos-firewall)\n' "$ACC" "$RST"
+        fi
+        if [ -x "$KOS_ANON_BIN" ]; then
+            printf '  %s[3]%s анонимность (kos-anon)\n' "$ACC" "$RST"
+        fi
+        if [ -x "$KOS_LOCK_BIN" ]; then
+            printf '  %s[4]%s блокировка экрана (kos-lock)\n' "$ACC" "$RST"
+        fi
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$sec_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$sec_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        sec_msg=""
+        case "$key" in
+            1)
+                if [ -x "$KOS_SECURITY_BIN" ]; then
+                    "$KOS_SECURITY_BIN"
+                else
+                    sec_msg="kos-security не найден ($KOS_SECURITY_BIN)"
+                fi
+                ;;
+            2)
+                if [ -x "$KOS_FIREWALL_BIN" ]; then
+                    sec_msg=$("$KOS_FIREWALL_BIN" status 2>&1 | head -n 12)
+                else
+                    sec_msg="kos-firewall не найден ($KOS_FIREWALL_BIN)"
+                fi
+                ;;
+            3)
+                if [ -x "$KOS_ANON_BIN" ]; then
+                    "$KOS_ANON_BIN"
+                else
+                    sec_msg="kos-anon не найден ($KOS_ANON_BIN)"
+                fi
+                ;;
+            4) lock_section ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Приложения.
+# ------------------------------------------------------------------------------
+pkg_info() {
+    PKG_COUNT="неизвестно"
+    PKG_SIZE="неизвестен"
+    PKG_SOURCE=""
+    if command -v apk >/dev/null 2>&1; then
+        PKG_COUNT=$(apk list -I 2>/dev/null | wc -l | tr -d ' ')
+        PKG_SOURCE="apk list -I"
+    fi
+    if [ -r "$KOS_APK_DB" ]; then
+        if [ -z "$PKG_SOURCE" ]; then
+            PKG_COUNT=$(awk '/^P:/ { n++ } END { print n + 0 }' "$KOS_APK_DB" 2>/dev/null)
+            PKG_SOURCE="$KOS_APK_DB"
+        fi
+        PKG_SIZE=$(awk -F: '/^S:/ { s += $2 } END { if (s >= 1048576) printf "%.1f МБ", s / 1048576; else printf "%d КБ", (s + 512) / 1024 }' "$KOS_APK_DB" 2>/dev/null)
+    fi
+    [ -n "$PKG_SIZE" ] || PKG_SIZE="неизвестен"
+}
+
+pkg_list() {
+    if command -v apk >/dev/null 2>&1; then
+        apk list -I 2>/dev/null | awk '{ print $1 }' | sort
+    elif [ -r "$KOS_APK_DB" ]; then
+        awk -F: '/^P:/ { p=$2 } /^V:/ { print p " " $2 }' "$KOS_APK_DB" | sort
+    else
+        printf 'список пакетов недоступен\n'
+    fi
+}
+
+apps_section() {
+    apps_msg=""
+    while :; do
+        clear_screen
+        pkg_info
+        printf '\n  %sПриложения%s\n\n' "$ACC" "$RST"
+        printf '  Установлено пакетов: %s%s%s   Размер: %s%s%s\n' "$TXT" "$PKG_COUNT" "$RST" "$TXT" "$PKG_SIZE" "$RST"
+        if [ -n "$PKG_SOURCE" ]; then
+            printf '  Источник: %s%s%s\n' "$MUTE" "$PKG_SOURCE" "$RST"
+        fi
+        if [ -x "$KOS_STORE_BIN" ]; then
+            printf '  Магазин: %sдоступен (kos-store)%s\n\n' "$TXT" "$RST"
+        else
+            printf '  Магазин: %sне найден (kos-store)%s\n\n' "$MUTE" "$RST"
+        fi
+        printf '  %s[1]%s открыть kos-store\n' "$ACC" "$RST"
+        printf '  %s[2]%s список установленных пакетов\n' "$ACC" "$RST"
+        printf '  %s[3]%s установить пакет (apk add)\n' "$ACC" "$RST"
+        printf '  %s[q]%s назад\n' "$ACC" "$RST"
+        if [ -n "$apps_msg" ]; then
+            printf '\n  %s%s%s\n' "$TXT" "$apps_msg" "$RST"
+        fi
+        printf '\n  > '
+        key=$(read_key)
+        apps_msg=""
+        case "$key" in
+            1)
+                if [ -x "$KOS_STORE_BIN" ]; then
+                    "$KOS_STORE_BIN"
+                else
+                    apps_msg="kos-store не найден ($KOS_STORE_BIN)"
+                fi
+                ;;
+            2)
+                apps_msg=$(pkg_list 2>&1 | head -n 30)
+                apps_msg="Первые 30 пакетов (всего $PKG_COUNT):
+$apps_msg"
+                ;;
+            3)
+                if command -v apk >/dev/null 2>&1; then
+                    printf '  Имя пакета: '
+                    read -r pkg
+                    pkg=$(printf '%s' "$pkg" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                    case "$pkg" in
+                        ''|*[!a-zA-Z0-9._+-]*) [ -n "$pkg" ] && apps_msg="Недопустимое имя пакета" ;;
+                        *)
+                            out=$(apk add "$pkg" 2>&1 | tail -n 8)
+                            apps_msg="Результат:
+$out"
+                            ;;
+                    esac
+                else
+                    apps_msg="apk недоступен в этой сборке"
+                fi
+                ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Неинтерактивная сводка (--status).
+# ------------------------------------------------------------------------------
+print_summary() {
+    net_state
+    wifi_info
+    bt_info
+    sound_info
+    update_info
+    pkg_info
+    printf 'kOS — сводка настроек\n\n'
+    printf '  Версия: %s (сборка %s)\n' "$VER_NOW" "$BUILD_NOW"
+    printf '  Сеть: IP %s, шлюз %s, DNS %s\n' "$NET_IP" "$NET_GW" "$NET_DNS"
+    printf '  %s\n' "$WIFI_STATE"
+    printf '  %s\n' "$BT_STATE"
+    printf '  Звук: %s\n' "$SND_STATE"
+    if [ -x "$KOS_A11Y_BIN" ]; then
+        "$KOS_A11Y_BIN" --status 2>&1 | sed 's/^/  /'
+    else
+        printf '  Доступность: kos-accessibility не найден\n'
+    fi
+    if [ -x "$KOS_USERS_BIN" ]; then
+        users_count=$("$KOS_USERS_BIN" list 2>/dev/null | awk 'NR > 3 && NF { n++ } END { print n + 0 }')
+        printf '  Пользователей в %s: %s\n' "${KOS_PASSWD:-/etc/passwd}" "$users_count"
+    fi
+    printf '  Пакетов: %s, размер: %s\n' "$PKG_COUNT" "$PKG_SIZE"
+    if [ -d /persist ]; then
+        printf '  /persist: подключён (настройки сохраняются)\n'
+    else
+        printf '  /persist: нет (live-режим, настройки не переживут перезагрузку)\n'
+    fi
+}
+
+# ------------------------------------------------------------------------------
 # Секретный раздел (пасхалка Doom).
 # ------------------------------------------------------------------------------
 secret_section() {
@@ -513,7 +1304,9 @@ secret_section() {
 # ------------------------------------------------------------------------------
 # `kos-settings --theme` сразу открывает раздел темы (так работает kos-theme).
 direct_theme=0
-case "$1" in
+case "${1:-}" in
+    -h|--help) settings_usage; exit 0 ;;
+    --status|status) print_summary; exit 0 ;;
     --theme|theme) direct_theme=1 ;;
 esac
 
@@ -526,19 +1319,26 @@ while :; do
     clear_screen
     printf '\n  %skOS%s  настройки\n\n' "$ACC" "$RST"
     printf '  %s[1]%s тема и день/ночь\n' "$ACC" "$RST"
-    printf '  %s[2]%s пресеты\n' "$ACC" "$RST"
-    printf '  %s[3]%s система\n' "$ACC" "$RST"
-    printf '  %s[4]%s нижняя полоса\n' "$ACC" "$RST"
-    printf '  %s[5]%s секретный раздел (не нажимать)\n' "$ACC" "$RST"
+    printf '  %s[2]%s экран и доступность\n' "$ACC" "$RST"
+    printf '  %s[3]%s звук\n' "$ACC" "$RST"
+    printf '  %s[4]%s сеть\n' "$ACC" "$RST"
+    printf '  %s[5]%s пользователи\n' "$ACC" "$RST"
+    printf '  %s[6]%s приложения\n' "$ACC" "$RST"
+    printf '  %s[7]%s обновления\n' "$ACC" "$RST"
+    printf '  %s[8]%s безопасность\n' "$ACC" "$RST"
+    printf '  %s[9]%s пресеты\n' "$ACC" "$RST"
+    printf '  %s[s]%s система (информация)\n' "$ACC" "$RST"
+    printf '  %s[b]%s нижняя полоса\n' "$ACC" "$RST"
+    printf '  %s[i]%s установить kOS на диск\n' "$ACC" "$RST"
+    printf '  %s[d]%s секретный раздел (не нажимать)\n' "$ACC" "$RST"
     sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
     if [ "$reveal" = "1" ] || [ "$sol" = "on" ]; then
         if [ "$sol" = "on" ]; then
-            printf '  %s[6]%s Косынка: вкл\n' "$ACC" "$RST"
+            printf '  %s[k]%s Косынка: вкл\n' "$ACC" "$RST"
         else
-            printf '  %s[6]%s Косынка: выкл\n' "$ACC" "$RST"
+            printf '  %s[k]%s Косынка: выкл\n' "$ACC" "$RST"
         fi
     fi
-    printf '  %s[7]%s установить kOS на диск\n' "$ACC" "$RST"
     printf '  %s[q]%s назад\n' "$ACC" "$RST"
     if [ -n "$msg" ]; then
         printf '\n  %s\n' "$msg"
@@ -548,23 +1348,31 @@ while :; do
     msg=""
     case "$key" in
         1) theme_section ;;
-        2) /usr/bin/kos-presets ;;
-        3) /usr/bin/kos-sysinfo ;;
-        4) /usr/bin/kos-keybar-toggle ;;
-        5) secret_section ;;
-        6)
+        2) screen_section ;;
+        3) sound_section ;;
+        4) net_section ;;
+        5) users_section ;;
+        6) apps_section ;;
+        7) updates_section ;;
+        8) security_section ;;
+        9) "$KOS_PRESETS_BIN" ;;
+        s|S) "$KOS_SYSINFO_BIN" ;;
+        b|B) "$KOS_KEYBAR_BIN" ;;
+        i|I) "$KOS_INSTALL_BIN" ;;
+        d|D) secret_section ;;
+        k|K)
             if [ "$reveal" = "1" ] || [ "$sol" = "on" ]; then
-                /usr/bin/kos-solitaire-toggle >/dev/null
+                "$KOS_SOLITAIRE_BIN" >/dev/null 2>&1
                 sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
                 if [ "$sol" = "on" ]; then
                     msg="Ярлык «Косынка» появился в сайдбаре"
                 else
                     msg="Ярлык «Косынка» скрыт"
                 fi
+            else
+                reveal=1
             fi
             ;;
-        7) /usr/bin/kos-install ;;
-        k|K) reveal=1 ;;
         q|Q|"") exit 0 ;;
     esac
 done

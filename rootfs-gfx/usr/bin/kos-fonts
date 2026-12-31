@@ -1,0 +1,160 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — шрифты: list / check / sample
+# ==============================================================================
+# Использует fc-list, если установлен, иначе обходит каталоги /usr/share/fonts
+# и ~/.local/share/fonts. Проверяет наличие Nerd Font и CaskaydiaCove.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+FONT_DIRS=${KOS_FONTS_DIRS:-"/usr/share/fonts /usr/local/share/fonts $HOME/.local/share/fonts $HOME/.fonts"}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-fonts КОМАНДА
+
+Шрифты kOS (fc-list или обход каталогов /usr/share/fonts).
+
+Команды:
+  list              список установленных семейств шрифтов
+  check             проверить наличие Nerd Font и CaskaydiaCove
+  sample [СЕМЕЙСТВО]   пример текста (кириллица, цифры, рамки, глифы)
+  status            краткая сводка (синоним check)
+  -h, --help        эта справка
+
+Переменная KOS_FONTS_DIRS — каталоги для поиска (через пробел), если
+fc-list недоступен.
+
+Коды возврата: 0 — успех; 1 — не найдено (check) / шрифтов нет;
+2 — ошибка аргументов.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+have_fc_list() { command -v fc-list >/dev/null 2>&1; }
+
+# Печатает строки: "СЕМЕЙСТВО|путь-или-имя" (для fc-list путь есть, для обхода — файл).
+raw_fonts() {
+    if have_fc_list; then
+        fc-list : family file 2>/dev/null | awk -F: '{
+            fam=$2; sub(/^[ \t]+/, "", fam); sub(/[ \t]+$/, "", fam)
+            path=$1; sub(/^[ \t]+/, "", path); sub(/[ \t]+$/, "", path)
+            n = split(fam, a, ",")
+            for (i = 1; i <= n; i++) {
+                f = a[i]; sub(/^[ \t]+/, "", f); sub(/[ \t]+$/, "", f)
+                if (f != "") print f "|" path
+            }
+        }' | sort -u
+    else
+        for dir in $FONT_DIRS; do
+            [ -d "$dir" ] || continue
+            find "$dir" -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' -o -iname '*.woff' -o -iname '*.woff2' \) 2>/dev/null
+        done | sort -u | awk -F/ '{
+            file=$NF
+            name=file
+            sub(/\.[^.]+$/, "", name)
+            gsub(/[_-]+/, " ", name)
+            print name "|" $0
+        }'
+    fi
+}
+
+list_families() {
+    raw_fonts | awk -F'|' '{ print $1 }' | sort -u
+}
+
+count_fonts() {
+    list_families | grep -c . 2>/dev/null || :
+}
+
+has_pattern() { # $1 regex (extended, case-insensitive)
+    list_families | grep -Eiq "$1"
+}
+
+cmd_list() {
+    if have_fc_list; then
+        printf 'Шрифты (fc-list):\n'
+    else
+        printf 'Шрифты (обход каталогов: %s):\n' "$FONT_DIRS"
+    fi
+    list_families | awk '{ printf "  %s\n", $0 }'
+    n=$(count_fonts)
+    printf 'Всего семейств: %s\n' "$n"
+    [ "$n" -gt 0 ] || return 1
+    return 0
+}
+
+cmd_check() {
+    families=$(list_families)
+    total=$(printf '%s\n' "$families" | grep -c . 2>/dev/null || :)
+    nerd=$(printf '%s\n' "$families" | grep -Ei 'nerd' || :)
+    cask=$(printf '%s\n' "$families" | grep -Ei 'caskaydia|cascadia' || :)
+    nerd_n=$(printf '%s\n' "$nerd" | grep -c . 2>/dev/null || :)
+    cask_n=$(printf '%s\n' "$cask" | grep -c . 2>/dev/null || :)
+
+    printf 'kOS — проверка шрифтов\n'
+    printf '  всего семейств: %s\n' "$total"
+    if [ "$nerd_n" -gt 0 ]; then
+        printf '  Nerd Font:      есть (%s)\n' "$nerd_n"
+        printf '%s\n' "$nerd" | sed 's/^/                  /'
+    else
+        printf '  Nerd Font:      нет\n'
+    fi
+    if [ "$cask_n" -gt 0 ]; then
+        printf '  CaskaydiaCove:  есть (%s)\n' "$cask_n"
+    else
+        printf '  CaskaydiaCove:  нет\n'
+    fi
+    printf '  встроенный:     %s\n' "$(if [ -r /usr/share/fonts/kos/kos-pixel.ttf ]; then printf 'kos-pixel.ttf'; else printf 'нет'; fi)"
+
+    missing=0
+    if [ "$nerd_n" -eq 0 ] || [ "$cask_n" -eq 0 ]; then
+        missing=1
+        printf '\nПодсказка: положите CaskaydiaCoveNerdFont-*.ttf в\n'
+        printf '  /usr/share/fonts/nerd/ (или ~/.local/share/fonts/) и выполните: fc-cache -f\n'
+    fi
+    if [ "$total" -eq 0 ]; then
+        return 1
+    fi
+    return "$missing"
+}
+
+cmd_sample() {
+    fam=${1:-}
+    if [ -z "$fam" ]; then
+        if has_pattern 'caskaydia|cascadia'; then
+            fam=$(list_families | grep -Ei 'caskaydia|cascadia' | head -n 1)
+        elif has_pattern 'nerd'; then
+            fam=$(list_families | grep -Ei 'nerd' | head -n 1)
+        else
+            fam="системный по умолчанию"
+        fi
+    fi
+    printf 'Шрифт для примера: %s\n\n' "$fam"
+    printf 'kOS — быстрая рыжая лиса прыгает через ленивого пса.\n'
+    printf 'Съешь ещё этих мягких французских булок, да выпей чаю.\n'
+    printf '0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz\n'
+    printf '!@#$%%^&*()_+-=[]{};:\x27",.<>/?\\|`~\n'
+    printf 'Рамки: ┌──────────┬──────────┐\n'
+    printf '       │  kOS 1.0 │   привет │\n'
+    printf '       └──────────┴──────────┘\n'
+    if has_pattern 'nerd'; then
+        printf 'Nerd Font глифы: \xef\x81\xb2 \xef\x80\x95 \xef\x80\x81 \xef\x80\x88 \xef\x80\x8b \xef\x83\x89\n'
+    else
+        printf 'Nerd Font глифы: недоступны (нужен Nerd Font, например CaskaydiaCove)\n'
+    fi
+    printf '\nНастоящий шрифт окна задаётся в конфиге foot/Sway; здесь только проверка.\n'
+    return 0
+}
+
+[ $# -ge 1 ] || { cmd_list; exit $?; }
+cmd=$1; shift
+case "$cmd" in
+    list|ls) cmd_list ;;
+    check|status) cmd_check ;;
+    sample|example|demo) cmd_sample "${1:-}" ;;
+    -h|--help|help) usage ;;
+    *) die "неизвестная команда: $cmd (см. --help)" 2 ;;
+esac

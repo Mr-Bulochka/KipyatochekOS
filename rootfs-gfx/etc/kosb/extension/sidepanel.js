@@ -13,6 +13,10 @@
   const recentEl = $('sp-recent');
   const searchEl = $('sp-search');
   const statsEl = $('sp-stats');
+  const hostEl = $('sp-host');
+  const pageStatsEl = $('sp-page-stats');
+  const shieldToggle = $('sp-shield-toggle');
+  const fpToggle = $('sp-fp-toggle');
   const groupNameEl = $('sp-group-name');
   const groupColorEl = $('sp-group-color');
   const toastEl = $('toast');
@@ -26,6 +30,7 @@
   let totalBlocked = 0;
   let toastTimer = null;
   let reloadTimer = null;
+  let activeHost = '';
 
   function toast(text) {
     toastEl.textContent = text;
@@ -54,6 +59,16 @@
       return u.hostname.replace(/^www\./, '') || u.protocol.replace(':', '');
     } catch (_) {
       return url || '';
+    }
+  }
+
+  function siteHostOf(url) {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      return u.hostname.toLowerCase();
+    } catch (_) {
+      return '';
     }
   }
 
@@ -341,7 +356,59 @@
     if (settings.httpsOnly) parts.push('HTTPS-only');
     if (settings.blockThirdPartyCookies) parts.push('без 3P-cookie');
     if (settings.fingerprintProtection) parts.push('антифингерпринт');
+    if (settings.blockDangerousPermissions) parts.push('без опасных разрешений');
     statsEl.textContent = parts.join(' · ');
+  }
+
+  async function loadProtection() {
+    let tab = null;
+    try {
+      const list = await new Promise((resolve) => {
+        try {
+          chrome.tabs.query({ active: true, lastFocusedWindow: true }, (res) => resolve(res || []));
+        } catch (_) {
+          resolve([]);
+        }
+      });
+      tab = list[0] || null;
+    } catch (_) {
+      tab = null;
+    }
+    activeHost = tab ? siteHostOf(tab.url) : '';
+    if (hostEl) hostEl.textContent = activeHost || (tab ? hostOf(tab.url) : '—');
+    if (!activeHost) {
+      if (shieldToggle) { shieldToggle.checked = false; shieldToggle.disabled = true; }
+      if (fpToggle) { fpToggle.checked = false; fpToggle.disabled = true; }
+      if (pageStatsEl) pageStatsEl.textContent = '';
+      return;
+    }
+    const shieldKey = 'kosb:shield:' + activeHost;
+    const fpKey = 'kosb:fp:' + activeHost;
+    const local = await kosbLocalGet([shieldKey, fpKey]);
+    const siteShieldOn = local[shieldKey] !== false;
+    const siteFpOn = local[fpKey] !== false;
+    if (shieldToggle) {
+      shieldToggle.checked = settings.adblock ? siteShieldOn : false;
+      shieldToggle.disabled = !settings.adblock;
+    }
+    if (fpToggle) {
+      fpToggle.checked = settings.fingerprintProtection ? siteFpOn : false;
+      fpToggle.disabled = !settings.fingerprintProtection;
+    }
+    if (pageStatsEl) {
+      if (tab && tab.id != null) {
+        const res = await sendMsg({ type: 'kosb-stats', tabId: tab.id });
+        if (res) {
+          const parts = ['сеть ' + (res.network || 0), 'блоки ' + (res.cosmetic || 0)];
+          if (res.https) parts.push('HTTPS ' + res.https);
+          if (res.referrer) parts.push('Referer ' + res.referrer);
+          if (res.fingerprint) parts.push('FP');
+          pageStatsEl.textContent = parts.join(' · ');
+        }
+      } else {
+        pageStatsEl.textContent = '';
+      }
+    }
   }
 
   function render() {
@@ -368,6 +435,7 @@
     const alive = new Set(tabs.map((t) => t.id));
     for (const id of [...selected]) if (!alive.has(id)) selected.delete(id);
     render();
+    await loadProtection();
   }
 
   function reloadSoon() {
@@ -385,6 +453,26 @@
   });
 
   $('sp-refresh').addEventListener('click', () => loadAll());
+
+  if (shieldToggle) {
+    shieldToggle.addEventListener('change', async () => {
+      if (!activeHost) return;
+      const on = shieldToggle.checked;
+      await kosbLocalSet({ ['kosb:shield:' + activeHost]: on });
+      toast(on ? 'Щит включён для ' + activeHost : 'Щит выключен для ' + activeHost);
+      reloadSoon();
+    });
+  }
+
+  if (fpToggle) {
+    fpToggle.addEventListener('change', async () => {
+      if (!activeHost) return;
+      const on = fpToggle.checked;
+      await kosbLocalSet({ ['kosb:fp:' + activeHost]: on });
+      toast(on ? 'Антифингерпринт включён для ' + activeHost : 'Антифингерпринт выключен для ' + activeHost);
+      reloadSoon();
+    });
+  }
 
   searchEl.addEventListener('input', () => {
     filter = searchEl.value.trim().toLowerCase();
@@ -440,7 +528,11 @@
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' && area !== 'sync') return;
-      if (changes[KOSB_SETTINGS_KEY] || changes['kosb:total']) reloadSoon();
+      const keys = Object.keys(changes || {});
+      if (changes[KOSB_SETTINGS_KEY] || changes['kosb:total'] ||
+          keys.some((k) => k.startsWith('kosb:shield:') || k.startsWith('kosb:fp:'))) {
+        reloadSoon();
+      }
     });
   }
 

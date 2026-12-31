@@ -1,0 +1,1032 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — форензика файла или каталога (обзор, ELF, хэши, строки, аномалии).
+# ==============================================================================
+# Для одного файла: тип (сигнатура по magic-байтам + file, если есть), размер,
+# права, владелец, время, хэши SHA-256/MD5, разбор ELF-заголовка (32/64,
+# порядок байт, тип, машина, точка входа, PT_INTERP), встроенные строки/URL,
+# подозрительные признаки (SUID/SGID, world-writable, скрытые имена, симлинки).
+#
+# Для каталога: рекурсивный обход, сводка, таблица файлов (права, размер,
+# SHA-256, тип, путь), подозрительные признаки и строки/URL в файлах до 2 МБ.
+#
+# Коды возврата:
+#   0 — отчёт сформирован (замечания не являются ошибкой);
+#   1 — объект не найден или недоступен;
+#   2 — неверные аргументы.
+# ==============================================================================
+
+set -f
+
+usage() {
+    cat <<'EOF'
+kos-forensics — обзор и проверка файла/каталога (форензика)
+
+Использование:
+  kos-forensics [-q] [--no-strings] [--] ФАЙЛ_ИЛИ_КАТАЛОГ
+
+Опции:
+  -q, --brief     краткий режим: без таблицы файлов и подробностей
+  --no-strings    не искать строки/URL (быстрее)
+  -h, --help      показать эту справку
+
+Что показывает для файла:
+  - тип по сигнатуре (ELF, PNG, JPEG, ZIP, gzip, tar, PDF, SQLite, текст и др.;
+    при наличии утилиты file — и её вывод);
+  - размер, права, владельца, время изменения/доступа/атрибутов;
+  - SHA-256 и MD5;
+  - ELF: класс 32/64, порядок байт, тип, машина, точка входа, интерпретатор;
+  - строки/URL и подозрительные строки (пароли, токены, /bin/sh, curl и т.п.);
+  - подозрительные признаки: SUID/SGID, запись для всех, скрытое имя,
+    символические ссылки наружу/битые.
+
+Для каталога:
+  - сводка (файлы, каталоги, ссылки, общий размер, замечания);
+  - список подозрительных признаков по всем объектам;
+  - таблица файлов: права, размер, SHA-256, тип, путь.
+
+Примеры:
+  kos-forensics /usr/bin/kos-fetch
+  kos-forensics /etc
+  kos-forensics -q --no-strings /tmp
+
+Зависимости: busybox (sh, awk, od/dd, find, stat, readlink, sha256sum/md5sum);
+для хэшей допускается openssl, для строк — kos-strings или busybox strings.
+EOF
+}
+
+err() { printf 'kos-forensics: %s\n' "$*" >&2; }
+
+brief=0
+scan_strings=1
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -q|--brief)
+            brief=1
+            shift
+            ;;
+        --no-strings)
+            scan_strings=0
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            err "неизвестная опция: $1 (см. --help)"
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "$#" -ne 1 ]; then
+    err "нужно указать ровно один файл или каталог (см. --help)"
+    exit 2
+fi
+
+target=$1
+case "$target" in
+    -*) target="./$target" ;;
+esac
+while [ "$target" != "/" ] && [ "${target%/}" != "$target" ]; do
+    target=${target%/}
+done
+
+if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    err "$target: файл или каталог не найден"
+    exit 1
+fi
+
+HEX_MODE=none
+detect_hex() {
+    HEX_MODE=none
+    if command -v od >/dev/null 2>&1; then
+        case "$(printf 'A' | od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=od; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-od; return 0 ;;
+        esac
+    fi
+    if command -v hexdump >/dev/null 2>&1; then
+        case "$(printf 'A' | hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=hexdump; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-hexdump; return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+hex_stream() {
+    case "$HEX_MODE" in
+        od) od -An -v -tx1 ;;
+        busybox-od) busybox od -An -v -tx1 ;;
+        hexdump) hexdump -v -e '1/1 "%02x "' ;;
+        busybox-hexdump) busybox hexdump -v -e '1/1 "%02x "' ;;
+        *) return 1 ;;
+    esac
+}
+
+slice_hex() {
+    sh_file=$1
+    sh_skip=$2
+    sh_count=$3
+    [ "$HEX_MODE" != "none" ] || return 1
+    if command -v dd >/dev/null 2>&1; then
+        dd if="$sh_file" bs=1 skip="$sh_skip" count="$sh_count" 2>/dev/null | hex_stream
+    elif command -v tail >/dev/null 2>&1 && command -v head >/dev/null 2>&1; then
+        tail -c "+$((sh_skip + 1))" "$sh_file" 2>/dev/null |
+            head -c "$sh_count" 2>/dev/null |
+            hex_stream
+    else
+        return 1
+    fi
+}
+
+FINDINGS=""
+FIND_COUNT=0
+add_finding() {
+    FINDINGS="${FINDINGS}[$1] $2
+"
+    FIND_COUNT=$((FIND_COUNT + 1))
+}
+
+digest_file() {
+    df_alg=$1
+    df_file=$2
+    df_out=""
+    if command -v "${df_alg}sum" >/dev/null 2>&1; then
+        df_out=$("${df_alg}sum" < "$df_file" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    fi
+    case "$df_out" in
+        ''|*[!0-9a-fA-F]*) df_out="" ;;
+        *) df_out=$(printf '%s' "$df_out" | tr 'A-F' 'a-f') ;;
+    esac
+    if [ -z "$df_out" ] && command -v busybox >/dev/null 2>&1; then
+        df_out=$(busybox "${df_alg}sum" < "$df_file" 2>/dev/null | awk 'NR == 1 { print $1 }')
+        case "$df_out" in
+            ''|*[!0-9a-fA-F]*) df_out="" ;;
+            *) df_out=$(printf '%s' "$df_out" | tr 'A-F' 'a-f') ;;
+        esac
+    fi
+    if [ -z "$df_out" ] && command -v openssl >/dev/null 2>&1; then
+        df_out=$(openssl dgst "-${df_alg}" < "$df_file" 2>/dev/null | awk 'NR == 1 { print $NF }')
+        case "$df_out" in
+            ''|*[!0-9a-fA-F]*) df_out="" ;;
+            *) df_out=$(printf '%s' "$df_out" | tr 'A-F' 'a-f') ;;
+        esac
+    fi
+    if [ -z "$df_out" ]; then
+        return 1
+    fi
+    printf '%s\n' "$df_out"
+}
+
+M_SIZE="?"
+M_MODE=""
+M_PERMS=""
+M_UID="?"
+M_GID="?"
+M_UNAME="?"
+M_GNAME="?"
+M_MTIME="?"
+M_ATIME="?"
+M_CTIME="?"
+
+collect_meta() {
+    cm_p=$1
+    M_SIZE="?"
+    M_MODE=""
+    M_PERMS=""
+    M_UID="?"
+    M_GID="?"
+    M_UNAME="?"
+    M_GNAME="?"
+    M_MTIME="?"
+    M_ATIME="?"
+    M_CTIME="?"
+    if command -v stat >/dev/null 2>&1; then
+        cm_line=$(stat -c '%s|%a|%A|%u|%g|%U|%G|%Y|%X|%Z' "$cm_p" 2>/dev/null) || cm_line=""
+        if [ -n "$cm_line" ]; then
+            cm_oldifs=$IFS
+            IFS='|'
+            set -- $cm_line
+            IFS=$cm_oldifs
+            M_SIZE=${1:-?}
+            M_MODE=${2:-}
+            M_PERMS=${3:-}
+            M_UID=${4:-?}
+            M_GID=${5:-?}
+            M_UNAME=${6:-?}
+            M_GNAME=${7:-?}
+            M_MTIME=${8:-?}
+            M_ATIME=${9:-?}
+            M_CTIME=${10:-?}
+        fi
+    fi
+    if [ -z "$M_MODE" ]; then
+        cm_ls=$(ls -ldn "$cm_p" 2>/dev/null) || cm_ls=""
+        if [ -n "$cm_ls" ]; then
+            cm_oldifs=$IFS
+            IFS=' '
+            set -- $cm_ls
+            IFS=$cm_oldifs
+            M_PERMS=${1:-}
+            M_UID=${3:-?}
+            M_GID=${4:-?}
+            M_SIZE=${5:-?}
+            M_UNAME=$M_UID
+            M_GNAME=$M_GID
+        fi
+    fi
+}
+
+IS_SUID=0
+IS_SGID=0
+IS_STICKY=0
+IS_WW=0
+
+mode_flags() {
+    IS_SUID=0
+    IS_SGID=0
+    IS_STICKY=0
+    IS_WW=0
+    if [ -n "$M_MODE" ]; then
+        case "$M_MODE" in
+            *[!0-7]*) ;;
+            *)
+                m=$((0$M_MODE))
+                [ $((m & 04000)) -ne 0 ] && IS_SUID=1
+                [ $((m & 02000)) -ne 0 ] && IS_SGID=1
+                [ $((m & 01000)) -ne 0 ] && IS_STICKY=1
+                [ $((m & 02)) -ne 0 ] && IS_WW=1
+                ;;
+        esac
+    elif [ -n "$M_PERMS" ]; then
+        case "$M_PERMS" in ???[sS]??????) IS_SUID=1 ;; esac
+        case "$M_PERMS" in ??????[sS]???) IS_SGID=1 ;; esac
+        case "$M_PERMS" in ?????????[tT]) IS_STICKY=1 ;; esac
+        case "$M_PERMS" in ????????w?) IS_WW=1 ;; esac
+    fi
+}
+
+fmt_time() {
+    ft_val=$1
+    case "$ft_val" in
+        ''|*[!0-9]*)
+            printf 'неизвестно'
+            return
+            ;;
+    esac
+    ft_out=$(date -d "@$ft_val" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)
+    if [ -n "$ft_out" ]; then
+        printf '%s' "$ft_out"
+    else
+        printf '%s (unix)' "$ft_val"
+    fi
+}
+
+TYPE="неизвестно"
+
+detect_type() {
+    dt_p=$1
+    TYPE="неизвестно"
+    if [ -L "$dt_p" ]; then
+        TYPE="символическая ссылка"
+        return
+    fi
+    if [ -d "$dt_p" ]; then
+        TYPE="каталог"
+        return
+    fi
+    if [ -p "$dt_p" ]; then
+        TYPE="FIFO (именованный канал)"
+        return
+    fi
+    if [ -b "$dt_p" ]; then
+        TYPE="блочное устройство"
+        return
+    fi
+    if [ -c "$dt_p" ]; then
+        TYPE="символьное устройство"
+        return
+    fi
+    if [ ! -f "$dt_p" ]; then
+        TYPE="специальный файл"
+        return
+    fi
+    if [ ! -s "$dt_p" ]; then
+        TYPE="пустой файл"
+        return
+    fi
+    if [ "$HEX_MODE" = "none" ]; then
+        if command -v file >/dev/null 2>&1; then
+            TYPE=$(file -b "$dt_p" 2>/dev/null)
+            [ -n "$TYPE" ] || TYPE="неизвестно (нет od/hexdump)"
+        else
+            TYPE="неизвестно (нет od/hexdump)"
+        fi
+        return
+    fi
+
+    dt_tokens=$(slice_hex "$dt_p" 0 512 2>/dev/null)
+    dt_hex=$(printf '%s' "$dt_tokens" | tr -d ' \n\t')
+    dt_kind=$(printf '%s\n' "$dt_tokens" | LC_ALL=C awk '
+        { for (i = 1; i <= NF; i++) {
+            h = tolower($i)
+            for (k = 1; k + 1 <= length(h); k += 2) {
+                c = substr(h, k, 1)
+                d = substr(h, k + 1, 1)
+                b = index("0123456789abcdef", c) * 16 + index("0123456789abcdef", d) - 17
+                total++
+                if (b == 0) nul = 1
+                else if (b < 32 && b != 9 && b != 10 && b != 13) ctrl++
+            }
+        } }
+        END {
+            if (total == 0) print "empty"
+            else if (nul) print "binary"
+            else if (ctrl * 10 > total) print "binary"
+            else print "text"
+        }')
+
+    case "$dt_hex" in
+        7f454c46*) TYPE="ELF (исполняемый/объектный файл)" ;;
+        4d5a*) TYPE="PE/DOS (MZ)" ;;
+        89504e470d0a1a0a*) TYPE="PNG (изображение)" ;;
+        ffd8ff*) TYPE="JPEG (изображение)" ;;
+        474946383761*|474946383961*) TYPE="GIF (изображение)" ;;
+        25504446*) TYPE="PDF (документ)" ;;
+        504b0304*|504b0506*|504b0708*) TYPE="ZIP (архив)" ;;
+        1f8b*) TYPE="gzip (сжатые данные)" ;;
+        425a68*) TYPE="bzip2 (сжатые данные)" ;;
+        fd377a585a00*) TYPE="xz (сжатые данные)" ;;
+        377abcaf271c*) TYPE="7z (архив)" ;;
+        526172211a07*) TYPE="RAR (архив)" ;;
+        53514c69746520666f726d6174203300*) TYPE="SQLite 3 (база данных)" ;;
+        1a45dfa3*) TYPE="Matroska/WebM (медиа)" ;;
+        4f676753*) TYPE="Ogg (медиа)" ;;
+        494433*) TYPE="MP3 (ID3, аудио)" ;;
+        52494646*) TYPE="RIFF (WAV/AVI/WebP)" ;;
+        2321*) TYPE="скрипт (shebang #!)" ;;
+        *)
+            dt_tar=$(slice_hex "$dt_p" 257 5 2>/dev/null | tr -d ' \n\t')
+            case "$dt_tar" in
+                7573746172) TYPE="tar (архив)" ;;
+                *)
+                    case "$dt_kind" in
+                        text) TYPE="текст (ASCII/UTF-8)" ;;
+                        *) TYPE="двоичные данные (неизвестная сигнатура)" ;;
+                    esac
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+elf_report() {
+    er_p=$1
+    echo "== ELF =="
+    if [ "$HEX_MODE" = "none" ]; then
+        echo "  (нет od/hexdump для разбора ELF)"
+        return
+    fi
+    er_tokens=$(slice_hex "$er_p" 0 64 2>/dev/null)
+    er_meta=$(printf '%s\n' "$er_tokens" | LC_ALL=C awk '
+        function hval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+        function u16(o) {
+            if (le) return B[o] + B[o + 1] * 256
+            return B[o] * 256 + B[o + 1]
+        }
+        function u32(o) {
+            if (le) return B[o] + B[o + 1] * 256 + B[o + 2] * 65536 + B[o + 3] * 16777216
+            return B[o] * 16777216 + B[o + 1] * 65536 + B[o + 2] * 256 + B[o + 3]
+        }
+        function u64num(o) {
+            if (le) return u32(o) + u32(o + 4) * 4294967296
+            return u32(o) * 4294967296 + u32(o + 4)
+        }
+        function hexbytes(o, len,   i, s) {
+            s = ""
+            if (le) {
+                for (i = o + len - 1; i >= o; i--) s = s sprintf("%02x", B[i])
+            } else {
+                for (i = o; i < o + len; i++) s = s sprintf("%02x", B[i])
+            }
+            sub(/^0+/, "", s)
+            if (s == "") s = "0"
+            return s
+        }
+        BEGIN { n = 0 }
+        {
+            for (i = 1; i <= NF; i++) {
+                h = tolower($i)
+                for (k = 1; k + 1 <= length(h); k += 2) {
+                    B[n++] = hval(substr(h, k, 1)) * 16 + hval(substr(h, k + 1, 1))
+                }
+            }
+        }
+        END {
+            if (n < 52) { print "error=truncated"; exit }
+            if (B[0] != 127 || B[1] != 69 || B[2] != 76 || B[3] != 70) { print "error=notelf"; exit }
+            cls = B[4]
+            data = B[5]
+            if ((cls != 1 && cls != 2) || (data != 1 && data != 2)) { print "error=badident"; exit }
+            le = (data == 1)
+            if (cls == 2 && n < 64) { print "error=truncated"; exit }
+            print "class=" cls
+            print "endian=" data
+            print "etype=" u16(16)
+            print "machine=" u16(18)
+            print "entry=0x" hexbytes(24, (cls == 2) ? 8 : 4)
+            if (cls == 2) {
+                phoff = u64num(32)
+                phentsize = u16(54)
+                phnum = u16(56)
+            } else {
+                phoff = u32(28)
+                phentsize = u16(42)
+                phnum = u16(44)
+            }
+            printf "phoff=%.0f\n", phoff
+            print "phentsize=" phentsize
+            print "phnum=" phnum
+        }')
+
+    e_class=""
+    e_endian=""
+    e_etype=""
+    e_machine=""
+    e_entry=""
+    e_phoff=0
+    e_phentsize=0
+    e_phnum=0
+    e_err=""
+    while IFS='=' read -r ek ev; do
+        case "$ek" in
+            error) e_err=$ev ;;
+            class) e_class=$ev ;;
+            endian) e_endian=$ev ;;
+            etype) e_etype=$ev ;;
+            machine) e_machine=$ev ;;
+            entry) e_entry=$ev ;;
+            phoff) e_phoff=$ev ;;
+            phentsize) e_phentsize=$ev ;;
+            phnum) e_phnum=$ev ;;
+        esac
+    done <<EOF
+$er_meta
+EOF
+
+    if [ -n "$e_err" ]; then
+        printf '  (не удалось разобрать ELF-заголовок: %s)\n' "$e_err"
+        return
+    fi
+
+    case "$e_class" in
+        1) er_cls_txt="32-бит (ELF32)" ;;
+        2) er_cls_txt="64-бит (ELF64)" ;;
+        *) er_cls_txt="неизвестно ($e_class)" ;;
+    esac
+    case "$e_endian" in
+        1) er_end_txt="little-endian" ;;
+        2) er_end_txt="big-endian" ;;
+        *) er_end_txt="неизвестно ($e_endian)" ;;
+    esac
+    case "$e_etype" in
+        1) er_type_txt="ET_REL (объектный модуль)" ;;
+        2) er_type_txt="ET_EXEC (исполняемый)" ;;
+        3) er_type_txt="ET_DYN (PIE/разделяемый объект)" ;;
+        4) er_type_txt="ET_CORE (дамп памяти)" ;;
+        *) er_type_txt="неизвестный ($e_etype)" ;;
+    esac
+    case "$e_machine" in
+        3) er_mach_txt="x86 (i386)" ;;
+        8) er_mach_txt="MIPS" ;;
+        20) er_mach_txt="PowerPC" ;;
+        21) er_mach_txt="PowerPC64" ;;
+        22) er_mach_txt="S390" ;;
+        40) er_mach_txt="ARM" ;;
+        62) er_mach_txt="x86-64" ;;
+        183) er_mach_txt="AArch64" ;;
+        243) er_mach_txt="RISC-V" ;;
+        *) er_mach_txt="неизвестная ($e_machine)" ;;
+    esac
+
+    printf '  Класс:          %s\n' "$er_cls_txt"
+    printf '  Порядок байт:   %s\n' "$er_end_txt"
+    printf '  Тип:            %s\n' "$er_type_txt"
+    printf '  Машина:         %s\n' "$er_mach_txt"
+    printf '  Точка входа:    %s\n' "$e_entry"
+
+    case "$e_phoff" in ''|*[!0-9]*) e_phoff=0 ;; esac
+    case "$e_phentsize" in ''|*[!0-9]*) e_phentsize=0 ;; esac
+    case "$e_phnum" in ''|*[!0-9]*) e_phnum=0 ;; esac
+
+    er_interp=""
+    if [ "$e_phnum" -gt 0 ] && [ "$e_phnum" -le 256 ] &&
+       [ "$e_phentsize" -ge 32 ] && [ "$e_phentsize" -le 256 ]; then
+        er_total=$((e_phentsize * e_phnum))
+        if [ "$er_total" -le 65536 ]; then
+            er_ph_tokens=$(slice_hex "$er_p" "$e_phoff" "$er_total" 2>/dev/null)
+            er_ph_meta=$(printf '%s\n' "$er_ph_tokens" | LC_ALL=C awk \
+                -v cls="$e_class" -v endian="$e_endian" \
+                -v entsize="$e_phentsize" -v phnum="$e_phnum" '
+                function hval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+                function u32(o) {
+                    if (le) return B[o] + B[o + 1] * 256 + B[o + 2] * 65536 + B[o + 3] * 16777216
+                    return B[o] * 16777216 + B[o + 1] * 65536 + B[o + 2] * 256 + B[o + 3]
+                }
+                BEGIN { n = 0; le = (endian + 0 == 1); c = cls + 0 }
+                {
+                    for (i = 1; i <= NF; i++) {
+                        h = tolower($i)
+                        for (k = 1; k + 1 <= length(h); k += 2) {
+                            B[n++] = hval(substr(h, k, 1)) * 16 + hval(substr(h, k + 1, 1))
+                        }
+                    }
+                }
+                END {
+                    need = (c == 2) ? 56 : 32
+                    for (i = 0; i < phnum + 0; i++) {
+                        base = i * (entsize + 0)
+                        if (base + need > n) break
+                        if (u32(base) == 3) {
+                            if (c == 2) {
+                                off = le ? (u32(base + 8) + u32(base + 12) * 4294967296) : (u32(base + 8) * 4294967296 + u32(base + 12))
+                                sz = le ? u32(base + 32) : u32(base + 36)
+                            } else {
+                                off = u32(base + 4)
+                                sz = u32(base + 16)
+                            }
+                            printf "%.0f %.0f\n", off, sz
+                            exit
+                        }
+                    }
+                }')
+            if [ -n "$er_ph_meta" ]; then
+                er_off=${er_ph_meta%% *}
+                er_sz=${er_ph_meta#* }
+                case "$er_off" in ''|*[!0-9]*) er_off=0 ;; esac
+                case "$er_sz" in ''|*[!0-9]*) er_sz=0 ;; esac
+                if [ "$er_sz" -gt 0 ] && [ "$er_sz" -le 4096 ]; then
+                    if command -v dd >/dev/null 2>&1; then
+                        er_interp=$(dd if="$er_p" bs=1 skip="$er_off" count="$er_sz" 2>/dev/null | tr -d '\000')
+                    elif command -v tail >/dev/null 2>&1 && command -v head >/dev/null 2>&1; then
+                        er_interp=$(tail -c "+$((er_off + 1))" "$er_p" 2>/dev/null |
+                            head -c "$er_sz" 2>/dev/null |
+                            tr -d '\000')
+                    fi
+                    er_interp=$(printf '%s' "$er_interp" | tr -d '\r\n')
+                fi
+            fi
+        fi
+    fi
+
+    if [ -n "$er_interp" ]; then
+        printf '  Интерпретатор:  %s\n' "$er_interp"
+    else
+        printf '  Интерпретатор:  нет (статическая сборка или PT_INTERP не найден)\n'
+    fi
+}
+
+STRINGS_BIN=""
+STRINGS_KIND=""
+
+resolve_strings_bin() {
+    if command -v strings >/dev/null 2>&1; then
+        st_path=$(command -v strings)
+        if printf 'test\000' | "$st_path" -n 4 >/dev/null 2>&1; then
+            STRINGS_BIN=$st_path
+            STRINGS_KIND=sys
+            return
+        fi
+    fi
+    st_dir=$(dirname "$0")
+    for st_cand in "$st_dir/kos-strings" "/usr/bin/kos-strings"; do
+        if [ -f "$st_cand" ]; then
+            STRINGS_BIN=$st_cand
+            STRINGS_KIND=sibling
+            return
+        fi
+    done
+    if command -v kos-strings >/dev/null 2>&1; then
+        STRINGS_BIN=$(command -v kos-strings)
+        STRINGS_KIND=sys
+    fi
+}
+
+strings_extract() {
+    se_file=$1
+    se_min=$2
+    if [ -n "$STRINGS_BIN" ]; then
+        if [ "$STRINGS_KIND" = "sys" ]; then
+            "$STRINGS_BIN" -n "$se_min" "$se_file" 2>/dev/null
+        elif [ -x "$STRINGS_BIN" ]; then
+            "$STRINGS_BIN" -n "$se_min" "$se_file" 2>/dev/null
+        else
+            sh "$STRINGS_BIN" -n "$se_min" "$se_file" 2>/dev/null
+        fi
+    else
+        LC_ALL=C tr -c '[:print:]\n' '\n' < "$se_file" 2>/dev/null |
+            LC_ALL=C awk -v n="$se_min" 'length($0) >= n'
+    fi
+}
+
+scan_strings() {
+    strings_extract "$1" 4 | LC_ALL=C awk '
+    BEGIN { total = 0; nu = 0; nk = 0 }
+    {
+        total++
+        s = $0
+        while (match(s, /https?:\/\/[^ "<>)]+/)) {
+            u = substr(s, RSTART, RLENGTH)
+            sub(/[.,;:]+$/, "", u)
+            if (length(u) > 7 && !(u in useen) && nu < 20) {
+                useen[u] = 1
+                urls[++nu] = u
+            }
+            s = substr(s, RSTART + RLENGTH)
+        }
+        low = tolower($0)
+        if (low ~ /(password|passwd|secret|token|api[_-]?key|private key|begin rsa|authorized_keys|\/bin\/sh|chmod 777|base64 -d|nc -e|curl |wget )/) {
+            if (!($0 in kseen) && nk < 20) {
+                kseen[$0] = 1
+                keys[++nk] = $0
+            }
+        }
+    }
+    END {
+        print "COUNT " total
+        for (i = 1; i <= nu; i++) print "URL " urls[i]
+        for (i = 1; i <= nk; i++) {
+            k = keys[i]
+            if (length(k) > 160) k = substr(k, 1, 160) "..."
+            print "KEY " k
+        }
+    }'
+}
+
+symlink_check() {
+    sc_link=$1
+    sc_base=$2
+    SYM_TARGET=""
+    SYM_RESOLVED=""
+    SYM_STATE=unknown
+    if command -v readlink >/dev/null 2>&1; then
+        SYM_TARGET=$(readlink "$sc_link" 2>/dev/null)
+    fi
+    if [ -z "$SYM_TARGET" ]; then
+        sc_ls=$(ls -ld "$sc_link" 2>/dev/null)
+        case "$sc_ls" in
+            *" -> "*) SYM_TARGET=${sc_ls##* -> } ;;
+        esac
+    fi
+    if command -v readlink >/dev/null 2>&1; then
+        SYM_RESOLVED=$(readlink -f "$sc_link" 2>/dev/null)
+    fi
+    if [ -z "$SYM_RESOLVED" ] && command -v realpath >/dev/null 2>&1; then
+        SYM_RESOLVED=$(realpath "$sc_link" 2>/dev/null)
+    fi
+    if [ -z "$SYM_RESOLVED" ]; then
+        SYM_STATE=unknown
+        case "$SYM_TARGET" in
+            '') SYM_STATE=broken ;;
+            /*) SYM_STATE=outside ;;
+            *..*) SYM_STATE=outside ;;
+        esac
+    elif [ ! -e "$sc_link" ]; then
+        SYM_STATE=broken
+    else
+        sc_base_canon=$sc_base
+        if [ -n "$sc_base" ] && [ -d "$sc_base" ]; then
+            sc_base_canon=$(cd "$sc_base" 2>/dev/null && pwd -P) || sc_base_canon=$sc_base
+        fi
+        case "$SYM_RESOLVED" in
+            "$sc_base_canon"|"$sc_base_canon"/*) SYM_STATE=inside ;;
+            *) SYM_STATE=outside ;;
+        esac
+    fi
+}
+
+inspect_common() {
+    ic_p=$1
+    ic_lbl=$2
+    ic_isdir=$3
+    collect_meta "$ic_p"
+    mode_flags
+    ic_base=${ic_p##*/}
+    case "$ic_base" in
+        .*) add_finding "НИЗКИЙ" "$ic_lbl: скрытое имя (начинается с точки)" ;;
+    esac
+    if [ "$IS_SUID" -eq 1 ]; then
+        add_finding "ВЫСОКИЙ" "$ic_lbl: установлен SUID-бит (права ${M_MODE:-$M_PERMS}) — выполнение от владельца (uid $M_UID)"
+    fi
+    if [ "$IS_SGID" -eq 1 ]; then
+        add_finding "ВЫСОКИЙ" "$ic_lbl: установлен SGID-бит (права ${M_MODE:-$M_PERMS})"
+    fi
+    if [ "$IS_WW" -eq 1 ]; then
+        if [ "$ic_isdir" -eq 1 ]; then
+            if [ "$IS_STICKY" -eq 1 ]; then
+                add_finding "ИНФО" "$ic_lbl: каталог доступен для записи всем, но защищён sticky-битом (права ${M_MODE:-$M_PERMS})"
+            else
+                add_finding "СРЕДНИЙ" "$ic_lbl: каталог доступен для записи всем без sticky-бита (права ${M_MODE:-$M_PERMS})"
+            fi
+        else
+            add_finding "ВЫСОКИЙ" "$ic_lbl: файл доступен для записи всем (права ${M_MODE:-$M_PERMS})"
+        fi
+    fi
+}
+
+max_strings_size=${KOS_FORENSICS_MAX_STRINGS:-2097152}
+
+scan_and_record_strings() {
+    sr_p=$1
+    sr_lbl=$2
+    sr_out=$(scan_strings "$sr_p")
+    [ -n "$sr_out" ] || return 0
+    while IFS= read -r sr_line; do
+        case "$sr_line" in
+            "URL "*) add_finding "ИНФО" "$sr_lbl: встроенный URL ${sr_line#URL }" ;;
+            "KEY "*) add_finding "СРЕДНИЙ" "$sr_lbl: подозрительная строка: ${sr_line#KEY }" ;;
+        esac
+    done <<EOF
+$sr_out
+EOF
+}
+
+scan_directory() {
+    sd_root=$1
+    if [ ! -r "$sd_root" ]; then
+        err "$sd_root: каталог недоступен для чтения"
+        exit 1
+    fi
+    if ! command -v find >/dev/null 2>&1; then
+        err "не найдена утилита find"
+        exit 1
+    fi
+    sd_root_abs=$(cd "$sd_root" 2>/dev/null && pwd -P) || sd_root_abs=$sd_root
+    sd_tmp=${TMPDIR:-/tmp}
+    sd_list=$(mktemp "$sd_tmp/kos-forensics-list.XXXXXX" 2>/dev/null) ||
+        sd_list="$sd_tmp/kos-forensics-list.$$"
+    sd_table=$(mktemp "$sd_tmp/kos-forensics-table.XXXXXX" 2>/dev/null) ||
+        sd_table="$sd_tmp/kos-forensics-table.$$"
+    : > "$sd_list" 2>/dev/null || { err "не удалось создать временный файл"; exit 1; }
+    : > "$sd_table" 2>/dev/null || { err "не удалось создать временный файл"; exit 1; }
+    trap 'rm -f "$sd_list" "$sd_table" 2>/dev/null || true' EXIT HUP INT TERM
+
+    find "$sd_root" -print > "$sd_list" 2>/dev/null
+    if command -v sort >/dev/null 2>&1; then
+        sort "$sd_list" -o "$sd_list" 2>/dev/null || true
+    fi
+
+    sd_files=0
+    sd_dirs=0
+    sd_links=0
+    sd_other=0
+    sd_total=0
+
+    while IFS= read -r sd_p; do
+        [ -n "$sd_p" ] || continue
+        [ "$sd_p" = "$sd_root" ] && continue
+        case "$sd_root" in
+            /) sd_rel=${sd_p#/} ;;
+            *) sd_rel=${sd_p#"$sd_root"/} ;;
+        esac
+
+        if [ -L "$sd_p" ]; then
+            sd_links=$((sd_links + 1))
+            collect_meta "$sd_p"
+            symlink_check "$sd_p" "$sd_root_abs"
+            if [ "$SYM_STATE" = "broken" ]; then
+                add_finding "НИЗКИЙ" "$sd_rel: битая символическая ссылка -> ${SYM_TARGET:-?}"
+            elif [ "$SYM_STATE" = "outside" ]; then
+                add_finding "СРЕДНИЙ" "$sd_rel: символическая ссылка ведёт за пределы каталога -> ${SYM_TARGET:-?}${SYM_RESOLVED:+ ($SYM_RESOLVED)}"
+            fi
+            case "${sd_p##*/}" in
+                .*) add_finding "НИЗКИЙ" "$sd_rel: скрытая символическая ссылка" ;;
+            esac
+            continue
+        fi
+
+        if [ -d "$sd_p" ]; then
+            sd_dirs=$((sd_dirs + 1))
+            inspect_common "$sd_p" "$sd_rel" 1
+            continue
+        fi
+
+        if [ -f "$sd_p" ]; then
+            sd_files=$((sd_files + 1))
+            collect_meta "$sd_p"
+            case "$M_SIZE" in
+                ''|*[!0-9]*) : ;;
+                *) sd_total=$((sd_total + M_SIZE)) ;;
+            esac
+            inspect_common "$sd_p" "$sd_rel" 0
+            detect_type "$sd_p"
+            sd_type=$TYPE
+            sd_sha="-"
+            if sd_hash=$(digest_file sha256 "$sd_p"); then
+                sd_sha=$sd_hash
+            fi
+            printf '  %-6s %-10s %-64s %-28s %s\n' \
+                "${M_MODE:-$M_PERMS}" "${M_SIZE:-?}" "$sd_sha" "$sd_type" "$sd_rel" >> "$sd_table"
+            if [ "$scan_strings" -eq 1 ]; then
+                case "$M_SIZE" in
+                    ''|*[!0-9]*) : ;;
+                    *)
+                        if [ "$M_SIZE" -le "$max_strings_size" ]; then
+                            scan_and_record_strings "$sd_p" "$sd_rel"
+                        fi
+                        ;;
+                esac
+            fi
+        else
+            sd_other=$((sd_other + 1))
+            inspect_common "$sd_p" "$sd_rel" 0
+        fi
+    done < "$sd_list"
+
+    echo "== Форензика каталога: $sd_root =="
+    echo
+    echo "== Сводка =="
+    printf '  Файлов:               %s\n' "$sd_files"
+    printf '  Каталогов:            %s\n' "$sd_dirs"
+    printf '  Символических ссылок: %s\n' "$sd_links"
+    printf '  Прочих объектов:      %s\n' "$sd_other"
+    printf '  Общий размер файлов:  %s байт\n' "$sd_total"
+    printf '  Замечаний:            %s\n' "$FIND_COUNT"
+    echo
+    echo "== Подозрительные признаки =="
+    if [ -n "$FINDINGS" ]; then
+        printf '%s' "$FINDINGS"
+    else
+        echo "  не обнаружены"
+    fi
+    if [ "$brief" -ne 1 ]; then
+        echo
+        echo "== Файлы =="
+        printf '  %-6s %-10s %-64s %-28s %s\n' "ПРАВА" "РАЗМЕР" "SHA-256" "ТИП" "ПУТЬ"
+        if [ -s "$sd_table" ]; then
+            cat "$sd_table"
+        else
+            echo "  (файлов нет)"
+        fi
+    fi
+    echo
+    echo "== Итог =="
+    printf '  Проверено: файлов %s, каталогов %s, ссылок %s; замечаний %s.\n' \
+        "$sd_files" "$sd_dirs" "$sd_links" "$FIND_COUNT"
+}
+
+report_file() {
+    rf_p=$1
+    echo "== Форензика файла: $rf_p =="
+    detect_type "$rf_p"
+    rf_type=$TYPE
+    collect_meta "$rf_p"
+
+    echo
+    echo "== Обзор =="
+    printf '  Тип:        %s\n' "$rf_type"
+    if command -v file >/dev/null 2>&1 && [ -f "$rf_p" ] && [ ! -L "$rf_p" ]; then
+        rf_file=$(file -b "$rf_p" 2>/dev/null)
+        if [ -n "$rf_file" ]; then
+            printf '  file:       %s\n' "$rf_file"
+        fi
+    fi
+    printf '  Размер:     %s байт\n' "$M_SIZE"
+    if [ -n "$M_MODE" ]; then
+        printf '  Права:      %s (%s)\n' "$M_MODE" "${M_PERMS:-?}"
+    else
+        printf '  Права:      %s\n' "${M_PERMS:-?}"
+    fi
+    printf '  Владелец:   %s (uid %s), группа %s (gid %s)\n' \
+        "${M_UNAME:-?}" "$M_UID" "${M_GNAME:-?}" "$M_GID"
+    printf '  Изменён:    %s\n' "$(fmt_time "$M_MTIME")"
+    printf '  Доступ:     %s\n' "$(fmt_time "$M_ATIME")"
+    printf '  Атрибуты:   %s\n' "$(fmt_time "$M_CTIME")"
+
+    if [ -L "$rf_p" ]; then
+        rf_dir=$(dirname "$rf_p")
+        symlink_check "$rf_p" "$rf_dir"
+        echo
+        echo "== Символическая ссылка =="
+        printf '  Цель:       %s\n' "${SYM_TARGET:-?}"
+        printf '  Разрешено:  %s\n' "${SYM_RESOLVED:-?}"
+        case "$SYM_STATE" in
+            inside) rf_st="внутри каталога" ;;
+            outside) rf_st="за пределами каталога" ;;
+            broken) rf_st="битая ссылка" ;;
+            *) rf_st="не удалось проверить" ;;
+        esac
+        printf '  Состояние:  %s\n' "$rf_st"
+        case "$SYM_STATE" in
+            broken) add_finding "СРЕДНИЙ" "$rf_p: битая символическая ссылка -> ${SYM_TARGET:-?}" ;;
+            outside) add_finding "СРЕДНИЙ" "$rf_p: символическая ссылка ведёт за пределы каталога -> ${SYM_TARGET:-?}" ;;
+        esac
+        case "${rf_p##*/}" in
+            .*) add_finding "НИЗКИЙ" "$rf_p: скрытое имя (начинается с точки)" ;;
+        esac
+    else
+        inspect_common "$rf_p" "$rf_p" 0
+    fi
+
+    if [ -f "$rf_p" ] && [ ! -L "$rf_p" ]; then
+        echo
+        echo "== Хэши =="
+        if rf_sha=$(digest_file sha256 "$rf_p"); then
+            printf '  SHA-256: %s\n' "$rf_sha"
+        else
+            printf '  SHA-256: недоступно (нет sha256sum/busybox/openssl)\n'
+        fi
+        if rf_md5=$(digest_file md5 "$rf_p"); then
+            printf '  MD5:     %s\n' "$rf_md5"
+        else
+            printf '  MD5:     недоступно\n'
+        fi
+
+        case "$rf_type" in
+            ELF*)
+                echo
+                elf_report "$rf_p"
+                ;;
+        esac
+
+        if [ "$scan_strings" -eq 1 ]; then
+            echo
+            echo "== Строки и URL =="
+            rf_str=$(scan_strings "$rf_p")
+            rf_count=0
+            rf_urls=""
+            rf_keys=""
+            if [ -n "$rf_str" ]; then
+                while IFS= read -r rf_line; do
+                    case "$rf_line" in
+                        "COUNT "*) rf_count=${rf_line#COUNT } ;;
+                        "URL "*) rf_urls="${rf_urls}${rf_line#URL }
+" ;;
+                        "KEY "*) rf_keys="${rf_keys}${rf_line#KEY }
+" ;;
+                    esac
+                done <<EOF
+$rf_str
+EOF
+            fi
+            printf '  Строк (длиной >= 4): %s\n' "${rf_count:-0}"
+            if [ -n "$rf_urls" ]; then
+                echo "  URL:"
+                printf '%s' "$rf_urls" | while IFS= read -r rf_u; do
+                    [ -n "$rf_u" ] && printf '    %s\n' "$rf_u"
+                done
+            else
+                echo "  URL: не найдены"
+            fi
+            if [ -n "$rf_keys" ]; then
+                echo "  Подозрительные строки:"
+                printf '%s' "$rf_keys" | while IFS= read -r rf_k; do
+                    [ -n "$rf_k" ] && printf '    %s\n' "$rf_k"
+                done
+            else
+                echo "  Подозрительные строки: не найдены"
+            fi
+        fi
+    fi
+
+    echo
+    echo "== Подозрительные признаки =="
+    if [ -n "$FINDINGS" ]; then
+        printf '%s' "$FINDINGS"
+    else
+        echo "  не обнаружены"
+    fi
+    echo
+    echo "== Итог =="
+    printf '  Замечаний: %s\n' "$FIND_COUNT"
+}
+
+detect_hex
+resolve_strings_bin
+
+if [ -d "$target" ] && [ ! -L "$target" ]; then
+    scan_directory "$target"
+else
+    report_file "$target"
+fi
+
+exit 0

@@ -5,6 +5,12 @@
 # Chromium + брендинг + стартовая страница + расширение kOSb Shield & Keyboard.
 # Флаги выбраны под live-систему: root, Wayland, программный рендер в QEMU.
 #
+# Профиль:
+#   /persist/kosb-profile, если /persist смонтирован (живёт между перезагрузками),
+#   иначе /run/kos/kosb-profile. Старый /root/.config/kosb переносится при первом
+#   запуске (best-effort). Каталоги загрузок — /persist/Downloads (или
+#   /run/kos/Downloads) через политику DownloadDirectory.
+#
 # Приватность:
 #   --disable-sync                  — без синхронизации профиля
 #   --disable-background-networking — без фоновых запросов Chromium
@@ -14,17 +20,20 @@
 #   --no-pings                      — без <a ping> при кликах
 #   --disable-domain-reliability    — без телеметрии доменов
 #   --disable-client-side-phishing-detection — без проверки URL через Google
-#   --force-webrtc-ip-handling-policy=default_public_interface_only — WebRTC не светит локальные IP
+#   --webrtc-ip-handling-policy=disable_non_proxied_udp / --force-webrtc-ip-handling-policy=... — WebRTC только через прокси, без локальных IP
+#   --disable-background-mode / --no-service-autorun — без фонового режима и автозапуска служб
+#   --disable-crash-reporter        — без отдельного crash-репортёра
 #   --dns-over-https-mode=...       — DNS только через HTTPS (DoH)
 #   --dns-over-https-templates=...  — DoH-сервер (по умолчанию Cloudflare)
 #   --host-resolver-rules=...       — bootstrap: IP для имени DoH-сервера
-#   --disable-features=...          — перевод, подсказки, Media Router,
-#                                     Privacy Sandbox / Topics / FLEDGE, autofill-сервер
+#   --disable-features=...          — сетевое предсказание/преконнект, перевод, подсказки,
+#                                     Media Router, Privacy Sandbox / Topics / FLEDGE, autofill-сервер
 #
 # Настройки DoH берутся по порядку:
-#   1) /etc/kosb/doh.conf (строки mode=, provider=, template=);
-#   2) настройки расширения kOSb (chrome.storage.local в профиле, best-effort);
-#   3) значения по умолчанию: secure + Cloudflare.
+#   1) параметры командной строки --doh-mode/--doh-provider/--doh-template;
+#   2) /etc/kosb/doh.conf (строки mode=, provider=, template=);
+#   3) настройки расширения kOSb (chrome.storage.local в профиле, best-effort);
+#   4) значения по умолчанию: secure + Cloudflare.
 # Если в QEMU нет доступа к 1.1.1.1 или DoH заблокирован провайдером,
 # поставьте mode=automatic или mode=off в /etc/kosb/doh.conf.
 # ==============================================================================
@@ -32,24 +41,202 @@
 # Стартовая страница открывается расширением при запуске браузера
 # (background.js: kosbOpenStartOnLaunch). Прямой переход
 # chrome-extension://<id>/start.html из командной строки Chromium блокирует
-# с ERR_BLOCKED_BY_CLIENT, поэтому по умолчанию открываем пустую вкладку.
-# Аргумент проверяем: строки с '-' (флаги Chromium) и схемы кроме
-# http/https/file отклоняем, чтобы нельзя было подсунуть свои опции.
-URL="${1:-}"
-if [ -z "$URL" ]; then
-    URL="chrome://newtab"
+# с ERR_BLOCKED_BY_CLIENT, поэтому по умолчанию открываем chrome://newtab —
+# его расширение подменяет на kOSb стартовую страницу.
+umask 077
+
+# Профиль и загрузки: на /persist, если постоянный диск подключён.
+if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    PROFILE_DIR="/persist/kosb-profile"
+    DOWNLOAD_DIR="/persist/Downloads"
 else
-    case "$URL" in
-        -*) bad_url=1 ;;
-        [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*|[Ff][Ii][Ll][Ee]://*) bad_url=0 ;;
-        *) bad_url=1 ;;
-    esac
-    if [ "$bad_url" = 1 ]; then
-        echo "kos-browser: недопустимый URL: $URL" >&2
-        echo "Разрешены только http://, https://, file:// (и не с '-')." >&2
-        exit 2
-    fi
+    PROFILE_DIR="/run/kos/kosb-profile"
+    DOWNLOAD_DIR="/run/kos/Downloads"
 fi
+LEGACY_PROFILE="/root/.config/kosb"
+
+usage() {
+    cat <<'EOF'
+kOSb — kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
+
+Использование:
+  kos-browser [опции] [URL|файл]
+
+Аргументы:
+  URL                  http://, https://, file:// (или локальный файл:
+                       HTML, PDF, картинка — будет открыт как file://)
+  Без аргументов       открывает стартовую страницу kOSb (новая вкладка)
+
+Опции:
+  -h, --help           показать эту справку
+  -V, --version        показать версию kOSb
+  --incognito, --private
+                       приватное окно
+  --new-window         открыть в новом окне
+  --new-tab            открыть в новой вкладке
+  --app=URL            запустить сайт как отдельное приложение (без вкладок)
+  --doh-mode=MODE      DoH: secure | automatic | off
+  --doh-provider=NAME  DoH-провайдер: cloudflare | quad9 | google | adguard | custom
+  --doh-template=URL   свой DoH-шаблон (https://...) для provider=custom
+
+Постоянный профиль: /persist/kosb-profile (если смонтирован /persist),
+иначе /run/kos/kosb-profile. Загрузки: /persist/Downloads
+(или /run/kos/Downloads).
+EOF
+}
+
+version() {
+    _ver=""
+    if [ -f /etc/kosb/extension/manifest.json ]; then
+        _ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            /etc/kosb/extension/manifest.json 2>/dev/null | head -n 1)
+    fi
+    [ -n "$_ver" ] || _ver="3.1"
+    echo "kOSb $_ver (kipyatochekOS Browser, Chromium)"
+}
+
+# Проверяем цель: http/https/file:// либо существующий локальный файл.
+# Флаги Chromium (строки с '-') и прочие схемы отклоняются.
+resolve_target() {
+    TARGET_URL=""
+    case "$1" in
+        -*) return 1 ;;
+        [Hh][Tt][Tt][Pp]://?*|[Hh][Tt][Tt][Pp][Ss]://?*|[Ff][Ii][Ll][Ee]://?*)
+            TARGET_URL="$1"
+            return 0
+            ;;
+    esac
+    if [ -e "$1" ]; then
+        _abs=$(readlink -f -- "$1" 2>/dev/null) || _abs=""
+        if [ -n "$_abs" ]; then
+            TARGET_URL="file://$_abs"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+CLI_URL=""
+APP_URL=""
+OPEN_INCOGNITO=0
+OPEN_NEW_WINDOW=0
+OPEN_NEW_TAB=0
+CLI_DOH_MODE=""
+CLI_DOH_PROVIDER=""
+CLI_DOH_TEMPLATE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -V|--version)
+            version
+            exit 0
+            ;;
+        --incognito|--private)
+            OPEN_INCOGNITO=1
+            ;;
+        --new-window)
+            OPEN_NEW_WINDOW=1
+            ;;
+        --new-tab)
+            OPEN_NEW_TAB=1
+            ;;
+        --app=*)
+            _app="${1#--app=}"
+            if ! resolve_target "$_app"; then
+                echo "kos-browser: недопустимый URL для --app: $_app" >&2
+                exit 2
+            fi
+            APP_URL="$TARGET_URL"
+            ;;
+        --app)
+            shift
+            if [ $# -eq 0 ] || ! resolve_target "$1"; then
+                echo "kos-browser: --app требует URL (http/https/file)" >&2
+                exit 2
+            fi
+            APP_URL="$TARGET_URL"
+            ;;
+        --doh-mode=*)
+            CLI_DOH_MODE="${1#--doh-mode=}"
+            ;;
+        --doh-mode)
+            shift
+            [ $# -gt 0 ] || { echo "kos-browser: --doh-mode требует значение" >&2; exit 2; }
+            CLI_DOH_MODE="$1"
+            ;;
+        --doh-provider=*)
+            CLI_DOH_PROVIDER="${1#--doh-provider=}"
+            ;;
+        --doh-provider)
+            shift
+            [ $# -gt 0 ] || { echo "kos-browser: --doh-provider требует значение" >&2; exit 2; }
+            CLI_DOH_PROVIDER="$1"
+            ;;
+        --doh-template=*)
+            CLI_DOH_TEMPLATE="${1#--doh-template=}"
+            ;;
+        --doh-template)
+            shift
+            [ $# -gt 0 ] || { echo "kos-browser: --doh-template требует значение" >&2; exit 2; }
+            CLI_DOH_TEMPLATE="$1"
+            ;;
+        --)
+            shift
+            if [ $# -gt 0 ]; then
+                if [ -n "$CLI_URL" ]; then
+                    echo "kos-browser: указан только один URL" >&2
+                    exit 2
+                fi
+                if ! resolve_target "$1"; then
+                    echo "kos-browser: недопустимый URL: $1" >&2
+                    echo "Разрешены только http://, https://, file:// и локальные файлы." >&2
+                    exit 2
+                fi
+                CLI_URL="$TARGET_URL"
+                shift
+            fi
+            break
+            ;;
+        -*)
+            echo "kos-browser: неизвестная опция: $1" >&2
+            echo "Справка: kos-browser --help" >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$CLI_URL" ]; then
+                echo "kos-browser: указан только один URL" >&2
+                exit 2
+            fi
+            if ! resolve_target "$1"; then
+                echo "kos-browser: недопустимый URL: $1" >&2
+                echo "Разрешены только http://, https://, file:// и локальные файлы." >&2
+                exit 2
+            fi
+            CLI_URL="$TARGET_URL"
+            ;;
+    esac
+    shift
+done
+
+if [ -n "$APP_URL" ] && [ -n "$CLI_URL" ]; then
+    echo "kos-browser: --app=URL не сочетается с отдельным URL" >&2
+    exit 2
+fi
+
+case "$CLI_DOH_TEMPLATE" in
+    "")
+        ;;
+    [Hh][Tt][Tt][Pp][Ss]://?*)
+        ;;
+    *)
+        echo "kos-browser: --doh-template должен начинаться с https://" >&2
+        exit 2
+        ;;
+esac
 
 if ! command -v chromium >/dev/null 2>&1; then
     echo "kos-browser: Chromium не найден в системе" >&2
@@ -61,7 +248,7 @@ DOH_PROVIDER="cloudflare"
 DOH_TEMPLATE=""
 DOH_BOOTSTRAP=""
 DOH_CONF="/etc/kosb/doh.conf"
-STORAGE_LOG="/root/.config/kosb/Default/Local Extension Settings/elleenocadebamblnnbjpkknaabhpfee/000003.log"
+STORAGE_LOG="$PROFILE_DIR/Default/Local Extension Settings/elleenocadebamblnnbjpkknaabhpfee/000003.log"
 
 # Достаём значение ключа из JSON в логе chrome.storage.local (best-effort).
 extract_json_value() {
@@ -93,6 +280,11 @@ if [ -f "$DOH_CONF" ]; then
         esac
     done < "$DOH_CONF"
 fi
+
+# Параметры командной строки — самый высокий приоритет.
+[ -n "$CLI_DOH_MODE" ] && DOH_MODE="$CLI_DOH_MODE"
+[ -n "$CLI_DOH_PROVIDER" ] && DOH_PROVIDER="$CLI_DOH_PROVIDER"
+[ -n "$CLI_DOH_TEMPLATE" ] && DOH_TEMPLATE="$CLI_DOH_TEMPLATE"
 
 DOH_MODE=$(printf '%s' "$DOH_MODE" | tr 'A-Z' 'a-z')
 DOH_PROVIDER=$(printf '%s' "$DOH_PROVIDER" | tr 'A-Z' 'a-z')
@@ -128,31 +320,77 @@ case "$DOH_PROVIDER" in
         ;;
 esac
 
+# Точка монтирования /persist может быть задана иначе в тестах — пусть
+# каталоги создаются лениво, но права выставляем сразу.
+mkdir -p "$PROFILE_DIR" 2>/dev/null || true
+
+# Первый запуск: переносим старый профиль из /root/.config/kosb (best-effort).
+if [ -z "$(ls -A "$PROFILE_DIR" 2>/dev/null)" ] && [ -d "$LEGACY_PROFILE" ]; then
+    cp -a "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null || \
+        cp -R "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null || true
+fi
+
+# Каталог загрузок и профиль — только root (700), Preferences — 600.
+mkdir -p "$DOWNLOAD_DIR" 2>/dev/null || true
+chmod 700 "$PROFILE_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
+chmod -R go-rwx "$PROFILE_DIR" 2>/dev/null || true
+chmod 600 "$PROFILE_DIR/Default/Preferences" 2>/dev/null || true
+
+# Политика с актуальным каталогом загрузок (отдельный файл, kos-anon-proxy.json
+# не трогаем — Chromium объединяет все файлы в policies/managed).
+if mkdir -p /etc/chromium/policies/managed 2>/dev/null; then
+    if {
+        printf '{\n'
+        printf '  "DownloadDirectory": "%s",\n' "$DOWNLOAD_DIR"
+        printf '  "PromptForDownload": false\n'
+        printf '}\n'
+    } > /etc/chromium/policies/managed/kosb-runtime.json.tmp 2>/dev/null; then
+        mv /etc/chromium/policies/managed/kosb-runtime.json.tmp \
+            /etc/chromium/policies/managed/kosb-runtime.json 2>/dev/null || true
+        chmod 644 /etc/chromium/policies/managed/kosb-runtime.json 2>/dev/null || true
+    fi
+fi
+
+URL="$CLI_URL"
+if [ -z "$URL" ] && [ -z "$APP_URL" ]; then
+    URL="chrome://newtab"
+fi
+
 run_chromium() {
     set -- \
         --no-sandbox \
         --ozone-platform=wayland \
-        --user-data-dir=/root/.config/kosb \
+        --user-data-dir="$PROFILE_DIR" \
         --load-extension=/etc/kosb/extension \
         --start-maximized \
         --no-first-run \
         --no-default-browser-check \
+        --disable-background-mode \
+        --no-service-autorun \
         --disable-sync \
         --disable-background-networking \
         --disable-component-update \
         --disable-default-apps \
         --disable-breakpad \
+        --disable-crash-reporter \
         --no-pings \
         --disable-domain-reliability \
         --disable-client-side-phishing-detection \
-        --force-webrtc-ip-handling-policy=default_public_interface_only \
+        --webrtc-ip-handling-policy=disable_non_proxied_udp \
+        --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
         --disable-dev-shm-usage \
         --password-store=basic \
         --disable-gpu \
         --test-type \
         --force-dark-mode \
+        --autoplay-policy=document-user-activation-required \
         --lang=ru \
-        --disable-features=DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication
+        --disable-features=NetworkPrediction,PreconnectToSearch,PreconnectToAnyOrigin,Prerender2,SpeculationRulesPrefetch,SpeculationRulesPrerender,DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication
+
+    [ "$OPEN_INCOGNITO" = 1 ] && set -- "$@" --incognito
+    [ "$OPEN_NEW_WINDOW" = 1 ] && set -- "$@" --new-window
+    [ "$OPEN_NEW_TAB" = 1 ] && set -- "$@" --new-tab
+    [ -n "$APP_URL" ] && set -- "$@" "--app=$APP_URL"
 
     if [ "$DOH_MODE" != "off" ] && [ -n "$DOH_TEMPLATE" ]; then
         set -- "$@" \
@@ -163,7 +401,9 @@ run_chromium() {
         fi
     fi
 
-    set -- "$@" "$URL"
+    if [ -z "$APP_URL" ]; then
+        set -- "$@" "$URL"
+    fi
     chromium "$@"
 }
 
@@ -171,7 +411,8 @@ run_chromium() {
 # существующее окно на текущий рабочий стол и фокусируем его. Если передан
 # URL — сначала открываем его в существующем браузере.
 if pidof chromium >/dev/null 2>&1; then
-    if [ -n "$1" ]; then
+    if [ -n "$CLI_URL" ] || [ -n "$APP_URL" ] || \
+       [ "$OPEN_NEW_WINDOW" = 1 ] || [ "$OPEN_NEW_TAB" = 1 ]; then
         run_chromium >/dev/null 2>&1 &
         sleep 0.5
     fi

@@ -177,6 +177,8 @@ $argsList = @(
     "--user-data-dir=`"$profile`"",
     "--no-first-run",
     "--no-default-browser-check",
+    "--disable-background-mode",               # не оставаться в фоне после закрытия окон
+    "--no-service-autorun",                    # не автозапускать службы Chromium
 
     # --- Приватность: без синхронизации и телеметрии ---
     "--disable-sync",                          # не синхронизировать профиль с аккаунтом
@@ -184,16 +186,19 @@ $argsList = @(
     "--disable-component-update",              # не скачивать обновления компонентов
     "--disable-default-apps",                  # не устанавливать стандартные приложения
     "--disable-breakpad",                      # не отправлять crash-дампы
+    "--disable-crash-reporter",                # без отдельного crash-репортёра
     "--no-pings",                              # не отправлять <a ping> при кликах
     "--disable-domain-reliability",            # без телеметрии доменов
     "--disable-client-side-phishing-detection",# без проверки URL на фишинг через Google
-    "--force-webrtc-ip-handling-policy=default_public_interface_only", # WebRTC не светит локальные IP
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",      # WebRTC только через прокси
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",# принудительно, без локальных IP
 
     # --- Выключаем лишние фоновые функции и рекламные API Chromium ---
-    "--disable-features=Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication",
+    "--disable-features=NetworkPrediction,PreconnectToSearch,PreconnectToAnyOrigin,Prerender2,SpeculationRulesPrefetch,SpeculationRulesPrerender,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication",
 
     # --- Оформление и расширение kOSb ---
     "--force-dark-mode",
+    "--autoplay-policy=document-user-activation-required", # без автозапуска видео/звука
     "--load-extension=`"$ext`"",
     "--homepage=`"$startUrl`"",
     "--window-size=1440,900"
@@ -215,7 +220,12 @@ $argsList += "`"$Url`""
 
 if ($DryRun) {
     Write-Host "kOSb: команда запуска (DryRun):" -ForegroundColor Cyan
-    Write-Host "$chrome $($argsList -join ' ')"
+    # В отладочном выводе не печатаем сам URL, чтобы не оставлять его в логах.
+    $displayArgs = $argsList
+    if ($Url -ne $startUrl) {
+        $displayArgs = $argsList | ForEach-Object { if ($_ -eq "`"$Url`"") { '"<url>"' } else { $_ } }
+    }
+    Write-Host "$chrome $($displayArgs -join ' ')"
     Write-Host "kOSb: DoH: mode=$resolvedMode, provider=$resolvedProvider, template=$dohTemplateUrl" -ForegroundColor DarkGray
     exit 0
 }
@@ -227,6 +237,13 @@ if (-not (Test-Path $chrome)) {
 }
 
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
+# Профиль доступен только текущему пользователю (аналог chmod 700 в kOS).
+try {
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($sid) {
+        $null = & icacls $profile /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /T /C /Q 2>$null
+    }
+} catch {}
 
 Write-Host "kOSb: запуск Chromium..." -ForegroundColor Cyan
 Start-Process -FilePath $chrome -ArgumentList $argsList

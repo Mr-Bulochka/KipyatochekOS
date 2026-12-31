@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=kOSb
+Comment=kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
+Exec=/usr/bin/kos-browser %U
+Icon=kosb
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=chromium
+MimeType=text/html;application/pdf;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true

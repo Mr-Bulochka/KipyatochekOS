@@ -87,6 +87,7 @@ def main():
     ap.add_argument("--no-net", action="store_true", help="do not attach the e1000 NIC")
     ap.add_argument("--vga", default="std", help="QEMU -vga option (default std)")
     ap.add_argument("--disk", default="", help="attach a raw FAT32 image as an IDE disk")
+    ap.add_argument("--tb-size", type=int, default=64, help="QEMU TCG translation buffer, MiB (default 64)")
     args = ap.parse_args()
 
     os.makedirs(os.path.dirname(args.serial) or ".", exist_ok=True)
@@ -97,7 +98,7 @@ def main():
 
     qemu_args = [
         args.qemu, "-m", str(args.memory), "-kernel", args.kernel,
-        "-accel", "tcg", "-vga", args.vga, "-display", "none", "-monitor", "none",
+        "-accel", f"tcg,tb-size={args.tb_size}", "-vga", args.vga, "-display", "none", "-monitor", "none",
         "-serial", "file:" + args.serial,
         "-qmp", f"tcp:127.0.0.1:{args.port},server,nowait",
     ]

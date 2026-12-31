@@ -1,0 +1,27 @@
+/* XPM */
+/* kOS — пиксельная иконка «store» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_store[] = {
+"16 16 6 1",
+". c None",
+"K c #2a1d13",
+"O c #f0c79a",
+"Y c #f5dc8a",
+"d c #b8703f",
+"o c #e0a97a",
+"................",
+".....KKKKKK.....",
+"....KdKKKKdK....",
+"....Kd....dK....",
+"..KKKKKKKKKKKK..",
+".KYOOOOOOOOOOYK.",
+".KYOYYYYYYYYOYK.",
+".KYOYYooooYYOYK.",
+".KYOYYoKKoYYOYK.",
+".KYOYYooooYYOYK.",
+".KYOYYYYYYYYOYK.",
+".KYOOOOOOOOOOYK.",
+".KddddddddddddK.",
+"..KKKKKKKKKKKK..",
+"................",
+"................"
+};

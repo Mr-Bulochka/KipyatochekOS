@@ -1,0 +1,571 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — восстановление после проблем с загрузкой и настройками
+# ==============================================================================
+# Запуск:
+#   kos-recover             интерактивное меню (в терминале)
+#   kos-recover status      диагностика /persist, места, конфигов и логов
+#   kos-recover check       проверить целостность /usr/share/kos
+#   kos-recover restore [архив] [--yes]
+#                           восстановить конфиги из /persist/backups
+#   kos-recover reset-config [--yes]
+#                           сбросить тему, ярлыки и пароль блокировки
+#   kos-recover fix-persist пересоздать /persist/.kos-persist
+#   kos-recover hints       подсказки, если система не загружается
+#   kos-recover --help      эта справка
+#
+# Если установлен kos-backup, восстановление сначала пробует его. При
+# отсутствии или ошибке используется собственный tar-механизм с проверкой
+# путей. Разрушающие операции требуют подтверждения (или --yes).
+# ==============================================================================
+
+set -u
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+SHARE_DIR="${KOS_USR_SHARE:-/usr/share/kos}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+BACKUP_DIR="${KOS_BACKUP_DIR:-$PERSIST_DIR/backups}"
+BACKUP_TOOL="${KOS_BACKUP:-/usr/bin/kos-backup}"
+SHORTCUTS_BIN="${KOS_SHORTCUTS_BIN:-/usr/bin/kos-shortcuts}"
+
+ASSUME_YES=0
+RESTORE_ARCHIVE=""
+
+if [ -t 1 ]; then
+    C_ACC=$(printf '\033[1;38;2;224;169;122m')
+    C_OK=$(printf '\033[1;38;2;158;201;146m')
+    C_WARN=$(printf '\033[1;38;2;211;126;96m')
+    C_DIM=$(printf '\033[2m')
+    C_RST=$(printf '\033[0m')
+else
+    C_ACC=""; C_OK=""; C_WARN=""; C_DIM=""; C_RST=""
+fi
+
+say() { printf '%s\n' "$*"; }
+ok() { printf '%s✓%s %s\n' "$C_OK" "$C_RST" "$*"; }
+warn() { printf '%s!%s %s\n' "$C_WARN" "$C_RST" "$*" >&2; }
+err() { printf '%sОшибка:%s %s\n' "$C_WARN" "$C_RST" "$*" >&2; }
+
+usage() {
+    cat <<'EOF'
+kos-recover — восстановление kOS
+
+  kos-recover                    интерактивное меню
+  kos-recover status             диагностика /persist, места, конфигов и логов
+  kos-recover check              проверить целостность /usr/share/kos
+  kos-recover restore [архив] [--yes]
+                                 восстановить конфиги из /persist/backups
+  kos-recover reset-config [--yes]
+                                 сбросить тему, ярлыки и пароль блокировки
+  kos-recover fix-persist        пересоздать маркер /persist/.kos-persist
+  kos-recover hints              что делать, если система не загружается
+  kos-recover --help             эта справка
+
+Архив для restore — .tar.gz/.tgz с конфигами /persist. Без аргумента берётся
+самый свежий архив из /persist/backups. Пароль блокировки и ярлыки после
+reset-config возвращаются к значениям по умолчанию.
+EOF
+}
+
+confirm() {
+    [ "$ASSUME_YES" = "1" ] && return 0
+    if [ ! -t 0 ]; then
+        err "Нужно подтверждение. Запустите команду с --yes или из терминала."
+        return 1
+    fi
+    printf '%s? %s [д/Н]: %s' "$C_ACC" "$1" "$C_RST"
+    IFS= read -r answer || answer=""
+    case "$answer" in
+        д|Д|да|Да|ДА|y|Y|yes|Yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+require_writable() {
+    if [ "$PERSIST_DIR" = "/persist" ]; then
+        uid=$(id -u 2>/dev/null || printf '0')
+        if [ "$uid" != "0" ]; then
+            err "Для изменения /persist нужны права root."
+            return 1
+        fi
+    fi
+    if ! mkdir -p "$PERSIST_DIR" 2>/dev/null; then
+        err "Не удалось создать каталог $PERSIST_DIR."
+        return 1
+    fi
+    if [ ! -w "$PERSIST_DIR" ]; then
+        err "Нет доступа на запись в $PERSIST_DIR."
+        return 1
+    fi
+    return 0
+}
+
+free_mb() {
+    df -Pm "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+count_logs() {
+    c=0
+    for f in "$PERSIST_DIR"/logs/*.log "$RUN_DIR"/*.log; do
+        [ -f "$f" ] && c=$((c + 1))
+    done
+    printf '%s\n' "$c"
+}
+
+print_configs() {
+    for name in theme kos-theme.conf kos-shortcuts.conf kos-desktop.conf kos-lock.conf superpreset.conf last-preset.conf; do
+        if [ -f "$PERSIST_DIR/$name" ]; then
+            ok "$PERSIST_DIR/$name"
+        else
+            printf '%s-%s %s (по умолчанию)\n' "$C_DIM" "$C_RST" "$PERSIST_DIR/$name"
+        fi
+    done
+    if [ -d "$PERSIST_DIR/presets" ]; then
+        n=$(find "$PERSIST_DIR/presets" -maxdepth 1 -type f -name '*.conf' 2>/dev/null | wc -l | tr -d ' ')
+        say "  пресеты: $n в $PERSIST_DIR/presets"
+    fi
+}
+
+hints() {
+    cat <<'EOF'
+Если kOS не загружается:
+  1. Загрузитесь с установочного ISO/флешки kOS и откройте терминал.
+  2. Запустите kos-recover status — он покажет, видны ли /persist, конфиги и логи.
+  3. Если система не доходит до рабочего стола, проверьте загрузчик:
+     в BIOS выберите диск kOS, в UEFI — EFI/BOOT/BOOTX64.EFI.
+  4. Если /persist не смонтирован, запустите kos-recover fix-persist.
+     Это создаст маркер /persist/.kos-persist, по которому init находит раздел.
+  5. Если пропали тема или ярлыки, выполните kos-recover restore.
+  6. Если интерфейс зависает из-за настроек, выполните kos-recover reset-config.
+  7. Совсем не запускается — переустановите kOS через kos-installer-gui
+     или kos install; данные на целевом диске будут стёрты.
+EOF
+}
+
+cmd_status() {
+    say "${C_ACC}kOS recovery status${C_RST}"
+    say "  /persist: $PERSIST_DIR"
+    say "  /usr/share/kos: $SHARE_DIR"
+    say ""
+
+    missing=0
+    if [ -d "$PERSIST_DIR" ]; then
+        ok "каталог /persist найден"
+        if [ -f "$PERSIST_DIR/.kos-persist" ]; then
+            ok "маркер .kos-persist найден"
+        else
+            warn "маркер $PERSIST_DIR/.kos-persist отсутствует"
+            say "  Исправление: kos-recover fix-persist"
+            missing=1
+        fi
+        if [ -w "$PERSIST_DIR" ]; then
+            ok "запись в /persist доступна"
+        else
+            warn "нет записи в /persist"
+        fi
+        avail=$(free_mb "$PERSIST_DIR")
+        case "$avail" in
+            ''|*[!0-9]*)
+                warn "не удалось узнать свободное место"
+                ;;
+            *)
+                if [ "$avail" -lt 64 ]; then
+                    warn "свободно ${avail} МБ — меньше 64 МБ, настройкам и логам может не хватить места"
+                else
+                    ok "свободно ${avail} МБ"
+                fi
+                ;;
+        esac
+        if [ "$PERSIST_DIR" = "/persist" ] && command -v mountpoint >/dev/null 2>&1; then
+            if mountpoint -q /persist 2>/dev/null; then
+                ok "/persist смонтирован"
+            else
+                warn "/persist не смонтирован — init не нашёл раздел KOSDATA"
+                missing=1
+            fi
+        fi
+        say ""
+        say "Конфигурация:"
+        print_configs
+    else
+        warn "каталог $PERSIST_DIR отсутствует"
+        say "  Проверьте раздел KOSDATA или переустановите kOS."
+        missing=1
+    fi
+
+    say ""
+    logs=$(count_logs)
+    say "Логи: $logs шт."
+    for f in "$PERSIST_DIR/logs/install.log" "$RUN_DIR/kos-install.log"; do
+        [ -f "$f" ] && say "  $f"
+    done
+    if [ -d "$BACKUP_DIR" ]; then
+        n=$(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tgz' \) 2>/dev/null | wc -l | tr -d ' ')
+        say "Резервные копии: $n шт. в $BACKUP_DIR"
+    else
+        say "Резервные копии: каталог $BACKUP_DIR отсутствует"
+    fi
+
+    say ""
+    if [ "$missing" = "0" ]; then
+        ok "Базовая диагностика: критичных проблем не найдено"
+    else
+        warn "Есть проблемы — смотрите подсказки ниже"
+    fi
+    say ""
+    hints
+    return 0
+}
+
+cmd_check() {
+    say "${C_ACC}Проверка целостности $SHARE_DIR${C_RST}"
+    if [ ! -d "$SHARE_DIR" ]; then
+        err "Каталог $SHARE_DIR не найден."
+        return 1
+    fi
+    issues=0
+    for d in apps icons icons/24 icons/32; do
+        if [ -d "$SHARE_DIR/$d" ]; then
+            ok "каталог $SHARE_DIR/$d"
+        else
+            warn "отсутствует каталог $SHARE_DIR/$d"
+            issues=$((issues + 1))
+        fi
+    done
+    for f in apps/settings.desktop apps/install.desktop apps/install-gui.desktop icons/24/app.png icons/32/app.png; do
+        if [ -s "$SHARE_DIR/$f" ]; then
+            ok "$SHARE_DIR/$f"
+        else
+            warn "нет или пуст $SHARE_DIR/$f"
+            issues=$((issues + 1))
+        fi
+    done
+
+    app_count=$(find "$SHARE_DIR/apps" -maxdepth 1 -type f -name '*.desktop' 2>/dev/null | wc -l | tr -d ' ')
+    icon_count=$(find "$SHARE_DIR/icons" -maxdepth 2 -type f 2>/dev/null | wc -l | tr -d ' ')
+    zero=$(find "$SHARE_DIR" -type f -size 0 2>/dev/null | head -n 10)
+    if [ -n "$zero" ]; then
+        warn "Найдены пустые файлы:"
+        printf '%s\n' "$zero" | while IFS= read -r f; do say "  $f"; done
+        issues=$((issues + 1))
+    else
+        ok "пустых файлов нет"
+    fi
+    dangling=$(find "$SHARE_DIR" -type l 2>/dev/null | while IFS= read -r l; do [ -e "$l" ] || printf '%s\n' "$l"; done)
+    if [ -n "$dangling" ]; then
+        warn "Найдены битые символические ссылки:"
+        printf '%s\n' "$dangling" | while IFS= read -r l; do say "  $l"; done
+        issues=$((issues + 1))
+    else
+        ok "битых символических ссылок нет"
+    fi
+    say "  приложений: $app_count, файлов иконок: $icon_count"
+    if [ "$app_count" -lt 5 ] || [ "$icon_count" -lt 20 ]; then
+        warn "Файлов меньше ожидаемого — возможно, /usr/share/kos распакован не полностью."
+        issues=$((issues + 1))
+    fi
+
+    if [ "$issues" = "0" ]; then
+        ok "Целостность /usr/share/kos: проблем не найдено"
+        return 0
+    fi
+    err "Найдено проблем: $issues. Переустановите пакет kOS или восстановите файлы с ISO."
+    return 1
+}
+
+latest_backup() {
+    ls -1t "$BACKUP_DIR"/*.tar.gz "$BACKUP_DIR"/*.tgz 2>/dev/null | head -n 1
+}
+
+restore_one() {
+    src="$1"
+    dest="$2"
+    [ -f "$src" ] || return 1
+    tmp="$dest.kos-restore.$$"
+    if cp "$src" "$tmp" 2>/dev/null && mv "$tmp" "$dest" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+restore_with_tar() {
+    archive="$1"
+    if ! command -v tar >/dev/null 2>&1; then
+        err "Нет tar — нечем распаковать $archive."
+        return 1
+    fi
+    if command -v gzip >/dev/null 2>&1; then
+        if ! gzip -t "$archive" >/dev/null 2>&1; then
+            err "Архив повреждён: $archive"
+            return 1
+        fi
+    fi
+    staging=$(mktemp -d "$PERSIST_DIR/.kos-recover.XXXXXX" 2>/dev/null) || {
+        err "Не удалось создать временный каталог в $PERSIST_DIR."
+        return 1
+    }
+    list="$staging/entries.list"
+    if ! tar -tzf "$archive" > "$list" 2>/dev/null; then
+        err "Не удалось прочитать архив: $archive"
+        rm -rf "$staging"
+        return 1
+    fi
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$list"; then
+        err "Архив содержит небезопасные пути — распаковка отменена."
+        rm -rf "$staging"
+        return 1
+    fi
+    unpack="$staging/unpack"
+    mkdir -p "$unpack" || { rm -rf "$staging"; return 1; }
+    if ! tar -xzf "$archive" -C "$unpack" 2>/dev/null; then
+        err "Не удалось распаковать архив: $archive"
+        rm -rf "$staging"
+        return 1
+    fi
+
+    root="$unpack"
+    if [ -d "$unpack/persist" ]; then
+        root="$unpack/persist"
+    elif [ -d "$unpack/root/persist" ]; then
+        root="$unpack/root/persist"
+    fi
+
+    restored=0
+    for f in theme kos-theme.conf kos-shortcuts.conf kos-desktop.conf kos-lock.conf superpreset.conf last-preset.conf doom solitaire snake.best; do
+        if [ -f "$root/$f" ]; then
+            if restore_one "$root/$f" "$PERSIST_DIR/$f"; then
+                ok "восстановлен $f"
+                restored=$((restored + 1))
+            else
+                warn "не удалось восстановить $f"
+            fi
+        fi
+    done
+    if [ -d "$root/presets" ]; then
+        mkdir -p "$PERSIST_DIR/presets" 2>/dev/null
+        for f in "$root"/presets/*.conf; do
+            [ -f "$f" ] || continue
+            base=${f##*/}
+            if restore_one "$f" "$PERSIST_DIR/presets/$base"; then
+                ok "восстановлен presets/$base"
+                restored=$((restored + 1))
+            else
+                warn "не удалось восстановить presets/$base"
+            fi
+        done
+    fi
+    if [ -f "$PERSIST_DIR/kos-lock.conf" ]; then
+        chmod 600 "$PERSIST_DIR/kos-lock.conf" 2>/dev/null || true
+    fi
+    rm -rf "$staging"
+    if [ "$restored" = "0" ]; then
+        err "В архиве не найдено известных конфигов kOS."
+        return 1
+    fi
+    sync 2>/dev/null || true
+    ok "Восстановлено файлов: $restored"
+    return 0
+}
+
+try_kos_backup() {
+    archive="$1"
+    if [ -n "${KOS_BACKUP:-}" ]; then
+        tool="$KOS_BACKUP"
+    elif [ -x "$BACKUP_TOOL" ]; then
+        tool="$BACKUP_TOOL"
+    elif command -v kos-backup >/dev/null 2>&1; then
+        tool=$(command -v kos-backup)
+    else
+        return 1
+    fi
+    [ -x "$tool" ] || return 1
+    help_text=$("$tool" --help 2>&1 || true)
+    case "$help_text" in
+        *restore*) ;;
+        *) return 1 ;;
+    esac
+    say "Пробую восстановление через kos-backup ($tool)..."
+    if "$tool" restore "$archive" --yes </dev/null; then
+        return 0
+    fi
+    warn "kos-backup не смог восстановить архив — использую встроенный tar."
+    return 1
+}
+
+cmd_restore() {
+    [ -n "$RESTORE_ARCHIVE" ] || RESTORE_ARCHIVE=$(latest_backup)
+    if [ -n "$RESTORE_ARCHIVE" ] && [ ! -f "$RESTORE_ARCHIVE" ] && \
+       [ -f "$BACKUP_DIR/$RESTORE_ARCHIVE" ]; then
+        RESTORE_ARCHIVE="$BACKUP_DIR/$RESTORE_ARCHIVE"
+    fi
+    if [ -z "$RESTORE_ARCHIVE" ] || [ ! -f "$RESTORE_ARCHIVE" ]; then
+        err "Резервные копии не найдены в $BACKUP_DIR."
+        say "Скопируйте архив .tar.gz в $BACKUP_DIR или создайте копию через kos-backup."
+        return 1
+    fi
+    say "Архив: $RESTORE_ARCHIVE"
+    if ! confirm "Восстановить конфиги из архива поверх текущих?"; then
+        say "Отменено."
+        return 1
+    fi
+    require_writable || return 1
+    if try_kos_backup "$RESTORE_ARCHIVE"; then
+        ok "Конфиги восстановлены через kos-backup"
+        sync 2>/dev/null || true
+        return 0
+    fi
+    restore_with_tar "$RESTORE_ARCHIVE"
+}
+
+cmd_reset_config() {
+    say "Будут сброшены:"
+    say "  • тема и день/ночь — к /etc/kos/theme.conf"
+    say "  • ярлыки — к набору по умолчанию"
+    say "  • пароль блокировки — удалён (блокировка выключена)"
+    if ! confirm "Сбросить эти настройки к значениям по умолчанию?"; then
+        say "Отменено."
+        return 1
+    fi
+    require_writable || return 1
+
+    rm -f "$PERSIST_DIR/kos-theme.conf" "$RUN_DIR/kos-theme.conf" 2>/dev/null
+    printf 'mint\n' > "$PERSIST_DIR/theme.kos-tmp.$$" 2>/dev/null && \
+        mv "$PERSIST_DIR/theme.kos-tmp.$$" "$PERSIST_DIR/theme" 2>/dev/null || {
+            rm -f "$PERSIST_DIR/theme.kos-tmp.$$" 2>/dev/null
+            warn "не удалось записать $PERSIST_DIR/theme"
+        }
+
+    if [ -x "$SHORTCUTS_BIN" ]; then
+        if KOS_SHORTCUTS_USER="$PERSIST_DIR/kos-shortcuts.conf" \
+           KOS_SHORTCUTS_NO_RENDER=1 \
+           "$SHORTCUTS_BIN" reset >/dev/null 2>&1; then
+            ok "ярлыки сброшены через kos-shortcuts"
+        else
+            rm -f "$PERSIST_DIR/kos-shortcuts.conf" "$RUN_DIR/kos-shortcuts.conf" 2>/dev/null
+            ok "ярлыки сброшены (файл переопределений удалён)"
+        fi
+    else
+        rm -f "$PERSIST_DIR/kos-shortcuts.conf" "$RUN_DIR/kos-shortcuts.conf" 2>/dev/null
+        ok "ярлыки сброшены (файл переопределений удалён)"
+    fi
+
+    rm -f "$PERSIST_DIR/kos-lock.conf" "$RUN_DIR/kos-lock.conf" 2>/dev/null
+    ok "пароль блокировки сброшен"
+    sync 2>/dev/null || true
+    ok "Настройки возвращены к значениям по умолчанию"
+}
+
+cmd_fix_persist() {
+    require_writable || return 1
+    if [ -f "$PERSIST_DIR/.kos-persist" ]; then
+        ok "Маркер $PERSIST_DIR/.kos-persist уже существует"
+        return 0
+    fi
+    if : > "$PERSIST_DIR/.kos-persist" 2>/dev/null; then
+        chmod 644 "$PERSIST_DIR/.kos-persist" 2>/dev/null || true
+        sync 2>/dev/null || true
+        ok "Создан маркер $PERSIST_DIR/.kos-persist"
+        mkdir -p "$PERSIST_DIR/presets" "$PERSIST_DIR/logs" 2>/dev/null || true
+        return 0
+    fi
+    err "Не удалось создать $PERSIST_DIR/.kos-persist"
+    return 1
+}
+
+interactive_menu() {
+    if [ ! -t 0 ]; then
+        usage
+        return 0
+    fi
+    while :; do
+        printf '\n%s╭─ kOS recovery ─────────────────────────────╮%s\n' "$C_DIM" "$C_RST"
+        printf '  %s1%s Статус и диагностика\n' "$C_ACC" "$C_RST"
+        printf '  %s2%s Проверить /usr/share/kos\n' "$C_ACC" "$C_RST"
+        printf '  %s3%s Восстановить конфиги из резервной копии\n' "$C_ACC" "$C_RST"
+        printf '  %s4%s Сбросить тему, ярлыки и пароль блокировки\n' "$C_ACC" "$C_RST"
+        printf '  %s5%s Пересоздать /persist/.kos-persist\n' "$C_ACC" "$C_RST"
+        printf '  %s6%s Подсказки, если система не грузится\n' "$C_ACC" "$C_RST"
+        printf '  %s0%s Выход\n' "$C_ACC" "$C_RST"
+        printf 'Выбор [0-6]: '
+        IFS= read -r choice || { say ""; return 0; }
+        case "$choice" in
+            1) cmd_status ;;
+            2) cmd_check ;;
+            3) ASSUME_YES=0; RESTORE_ARCHIVE=""; cmd_restore ;;
+            4) ASSUME_YES=0; cmd_reset_config ;;
+            5) cmd_fix_persist ;;
+            6) hints ;;
+            0|q|Q|"") say "Выход."; return 0 ;;
+            *) warn "Неверный выбор: $choice" ;;
+        esac
+        if [ "$choice" != "" ] && [ "$choice" != "0" ]; then
+            printf '\nНажмите Enter для продолжения...'
+            IFS= read -r _ || true
+        fi
+    done
+}
+
+main() {
+    cmd="${1:-}"
+    case "$cmd" in
+        ""|-i|--interactive|menu)
+            interactive_menu
+            ;;
+        -h|--help|help)
+            usage
+            ;;
+        --version|version)
+            say "kos-recover 1.0.0"
+            ;;
+        status|--status)
+            cmd_status
+            ;;
+        check|--check)
+            cmd_check
+            ;;
+        restore|--restore)
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --yes|-y) ASSUME_YES=1 ;;
+                    --*) err "Неизвестный параметр: $1"; return 2 ;;
+                    *)
+                        if [ -n "$RESTORE_ARCHIVE" ]; then
+                            err "Указано несколько архивов."
+                            return 2
+                        fi
+                        RESTORE_ARCHIVE="$1"
+                        ;;
+                esac
+                shift
+            done
+            cmd_restore
+            ;;
+        reset-config|--reset-config|reset)
+            shift
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --yes|-y) ASSUME_YES=1 ;;
+                    *) err "Неизвестный параметр: $1"; return 2 ;;
+                esac
+                shift
+            done
+            cmd_reset_config
+            ;;
+        fix-persist|--fix-persist|recreate-marker|marker)
+            cmd_fix_persist
+            ;;
+        hints|--hints)
+            hints
+            ;;
+        *)
+            err "Неизвестная команда: $cmd"
+            usage >&2
+            return 2
+            ;;
+    esac
+}
+
+main "$@"

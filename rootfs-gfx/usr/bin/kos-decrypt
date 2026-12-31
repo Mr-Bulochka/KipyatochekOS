@@ -1,0 +1,423 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — расшифровка файла, созданного kos-encrypt (AES-256-CBC + PBKDF2).
+# ==============================================================================
+# Проверяет заголовок контейнера KOS-ENC-v1, расшифровывает openssl enc -d
+# и сверяет SHA-256 и размер исходного файла. При неверном пароле или
+# повреждении контейнера временный файл удаляется, код возврата 1.
+# Пароль передаётся только через stdin openssl (-pass stdin), не логируется.
+# Результат создаётся с правами 600.
+#
+# Коды возврата:
+#   0 — успех;
+#   1 — ошибка (нет openssl, неверный пароль/повреждение, ошибка ввода-вывода);
+#   2 — неверные аргументы.
+# ==============================================================================
+
+set -f
+umask 077
+
+tty_restore() {
+    if command -v stty >/dev/null 2>&1; then
+        stty echo 2>/dev/null < /dev/tty || true
+    fi
+}
+trap 'tty_restore' EXIT
+trap 'tty_restore; exit 130' INT
+trap 'tty_restore; exit 143' TERM
+trap 'tty_restore; exit 129' HUP
+
+usage() {
+    cat <<'EOF'
+kos-decrypt — расшифровка файла, зашифрованного kos-encrypt
+
+Использование:
+  kos-decrypt [-o ВЫХОД] [-f] [--pass-file ФАЙЛ] [--] ВХОДНОЙ_ФАЙЛ.enc
+
+Опции:
+  -o, --output ФАЙЛ   выходной файл (по умолчанию без суффикса .enc,
+                      иначе ВХОДНОЙ_ФАЙЛ.dec)
+  -f, --force         перезаписать существующий выходной файл
+  --pass-file ФАЙЛ    прочитать пароль из первой строки файла (для скриптов)
+  -h, --help          показать эту справку
+
+Пароль также можно передать через переменную окружения KOS_PASS (она
+очищается после чтения) или ввести интерактивно с терминала. Пароль не
+выводится и не пишется в логи.
+
+Проверяется формат KOS-ENC-v1, после расшифровки — SHA-256 и размер
+исходного файла (защита от неверного пароля и повреждения). При ошибке
+частично расшифрованные данные не сохраняются. Выходной файл — права 600.
+
+Примеры:
+  kos-decrypt secret.txt.enc
+  kos-decrypt -o restored.txt --pass-file ~/.pass secret.txt.enc
+  KOS_PASS='...' kos-decrypt secret.txt.enc
+
+Коды возврата: 0 — успех; 1 — ошибка; 2 — неверные аргументы.
+EOF
+}
+
+err() { printf 'kos-decrypt: %s\n' "$*" >&2; }
+
+input=""
+output=""
+force=0
+pass_file=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -o|--output)
+            if [ "$#" -lt 2 ]; then
+                err "опция $1 требует путь к файлу"
+                exit 2
+            fi
+            output=$2
+            shift 2
+            ;;
+        --output=*)
+            output=${1#--output=}
+            shift
+            ;;
+        -f|--force)
+            force=1
+            shift
+            ;;
+        --pass-file)
+            if [ "$#" -lt 2 ]; then
+                err "опция --pass-file требует путь к файлу"
+                exit 2
+            fi
+            pass_file=$2
+            shift 2
+            ;;
+        --pass-file=*)
+            pass_file=${1#--pass-file=}
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            err "неизвестная опция: $1 (см. --help)"
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "$#" -ne 1 ]; then
+    err "нужно указать ровно один входной файл (см. --help)"
+    exit 2
+fi
+input=$1
+case "$input" in
+    -*) input="./$input" ;;
+esac
+
+if [ -z "$output" ]; then
+    case "$input" in
+        *.enc) output=${input%.enc} ;;
+        *) output="${input}.dec" ;;
+    esac
+    if [ -z "$output" ]; then
+        output="${input}.dec"
+    fi
+fi
+case "$output" in
+    -*) output="./$output" ;;
+esac
+
+if [ "$input" = "$output" ]; then
+    err "выходной файл совпадает с входным"
+    exit 1
+fi
+if [ ! -e "$input" ]; then
+    err "$input: файл не найден"
+    exit 1
+fi
+if [ -d "$input" ]; then
+    err "$input: это каталог, а не файл"
+    exit 1
+fi
+if [ ! -r "$input" ]; then
+    err "$input: файл недоступен для чтения"
+    exit 1
+fi
+if [ -e "$output" ] && [ "$force" -ne 1 ]; then
+    err "файл уже существует: $output (используйте -f для перезаписи)"
+    exit 1
+fi
+
+out_dir=$(dirname "$output")
+out_base=$(basename "$output")
+if [ ! -d "$out_dir" ]; then
+    err "каталог назначения не существует: $out_dir"
+    exit 1
+fi
+
+PASS=""
+read_password() {
+    if [ -n "${KOS_PASS+x}" ]; then
+        PASS=$KOS_PASS
+        unset KOS_PASS
+        return 0
+    fi
+    if [ -n "$pass_file" ]; then
+        if [ ! -r "$pass_file" ]; then
+            err "файл пароля недоступен: $pass_file"
+            exit 1
+        fi
+        IFS= read -r PASS < "$pass_file" || PASS=""
+        cr=$(printf '\r')
+        PASS=${PASS%"$cr"}
+        return 0
+    fi
+    if [ ! -t 0 ] && [ ! -r /dev/tty ]; then
+        err "пароль не задан: используйте --pass-file, KOS_PASS или терминал"
+        exit 1
+    fi
+    printf 'Пароль: ' >&2
+    if command -v stty >/dev/null 2>&1; then
+        stty -echo 2>/dev/null < /dev/tty || true
+    fi
+    IFS= read -r PASS < /dev/tty || PASS=""
+    if command -v stty >/dev/null 2>&1; then
+        stty echo 2>/dev/null < /dev/tty || true
+    fi
+    printf '\n' >&2
+}
+
+read_password
+if [ -z "$PASS" ]; then
+    err "пустой пароль не допускается"
+    exit 1
+fi
+
+OPENSSL_BIN=""
+detect_openssl() {
+    if ! command -v openssl >/dev/null 2>&1; then
+        err "openssl не найден: расшифровка недоступна (установите openssl)"
+        exit 1
+    fi
+    OPENSSL_BIN=$(command -v openssl)
+    if ! printf '' | "$OPENSSL_BIN" enc -aes-256-cbc -pbkdf2 -salt -md sha256 -iter 100000 -pass pass:test >/dev/null 2>&1; then
+        if ! printf '' | "$OPENSSL_BIN" enc -aes-256-cbc -pbkdf2 -salt -pass pass:test >/dev/null 2>&1; then
+            err "openssl не поддерживает enc -aes-256-cbc -pbkdf2 -salt (нужна версия с PBKDF2)"
+            exit 1
+        fi
+    fi
+}
+
+detect_openssl
+
+do_openssl() {
+    op_kdf=$1
+    op_iter=$2
+    op_in=$3
+    op_out=$4
+    op_pass=$5
+    set -- "$OPENSSL_BIN" enc -d -aes-256-cbc -pbkdf2
+    case "$op_kdf" in
+        pbkdf2-sha256) set -- "$@" -md sha256 ;;
+        pbkdf2-default) : ;;
+        *) return 1 ;;
+    esac
+    case "$op_iter" in
+        default) : ;;
+        ''|*[!0-9]*) return 1 ;;
+        *) set -- "$@" -iter "$op_iter" ;;
+    esac
+    set -- "$@" -in "$op_in" -out "$op_out" -pass stdin
+    printf '%s\n' "$op_pass" | "$@" 2>/dev/null
+}
+
+sha256_file() {
+    sf_out=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        sf_out=$(sha256sum < "$1" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    elif command -v busybox >/dev/null 2>&1; then
+        sf_out=$(busybox sha256sum < "$1" 2>/dev/null | awk 'NR == 1 { print $1 }')
+    elif command -v openssl >/dev/null 2>&1; then
+        sf_out=$(openssl dgst -sha256 < "$1" 2>/dev/null | awk 'NR == 1 { print $NF }')
+    fi
+    case "$sf_out" in
+        ''|*[!0-9a-fA-F]*) return 1 ;;
+    esac
+    printf '%s\n' "$sf_out" | tr 'A-F' 'a-f'
+}
+
+if command -v head >/dev/null 2>&1; then
+    hdr=$(head -n 6 "$input" 2>/dev/null)
+elif command -v sed >/dev/null 2>&1; then
+    hdr=$(sed -n '1,6p' "$input" 2>/dev/null)
+else
+    err "не найдены head или sed для чтения заголовка"
+    exit 1
+fi
+
+h_count=0
+h_bad=0
+h_cipher=""
+h_kdf=""
+h_iter=""
+h_size=""
+h_sha=""
+while IFS= read -r h_line; do
+    h_count=$((h_count + 1))
+    case "$h_count" in
+        1)
+            [ "$h_line" = "KOS-ENC-v1" ] || h_bad=1
+            ;;
+        2)
+            case "$h_line" in
+                cipher=*) h_cipher=${h_line#cipher=} ;;
+                *) h_bad=1 ;;
+            esac
+            ;;
+        3)
+            case "$h_line" in
+                kdf=*) h_kdf=${h_line#kdf=} ;;
+                *) h_bad=1 ;;
+            esac
+            ;;
+        4)
+            case "$h_line" in
+                iter=*) h_iter=${h_line#iter=} ;;
+                *) h_bad=1 ;;
+            esac
+            ;;
+        5)
+            case "$h_line" in
+                size=*) h_size=${h_line#size=} ;;
+                *) h_bad=1 ;;
+            esac
+            ;;
+        6)
+            case "$h_line" in
+                sha256=*) h_sha=${h_line#sha256=} ;;
+                *) h_bad=1 ;;
+            esac
+            ;;
+        *)
+            h_bad=1
+            ;;
+    esac
+done <<EOF
+$hdr
+EOF
+
+if [ "$h_count" -ne 6 ]; then
+    h_bad=1
+fi
+if [ "$h_cipher" != "aes-256-cbc" ]; then
+    h_bad=1
+fi
+case "$h_kdf" in
+    pbkdf2-sha256|pbkdf2-default) : ;;
+    *) h_bad=1 ;;
+esac
+case "$h_iter" in
+    default) : ;;
+    ''|*[!0-9]*) h_bad=1 ;;
+    *)
+        if [ "$h_iter" -lt 1 ] || [ "$h_iter" -gt 10000000 ]; then
+            h_bad=1
+        fi
+        ;;
+esac
+case "$h_size" in
+    ''|*[!0-9]*) h_bad=1 ;;
+esac
+h_sha=$(printf '%s' "$h_sha" | tr 'A-F' 'a-f')
+case "$h_sha" in
+    ''|*[!0-9a-f]*) h_bad=1 ;;
+esac
+if [ "${#h_sha}" -ne 64 ]; then
+    h_bad=1
+fi
+
+if [ "$h_bad" -ne 0 ]; then
+    err "файл не является контейнером kos-encrypt или заголовок повреждён"
+    exit 1
+fi
+
+tmp_ct="$out_dir/.${out_base}.ct.$$"
+tmp_pt="$out_dir/.${out_base}.pt.$$"
+cleanup() {
+    tty_restore
+    rm -f "$tmp_ct" "$tmp_pt" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+
+if command -v tail >/dev/null 2>&1; then
+    if ! tail -n +7 "$input" > "$tmp_ct" 2>/dev/null; then
+        err "не удалось выделить шифротекст из $input"
+        exit 1
+    fi
+elif command -v sed >/dev/null 2>&1; then
+    if ! sed '1,6d' "$input" > "$tmp_ct" 2>/dev/null; then
+        err "не удалось выделить шифротекст из $input"
+        exit 1
+    fi
+else
+    err "не найдены tail или sed для чтения контейнера"
+    exit 1
+fi
+
+if [ ! -s "$tmp_ct" ]; then
+    err "контейнер не содержит шифротекста"
+    exit 1
+fi
+
+if ! do_openssl "$h_kdf" "$h_iter" "$tmp_ct" "$tmp_pt" "$PASS"; then
+    err "неверный пароль или повреждённый файл"
+    exit 1
+fi
+if [ ! -f "$tmp_pt" ]; then
+    err "неверный пароль или повреждённый файл"
+    exit 1
+fi
+
+pt_size=$(wc -c < "$tmp_pt" 2>/dev/null | tr -d ' \t')
+case "$pt_size" in
+    ''|*[!0-9]*)
+        err "не удалось определить размер расшифрованного файла"
+        exit 1
+        ;;
+esac
+if [ "$pt_size" -ne "$h_size" ]; then
+    err "проверка целостности не пройдена: неверный пароль или файл повреждён"
+    exit 1
+fi
+if ! pt_sha=$(sha256_file "$tmp_pt"); then
+    err "не удалось вычислить SHA-256 расшифрованного файла"
+    exit 1
+fi
+if [ "$pt_sha" != "$h_sha" ]; then
+    err "проверка целостности не пройдена: неверный пароль или файл повреждён"
+    exit 1
+fi
+
+chmod 600 "$tmp_pt" 2>/dev/null || true
+if ! mv -f "$tmp_pt" "$output"; then
+    err "не удалось переместить файл в $output"
+    exit 1
+fi
+chmod 600 "$output" 2>/dev/null || true
+unset PASS
+
+printf 'Расшифровано: %s -> %s\n' "$input" "$output"
+printf '  Проверено: SHA-256 и размер (%s байт) совпадают\n' "$pt_size"
+printf '  Права файла: 600\n'
+exit 0

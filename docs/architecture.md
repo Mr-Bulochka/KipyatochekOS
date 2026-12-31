@@ -8,20 +8,23 @@
 
 1. Загрузчик (QEMU `-kernel`, syslinux с ISO или установленного диска)
    загружает ядро `vmlinuz` и `initramfs`.
-2. `/init` (PID 1, busybox sh) монтирует `/proc`, `/sys`, `/dev`, `/tmp`,
-   грузит модули ядра, поднимает `udev`, ищет и монтирует `/persist`,
-   настраивает сеть (DHCP), собирает кэши шрифтов и картинок, показывает
-   анимацию загрузки и выбирает режим:
+2. `/init` (PID 1, busybox sh) выставляет `umask 077`, монтирует `/proc`,
+   `/sys`, `/dev`, `/tmp` (tmpfs с `nodev,nosuid,noexec`), грузит модули
+   ядра, поднимает `udev`, применяет харденинг sysctl (встроенный минимум и
+   `/etc/sysctl.d/99-kos.conf`), ищет и монтирует `/persist`, настраивает
+   сеть (DHCP), запускает `kos-firewall boot` в фоне, собирает кэши шрифтов и
+   картинок, показывает анимацию загрузки и выбирает режим:
    - `alpha` — графический рабочий стол;
    - `tui` — текстовый рабочий стол;
    - `minimal` — чистая консоль.
 3. В графическом режиме `/usr/bin/kos-session` поднимает D-Bus и Sway.
 4. Sway запускает три окна Waybar (верхняя панель, левый сайдбар, нижний
    док), виджеты в окнах foot — `kos-dash` (чашка, имя, цитата), `kos-fetch`
-   (сводка о системе) и `kos-sys` (монитор), — а также `kos-arrange`
-   (расстановка окон), `kos-daynight` (тема по времени суток, обои и панели)
-   и, если включено, kOSb. Меню (`kos-menu`), настройки (`kos-settings`) и
-   календарь (`kos-cal`) — терминальные скрипты в окнах foot.
+   (сводка о системе) и `kos-sys` (монитор), — полосу ярлыков
+   `kos-desktop --band`, а также `kos-arrange` (расстановка окон),
+   `kos-daynight` (тема по времени суток, обои и панели) и, если включено,
+   kOSb. Меню (`kos-menu`), настройки (`kos-settings`) и календарь
+   (`kos-cal`) — терминальные скрипты в окнах foot.
 
 ## Что где лежит
 
@@ -52,36 +55,56 @@ rootfs-gfx/             графический слой
   usr/bin/kos-daynight  тема по времени суток, обои и панели
   usr/bin/kos-settings  настройки (TUI)
   usr/bin/kos-cal       календарь (TUI, окно foot)
-  usr/bin/kos-arrange*  расстановка плавающих окон на 1:home
-  usr/bin/kos-solitaire пасьянс «Косынка» (Rust + SDL2)
-  usr/bin/doom          оригинальный Doom (пасхалка)
-  usr/bin/kos-snake     kOS Snake (Rust + SDL2)
-  usr/share/kos/apps/   реестр приложений (*.desktop, экспериментальный слой)
-  usr/share/kos/icons/  пиксельные иконки (экспериментальный слой)
-  usr/share/fonts/kos/  шрифт «kOS Pixel» (экспериментальный слой)
-  usr/bin/kos-desktop, kos-settings-pixel, kos-cal-pixel  экспериментальный
-                        пиксельный слой (Rust + SDL2)
-  usr/bin/kos-shortcuts, kos-launch, kos-open  экспериментальные ярлыки
+  usr/bin/kos-arrange*  расстановка плавающих окон на 1:home (включая полосу
+                        ярлыков kos-desktop 537x190 в 160,40)
+  usr/bin/kos-desktop   полоса ярлыков рабочего стола (--band) и полный
+                        пиксельный режим (Rust + SDL2)
+  usr/bin/kos-settings-pixel, kos-cal-pixel  пиксельные приложения (не
+                        запускаются в стандартном интерфейсе)
+  usr/bin/kos-shortcuts, kos-launch, kos-open  реестр и ярлыки
+  usr/share/kos/apps/   реестр приложений (*.desktop)
+  usr/share/kos/icons/  пиксельные иконки ярлыков
+  usr/share/fonts/kos/  шрифт «kOS Pixel»
+  usr/bin/kos-solitaire, kos-snake, doom  игры и пасхалки
+  usr/bin/kos-mines, kos-2048, kos-sudoku  терминальные игры
+  usr/bin/kos-notes, kos-calc, kos-todo, kos-timer  приложения
+  usr/bin/kos-screenshot, kos-clip, kos-volume, kos-brightness, kos-color,
+          kos-fonts  медиа и системные утилиты
+  usr/bin/kos-security, kos-firewall, kos-lock  безопасность
+  usr/bin/kos-anon, kos-vault, kos-wipe, kos-passgen  анонимность
+  usr/bin/kos-pentest, kos-recon, kos-lab, kos-netcheck  пентест и сети
+  usr/bin/kos-hash, kos-strings, kos-hexdump, kos-forensics, kos-passaudit,
+          kos-encrypt, kos-decrypt  форензика и пароли
+  etc/kos/security.conf, firewall.conf  политика безопасности и фаервола
+  etc/sysctl.d/99-kos.conf              харденинг ядра и сети
+  etc/kos/anonymity/    шаблоны torrc и proxychains.conf
+  usr/share/kos/apps-help/, games/, tools/, pentest/  встроенные справки и
+                        словарь common-web.txt
 
-rust/                   исходники на Rust (kos-fetch, kos-snake и
-                        экспериментальные kos-desktop, kos-menu, kos-cal,
-                        kos-settings)
+rust/                   исходники на Rust (kos-fetch, kos-snake, kos-desktop
+                        и др.)
 games/                  исходники игр (solitaire, doom)
-kernel/                 экспериментальное ядро на Rust
+kernel/                 экспериментальное ядро на Rust (milestone 11)
 kosb/                   браузер kOSb (Chromium + расширение)
 build/                  сборка образов, генераторы, запуск и тесты в QEMU
 tests/                  автотесты скриптов, шаблонов, ярлыков и гигиены
 docs/                   эта документация
 ```
 
-Экспериментальные пиксельные приложения и ярлыки по умолчанию не активны:
-Sway запускает терминальные `kos-menu`, `kos-settings`, `kos-cal` и
-фиксированные панели Waybar, а не `kos-desktop` и не слой ярлыков.
+Стандартный интерфейс: Sway запускает `kos-desktop --band` (полоса ярлыков
+рабочего стола), терминальные `kos-menu`, `kos-settings`, `kos-cal` и
+модули Waybar (верхняя панель, сайдбар, нижний док). Полный режим
+`kos-desktop` и пиксельные `kos-settings-pixel`/`kos-cal-pixel` в нём не
+запускаются; `kos-shortcuts render` умеет собирать нижний таскбар по
+конфигу ярлыков.
 
 ## Сборка образов
 
 - `build/apkfetch.py` — скачивает пакеты Alpine в `build/pkgs` по списку
-  `ROOTS` и зависимостям;
+  `ROOTS` и зависимостям (включая набор пентеста/white-hat: `nmap`,
+  `masscan`, `arp-scan`, `ngrep`, `tcpflow`, `nethogs`, `iftop`, `sslscan`,
+  `ffuf`, `aircrack-ng`, `ltrace`, `binutils`, `gdb`); `build-alpha.ps1`
+  всегда запускает его, кэшированные пакеты не скачиваются заново;
 - `build/build.ps1` — базовый initramfs (busybox, модули ядра, persist-диск);
 - `build/build-alpha.ps1` — полный alpha-образ: базовый слой + пакеты +
   `rootfs/` + `rootfs-gfx/` + обои (плавный фон с пиксельным светилом) и
@@ -101,11 +124,10 @@ Sway запускает терминальные `kos-menu`, `kos-settings`, `ko
   `gen_cup.py`, `gen_teapot.py` — генераторы плавных обоев 1920x1080 с
   пиксельными солнцем, луной и свечением, иконок Nerd Font (`kos-icons`),
   шаблонов Waybar, ASCII-чашки и загрузочного чайника;
-- `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты экспериментального
-  пиксельного слоя (иконки и шрифт «kOS Pixel»);
+- `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты пиксельного
+  слоя (иконки и шрифт «kOS Pixel»);
 - `rust/build-desktop.py`, `build-menu.py`, `build-cal.py`,
-  `build-settings.py` — сборка экспериментальных пиксельных приложений
-  (Rust + SDL2).
+  `build-settings.py` — сборка пиксельных приложений (Rust + SDL2).
 
 ## Установка на диск и независимая загрузка
 
@@ -144,9 +166,8 @@ Sway запускает терминальные `kos-menu`, `kos-settings`, `ko
 ## Проверка
 
 - `tests/` (`sh tests/run-tests.sh`) — лёгкие автотесты без QEMU: скрипты,
-  старые шаблоны Waybar без пиксельных маркеров, генератор обоев (пиксельное
-  светило и отсутствие размытия), реестр приложений, `kos-shortcuts` и
-  гигиена репозитория;
+  шаблоны Waybar, генератор обоев (пиксельное светило и отсутствие
+  размытия), реестр приложений, `kos-shortcuts` и гигиена репозитория;
 - `build/graphical-test.ps1` — загрузка alpha в QEMU, скриншоты, отправка
   клавиш и кликов, хвост serial-лога;
 - `build/iso-test.ps1` — проверка ISO (BIOS и UEFI);
@@ -166,8 +187,11 @@ ATA PIO и FAT32 (`mkdir`/`rmdir`/`mv`, `cd /disk`), процессы и сиг�
 верхняя панель с часами RTC, окно-терминал 80x25, PS/2-мышь и переключение
 в текст по `F1`/`text`/`gfx off` с fallback в VGA-текст. В milestone 10
 добавлены copy-on-write `fork`, demand-zero страницы для `brk`/`mmap` и
-системный вызов `mprotect`; версия ядра — `0.10`. Сейчас ядро прошло
-milestone 10, работа над следующими вехами продолжается (планы и текущее
-состояние — в `kernel/README.md`, раздел «Что дальше»). Сборка —
-`kernel/build.ps1`, запуск — `kernel/run.ps1`; скриншоты и логи — в
-`kernel/docs/`.
+системный вызов `mprotect`. В milestone 11 добавлены пользовательские
+сокеты (syscall'ы 34–43 `socket`/`bind`/`listen`/`accept`/`connect`/`send`/
+`recv`/`sendto`/`recvfrom`/`shutdown`), TCP-сервер и несколько соединений,
+UDP, `read`/`write` на сокетах, блокирующие вызовы с `EINTR`, loopback
+(работает и без NIC), статистика сокетов в `netstat`; демо `tcpdemo`,
+`udpdemo`, `tcpclient`; версия ядра — `0.11`. Текущее состояние и
+ограничения — в `kernel/README.md`. Сборка — `kernel/build.ps1`, запуск —
+`kernel/run.ps1`; скриншоты и логи — в `kernel/docs/`.

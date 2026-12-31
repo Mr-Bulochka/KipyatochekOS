@@ -29,7 +29,7 @@
   "custom/side-files": {
     "format": "   Файлы",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-files-gui"
   },
   "custom/side-web": {
     "format": "   Браузер",
@@ -51,7 +51,7 @@
   "custom/side-trash": {
     "format": "   Корзина",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-files-gui"
   },
   "custom/side-doom": {
     "exec": "/usr/bin/kos-doom-side",

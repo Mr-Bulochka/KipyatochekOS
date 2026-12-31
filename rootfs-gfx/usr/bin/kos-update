@@ -1,0 +1,536 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — центр обновлений
+# ==============================================================================
+# Проверяет обновления через apk, показывает список доступных обновлений,
+# применяет их и ведёт историю в /persist/kos-update.log (или /run/kos,
+# если постоянного диска нет). Перед обновлением сохраняет конфиги через
+# kos-backup; откат конфигов — там же.
+#
+# В live-режиме изменения живут в RAM до перезагрузки: для постоянного
+# обновления пересоберите образ или установите kOS на диск (kos install).
+#
+# Использование:
+#   kos-update                 TUI
+#   kos-update check           проверить обновления (apk update + список)
+#   kos-update apply [--yes]   применить обновления (apk upgrade)
+#   kos-update status          версия kOS, режим, apk, история
+#   kos-update log [N]         история обновлений (последние N строк)
+#   kos-update rollback        откат конфигов через kos-backup
+#   kos-update --help
+#
+# Переменные окружения (для тестов):
+#   KOS_APK            путь/имя apk (по умолчанию apk)
+#   KOS_VERSION_FILE   файл версии kOS (по умолчанию /etc/kos/version)
+#   KOS_PERSIST_DIR    каталог постоянных данных (по умолчанию /persist)
+#   KOS_RUN_DIR        временный каталог (по умолчанию /run/kos)
+#   KOS_UPDATE_LOG     путь к журналу обновлений
+# ==============================================================================
+
+APK="${KOS_APK:-apk}"
+VERSION_FILE="${KOS_VERSION_FILE:-/etc/kos/version}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+STATE_FILE="$RUN_DIR/kos-update.state"
+UPGRADES_FILE="$RUN_DIR/kos-update.upgrades"
+BACKUP_BIN="${KOS_BACKUP_BIN:-/usr/bin/kos-backup}"
+
+resolve_log() {
+    if [ -n "${KOS_UPDATE_LOG:-}" ]; then
+        LOG_FILE="$KOS_UPDATE_LOG"
+    elif persist_mounted; then
+        LOG_FILE="$PERSIST_DIR/kos-update.log"
+    else
+        LOG_FILE="$RUN_DIR/kos-update.log"
+    fi
+}
+
+persist_mounted() {
+    if [ -n "${KOS_PERSIST_DIR:-}" ]; then
+        [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]
+    else
+        grep -q ' /persist ' /proc/mounts 2>/dev/null && [ -w /persist ]
+    fi
+}
+
+kos_version() {
+    if [ -r "$VERSION_FILE" ]; then
+        _v=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null)
+        [ -n "$_v" ] && { printf '%s' "$_v"; return; }
+    fi
+    printf 'неизвестна'
+}
+
+apk_available() {
+    command -v "$APK" >/dev/null 2>&1
+}
+
+need_apk() {
+    if ! apk_available; then
+        echo "apk недоступен в этой сборке — обновления не работают."
+        return 1
+    fi
+    return 0
+}
+
+classify_error() {
+    case "$1" in
+        *"network error"*|*"temporary error"*|*"Could not resolve"*|*"could not resolve"*|*"Network is unreachable"*|*"No such host"*|*"Connection refused"*|*"failed to fetch"*|*"timed out"*|*"Timeout"*|*"TLS"*|*"SSL"*)
+            echo "нет связи с репозиторием — проверьте сеть (kos-netcheck)" ;;
+        *"UNTRUSTED"*|*"BAD signature"*|*"bad signature"*|*"signature"*|*"verify"*)
+            echo "ошибка проверки подписи/ключей репозитория" ;;
+        *"permission denied"*|*"Permission denied"*|*"must be root"*|*"Access denied"*|*"Read-only file system"*)
+            echo "недостаточно прав или файловая система только для чтения" ;;
+        *"unable to select"*|*"not found"*|*"No such package"*)
+            echo "репозиторий или пакет не найдены" ;;
+        *)
+            echo "apk завершился с ошибкой" ;;
+    esac
+}
+
+usage() {
+    cat <<'EOF'
+kos-update — центр обновлений kOS
+
+Использование:
+  kos-update                 открыть меню (TUI)
+  kos-update check           проверить обновления (apk update + список)
+  kos-update apply [--yes]   применить обновления (apk upgrade)
+  kos-update status          состояние: версия, режим, apk, история
+  kos-update log [N]         последние N строк истории обновлений
+  kos-update rollback        откат конфигов через kos-backup
+  kos-update --help          эта справка
+
+История хранится в /persist/kos-update.log (или /run/kos/kos-update.log
+без постоянного диска). В live-режиме обновления действуют до перезагрузки.
+EOF
+}
+
+write_state() {
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    printf '%s|%s|%s\n' "$(date '+%Y-%m-%d %H:%M' 2>/dev/null)" "${1:-0}" "$(persist_mounted && echo disk || echo live)" > "$STATE_FILE" 2>/dev/null || true
+}
+
+read_state() {
+    ST_WHEN="-"; ST_COUNT="-"; ST_MODE="-"
+    if [ -r "$STATE_FILE" ]; then
+        IFS='|' read -r ST_WHEN ST_COUNT ST_MODE < "$STATE_FILE" 2>/dev/null || true
+    fi
+}
+
+append_log() {
+    resolve_log
+    mkdir -p "${LOG_FILE%/*}" 2>/dev/null || true
+    printf '%s\n' "$1" >> "$LOG_FILE" 2>/dev/null || {
+        echo "Не удалось записать историю обновлений: $LOG_FILE"
+        return 1
+    }
+}
+
+# Список доступных обновлений: сначала apk version -l '<',
+# затем запасной вариант — apk upgrade --simulate.
+list_upgrades() {
+    _lu=$("$APK" version -l '<' 2>/dev/null)
+    if [ -n "$_lu" ]; then
+        printf '%s\n' "$_lu"
+        return 0
+    fi
+    _sim=$("$APK" upgrade --simulate 2>/dev/null)
+    printf '%s\n' "$_sim" | grep -i 'upgrading' | sed 's/^Upgrading /  /'
+    return 0
+}
+
+count_upgrades() {
+    _cu=$("$APK" version -l '<' 2>/dev/null)
+    if [ -n "$_cu" ]; then
+        printf '%s\n' "$_cu" | grep -c .
+        return 0
+    fi
+    _sim=$("$APK" upgrade --simulate 2>/dev/null)
+    printf '%s\n' "$_sim" | grep -ci 'upgrading'
+}
+
+live_warning() {
+    if persist_mounted; then
+        echo "Режим: постоянный диск ($PERSIST_DIR) — изменения сохранятся после перезагрузки."
+    else
+        echo "Внимание: live-режим — обновления живут в RAM до перезагрузки."
+        echo "Для постоянного обновления пересоберите образ или установите kOS на диск (kos install)."
+    fi
+}
+
+do_status() {
+    resolve_log
+    read_state
+    echo "Центр обновлений kOS"
+    echo "Версия kOS:        $(kos_version)"
+    if persist_mounted; then
+        echo "Режим:             постоянный диск ($PERSIST_DIR)"
+    else
+        echo "Режим:             live (RAM до перезагрузки)"
+    fi
+    if apk_available; then
+        _apkpath=$(command -v "$APK" 2>/dev/null)
+        echo "apk:               доступен ($_apkpath)"
+    else
+        echo "apk:               НЕДОСТУПЕН — обновления невозможны"
+    fi
+    if [ -r /etc/apk/repositories ]; then
+        _repos=$(grep -c '[^[:space:]]' /etc/apk/repositories 2>/dev/null)
+        echo "Репозитории:       /etc/apk/repositories (строк: ${_repos:-0})"
+    else
+        echo "Репозитории:       /etc/apk/repositories не найден"
+    fi
+    echo "Последняя проверка: ${ST_WHEN:-—} (найдено обновлений: ${ST_COUNT:--})"
+    echo "История:           $LOG_FILE"
+    if [ -r "$LOG_FILE" ]; then
+        _lines=$(grep -c '' "$LOG_FILE" 2>/dev/null)
+        echo "Записей в истории: ${_lines:-0}"
+    else
+        echo "Записей в истории: 0"
+    fi
+    return 0
+}
+
+do_check() {
+    need_apk || return 1
+    echo "Проверка обновлений: apk update…"
+    _out=$("$APK" update 2>&1)
+    _rc=$?
+    if [ -n "$_out" ]; then
+        printf '%s\n' "$_out" | tail -n 8
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        echo "Ошибка: $(classify_error "$_out") (код $_rc)."
+        write_state "-"
+        return 1
+    fi
+    _ups=$(list_upgrades)
+    _cnt=$(printf '%s\n' "$_ups" | grep -c .)
+    if [ -n "$_ups" ] && [ "$_cnt" -gt 0 ]; then
+        printf '%s\n' "$_ups" > "$UPGRADES_FILE" 2>/dev/null || true
+        echo "Доступно обновлений: $_cnt"
+        printf '%s\n' "$_ups"
+    else
+        : > "$UPGRADES_FILE" 2>/dev/null || true
+        echo "Система обновлена — доступных обновлений нет."
+        _cnt=0
+    fi
+    write_state "$_cnt"
+    return 0
+}
+
+do_apply() {
+    _yes="${1:-no}"
+    need_apk || return 1
+    live_warning
+    if [ "$_yes" != "yes" ]; then
+        if [ -t 0 ]; then
+            printf 'Применить обновления? [y/N] '
+            IFS= read -r _a || _a=""
+            case "$_a" in
+                y|Y|yes|д|Д|да) ;;
+                *) echo "Отменено."; return 0 ;;
+            esac
+        else
+            echo "Нужно подтверждение: запустите с --yes."
+            return 1
+        fi
+    fi
+    # Снимок конфигов до обновления — откат через kos-backup.
+    if [ -x "$BACKUP_BIN" ]; then
+        echo "Сохраняю конфиги перед обновлением (kos-backup)…"
+        "$BACKUP_BIN" backup || echo "Внимание: резервная копия конфигов не создана."
+    fi
+    _ver=$(kos_version)
+    _mode=$(persist_mounted && echo disk || echo live)
+    _before=$(count_upgrades 2>/dev/null)
+    case "$_before" in ''|*[!0-9]*) _before=0 ;; esac
+    echo "Применяю обновления: apk upgrade…"
+    _out=$("$APK" upgrade 2>&1)
+    _rc=$?
+    if [ -n "$_out" ]; then
+        printf '%s\n' "$_out" | tail -n 25
+    fi
+    _ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+    [ -n "$_ts" ] || _ts=$(date +%s)
+    if [ "$_rc" -eq 0 ]; then
+        append_log "$_ts apply ok version=$_ver mode=$_mode upgrades=$_before"
+        : > "$UPGRADES_FILE" 2>/dev/null || true
+        write_state "0"
+        echo "Обновление завершено."
+        if [ "$_mode" = "live" ]; then
+            echo "Напоминание: live-режим — после перезагрузки изменения исчезнут."
+        fi
+        return 0
+    fi
+    _why=$(classify_error "$_out")
+    append_log "$_ts apply error version=$_ver mode=$_mode rc=$_rc reason=\"$_why\""
+    echo "Ошибка обновления: $_why (код $_rc)."
+    echo "Если конфиги пострадали — откат: kos-backup restore <файл> (см. kos-backup list)."
+    return "$_rc"
+}
+
+do_log() {
+    resolve_log
+    _n="${1:-50}"
+    case "$_n" in ''|*[!0-9]*) _n=50 ;; esac
+    if [ ! -r "$LOG_FILE" ] || [ ! -s "$LOG_FILE" ]; then
+        echo "История обновлений пуста ($LOG_FILE)."
+        return 0
+    fi
+    echo "История обновлений ($LOG_FILE):"
+    tail -n "$_n" "$LOG_FILE"
+}
+
+do_rollback() {
+    if [ ! -x "$BACKUP_BIN" ] && ! command -v kos-backup >/dev/null 2>&1; then
+        echo "kos-backup недоступен в этой сборке."
+        return 1
+    fi
+    _bk="$BACKUP_BIN"
+    [ -x "$_bk" ] || _bk=$(command -v kos-backup)
+    if [ -t 0 ] && [ -t 1 ]; then
+        "$_bk"
+    else
+        "$_bk" list
+        echo "Восстановление: kos-backup restore <файл>"
+    fi
+}
+
+do_show_upgrades() {
+    if [ -s "$UPGRADES_FILE" ]; then
+        echo "Доступные обновления (по последней проверке):"
+        cat "$UPGRADES_FILE"
+    else
+        read_state
+        if [ "${ST_COUNT:-0}" = "0" ]; then
+            echo "Доступных обновлений нет (проверка: ${ST_WHEN:-—})."
+        else
+            echo "Список пуст — выполните проверку обновлений."
+        fi
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# TUI
+# ------------------------------------------------------------------------------
+setup_colors() {
+    if [ -r /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env 2>/dev/null
+    fi
+    : "${KOS_BG_RGB:=13;9;6}"
+    : "${KOS_TEXT_RGB:=234;220;203}"
+    : "${KOS_ACCENT2_RGB:=231;188;151}"
+    : "${KOS_MUTED_RGB:=166;146;126}"
+    : "${KOS_DIM_RGB:=106;88;72}"
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+    RST=$(printf '\033[0m\033[38;2;%sm\033[48;2;%sm' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+    CLEAR=$(printf '\033[38;2;%sm\033[48;2;%sm\033[2J\033[H' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+}
+
+TTY_STATE=""
+TUI_ACTIVE=0
+tui_enter() {
+    TUI_ACTIVE=1
+    printf '\033[?25l\033[?7l\033[2J\033[H'
+    if [ -t 0 ] && TTY_STATE=$(stty -g 2>/dev/null); then
+        stty -echo 2>/dev/null
+    else
+        TTY_STATE=""
+    fi
+}
+
+tui_leave() {
+    [ "$TUI_ACTIVE" = "1" ] || return 0
+    TUI_ACTIVE=0
+    printf '\033[0m\033[?7h\033[?25h'
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+}
+
+cleanup() { tui_leave; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+term_rows() {
+    _r=$(stty size 2>/dev/null | cut -d' ' -f1)
+    case "$_r" in ''|*[!0-9]*) _r=24 ;; esac
+    [ "$_r" -lt 8 ] && _r=8
+    printf '%s' "$_r"
+}
+
+read_key() {
+    if [ -n "$TTY_STATE" ]; then
+        stty raw -echo min 1 time 0 2>/dev/null
+    fi
+    rk_c=$(dd bs=1 count=1 2>/dev/null)
+    rk_cr=$(printf '\r')
+    rk_nl='
+'
+    case "$rk_c" in
+        '') printf 'EOF'; return ;;
+        "$(printf '\033')")
+            if [ -n "$TTY_STATE" ]; then
+                stty -icanon min 0 time 1 2>/dev/null
+            fi
+            rk_s=$(dd bs=2 count=1 2>/dev/null)
+            case "$rk_s" in
+                '[A'|'OA') printf 'UP' ;;
+                '[B'|'OB') printf 'DOWN' ;;
+                *) printf 'ESC' ;;
+            esac
+            ;;
+        "$rk_cr"|"$rk_nl") printf 'ENTER' ;;
+        q|Q) printf 'q' ;;
+        *) printf '%s' "$rk_c" ;;
+    esac
+}
+
+select_from_list() {
+    sl_file="$1"
+    sl_header="$2"
+    sl_sel="${3:-1}"
+    sl_hint="${4:-↑↓ выбор · Enter открыть · q назад}"
+    sl_count=$(grep -c '' "$sl_file" 2>/dev/null)
+    case "$sl_count" in ''|*[!0-9]*) sl_count=0 ;; esac
+    [ "$sl_count" -lt 1 ] && return 1
+    [ "$sl_sel" -gt "$sl_count" ] && sl_sel=$sl_count
+    [ "$sl_sel" -lt 1 ] && sl_sel=1
+    while :; do
+        sl_rows=$(term_rows)
+        sl_vis=$((sl_rows - 5))
+        [ "$sl_vis" -lt 3 ] && sl_vis=3
+        sl_top=1
+        if [ "$sl_sel" -gt "$sl_vis" ]; then
+            sl_top=$((sl_sel - sl_vis + 1))
+        fi
+        sl_end=$((sl_top + sl_vis - 1))
+        [ "$sl_end" -gt "$sl_count" ] && sl_end=$sl_count
+        printf '%s' "$CLEAR"
+        printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
+        printf '  %s%s%s\n\n' "$DIM" "$sl_hint" "$RST"
+        sl_i=$sl_top
+        while [ "$sl_i" -le "$sl_end" ]; do
+            sl_line=$(sed -n "${sl_i}p" "$sl_file")
+            sl_rest=${sl_line#*|}
+            if [ "$sl_i" -eq "$sl_sel" ]; then
+                printf '  %s▸ %s%s\n' "$ACC" "$sl_rest" "$RST"
+            else
+                printf '    %s%s%s\n' "$TXT" "$sl_rest" "$RST"
+            fi
+            sl_i=$((sl_i + 1))
+        done
+        sl_k=$(read_key)
+        case "$sl_k" in
+            UP|k) [ "$sl_sel" -gt 1 ] && sl_sel=$((sl_sel - 1)) ;;
+            DOWN|j) [ "$sl_sel" -lt "$sl_count" ] && sl_sel=$((sl_sel + 1)) ;;
+            ENTER)
+                SEL_LINE=$(sed -n "${sl_sel}p" "$sl_file")
+                SEL_KEY=${SEL_LINE%%|*}
+                SEL_REST=${SEL_LINE#*|}
+                return 0
+                ;;
+            q|ESC|EOF) return 1 ;;
+        esac
+    done
+}
+
+press_enter() {
+    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    if [ -t 0 ]; then
+        IFS= read -r _pe || true
+    else
+        printf '\n'
+    fi
+}
+
+tui_run_op() {
+    tui_leave
+    printf '\n'
+    "$@"
+    press_enter
+    tui_enter
+}
+
+run_tui() {
+    if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+        echo "kos-update: для меню нужен терминал (запустите в kos-term или foot)." >&2
+        usage >&2
+        exit 2
+    fi
+    setup_colors
+    _menu="${TMPDIR:-/tmp}/kos-update.$$"
+    tui_enter
+    while :; do
+        read_state
+        _mode_s=$(persist_mounted && echo "диск" || echo "live")
+        _apk_s=$(apk_available && echo "apk: есть" || echo "apk: НЕТ")
+        _hint="Версия $(kos_version) · $_mode_s · $_apk_s · проверка: ${ST_WHEN:-—} (${ST_COUNT:--})"
+        {
+            printf 'check|Проверить обновления (apk update)\n'
+            printf 'list|Доступные обновления\n'
+            printf 'apply|Применить обновления (apk upgrade)\n'
+            printf 'backup|Резервная копия и откат конфигов (kos-backup)\n'
+            printf 'log|История обновлений\n'
+            printf 'status|Статус\n'
+            printf 'quit|Выход\n'
+        } > "$_menu"
+        if ! select_from_list "$_menu" "kOS · Центр обновлений" 1 "$_hint"; then
+            break
+        fi
+        case "$SEL_KEY" in
+            check) tui_run_op do_check ;;
+            list) tui_run_op do_show_upgrades ;;
+            apply) tui_run_op do_apply "no" ;;
+            backup) tui_run_op do_rollback ;;
+            log) tui_run_op do_log 30 ;;
+            status) tui_run_op do_status ;;
+            quit|q) break ;;
+        esac
+    done
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Разбор аргументов
+# ------------------------------------------------------------------------------
+case "${1:-}" in
+    "")
+        run_tui
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    check)
+        do_check
+        ;;
+    apply)
+        shift
+        _yes="no"
+        [ "${1:-}" = "--yes" ] && _yes="yes"
+        do_apply "$_yes"
+        ;;
+    status)
+        do_status
+        ;;
+    log)
+        shift
+        do_log "${1:-50}"
+        ;;
+    rollback)
+        do_rollback
+        ;;
+    *)
+        echo "kos-update: неизвестная команда '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

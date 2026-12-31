@@ -1,0 +1,317 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-todo: список задач в терминале
+# ==============================================================================
+# Хранение: /persist/kos-todo.txt (fallback /run/kos/kos-todo.txt), права 600.
+# Формат строки (табуляция): id <TAB> сделано(0/1) <TAB> приоритет <TAB>
+#                            дата <TAB> текст
+# Все изменения пишутся атомарно: временный файл в том же каталоге + mv.
+# Переменные для тестов: KOS_TODO_FILE, KOS_RUN_DIR.
+# ==============================================================================
+
+APP=kos-todo
+KOS_RUN_DIR=${KOS_RUN_DIR:-/run/kos}
+umask 077
+TODO_FILE=""
+TMP_FILE=""
+
+usage() {
+    cat <<'EOF'
+kos-todo — список задач (kOS)
+
+Использование:
+  kos-todo                          показать все задачи
+  kos-todo add [-p приоритет] текст добавить задачу
+  kos-todo done <id>                отметить выполненной
+  kos-todo undone <id>              вернуть в работу
+  kos-todo rm <id>                  удалить задачу
+  kos-todo clear-done               удалить все выполненные
+  kos-todo list [фильтры]           показать задачи с фильтром
+
+Приоритеты: high (h, высокий), mid (m, средний), low (l, низкий).
+По умолчанию — mid.
+
+Фильтры list:
+  --all             все задачи (по умолчанию)
+  --pending         только невыполненные
+  --done            только выполненные
+  -p, --priority P  только с приоритетом P
+  -s, --search S    только содержащие подстроку S
+
+Хранение: /persist/kos-todo.txt, без /persist — /run/kos/kos-todo.txt.
+Запись атомарная. KOS_TODO_FILE переопределяет путь.
+
+Примеры:
+  kos-todo add "Купить хлеб"
+  kos-todo add -p high "Сдать отчёт"
+  kos-todo list --pending -p high
+  kos-todo done 1
+  kos-todo clear-done
+
+Коды возврата: 0 — успех, 1 — ошибка/не найдено, 2 — неверные аргументы.
+EOF
+}
+
+err() {
+    printf '%s: %s\n' "$APP" "$*" >&2
+}
+
+persist_ok() {
+    [ -d /persist ] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        if mountpoint -q /persist 2>/dev/null; then
+            return 0
+        fi
+    fi
+    grep -qs '^[^ ]* /persist ' /proc/mounts 2>/dev/null
+}
+
+resolve_file() {
+    if [ -n "${KOS_TODO_FILE:-}" ]; then
+        TODO_FILE=$KOS_TODO_FILE
+    elif persist_ok; then
+        TODO_FILE=/persist/kos-todo.txt
+    else
+        TODO_FILE=$KOS_RUN_DIR/kos-todo.txt
+    fi
+}
+
+cleanup() {
+    if [ -n "$TMP_FILE" ] && [ -f "$TMP_FILE" ]; then
+        rm -f "$TMP_FILE"
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+
+ensure_file() {
+    [ -n "$TODO_FILE" ] || resolve_file
+    _dir=${TODO_FILE%/*}
+    [ "$_dir" != "$TODO_FILE" ] || _dir=.
+    if [ ! -d "$_dir" ]; then
+        mkdir -p "$_dir" || { err "не удалось создать каталог $_dir"; exit 1; }
+    fi
+    if [ ! -f "$TODO_FILE" ]; then
+        : > "$TODO_FILE" || { err "не удалось создать $TODO_FILE"; exit 1; }
+    fi
+    chmod 600 "$TODO_FILE" 2>/dev/null || true
+}
+
+# stdin -> атомарная замена TODO_FILE.
+write_atomic() {
+    ensure_file
+    TMP_FILE="$TODO_FILE.tmp.$$"
+    if ! cat > "$TMP_FILE"; then
+        rm -f "$TMP_FILE"
+        TMP_FILE=""
+        err "не удалось записать временный файл"
+        return 1
+    fi
+    chmod 600 "$TMP_FILE" 2>/dev/null || true
+    if ! mv -f "$TMP_FILE" "$TODO_FILE"; then
+        rm -f "$TMP_FILE"
+        TMP_FILE=""
+        err "не удалось сохранить задачи"
+        return 1
+    fi
+    TMP_FILE=""
+    return 0
+}
+
+normalize_prio() {
+    case "$1" in
+        h|H|high|High|HIGH|высокий|в) printf 'high' ;;
+        m|M|mid|Mid|MID|medium|средний|с) printf 'mid' ;;
+        l|L|low|Low|LOW|низкий|н) printf 'low' ;;
+        *) return 1 ;;
+    esac
+}
+
+sanitize_text() {
+    printf '%s' "$1" | tr '\t\r\n' '   ' | sed 's/^  *//; s/  *$//'
+}
+
+check_id() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+cmd_add() {
+    _prio=mid
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            -p|--priority)
+                [ $# -ge 2 ] || { err "после $1 нужен приоритет"; exit 2; }
+                _prio=$(normalize_prio "$2") || { err "неизвестный приоритет: $2"; exit 2; }
+                shift 2
+                ;;
+            --priority=*)
+                _v=${1#*=}
+                _prio=$(normalize_prio "$_v") || { err "неизвестный приоритет: $_v"; exit 2; }
+                shift
+                ;;
+            --) shift; break ;;
+            -*) err "неизвестная опция: $1"; exit 2 ;;
+            *) break ;;
+        esac
+    done
+    [ $# -ge 1 ] || { err "укажите текст задачи: kos-todo add текст"; exit 2; }
+    _text=$(sanitize_text "$*")
+    [ -n "$_text" ] || { err "пустой текст задачи"; exit 2; }
+    ensure_file
+    _id=$(awk -F '\t' '$1 + 0 > m { m = $1 + 0 } END { print m + 1 }' "$TODO_FILE" 2>/dev/null)
+    [ -n "$_id" ] || _id=1
+    _date=$(date +%Y-%m-%d 2>/dev/null || printf '????-??-??')
+    {
+        cat "$TODO_FILE"
+        printf '%s\t0\t%s\t%s\t%s\n' "$_id" "$_prio" "$_date" "$_text"
+    } | write_atomic || return 1
+    printf 'Добавлено: #%s %s\n' "$_id" "$_text"
+    return 0
+}
+
+cmd_list() {
+    _mode=all
+    _prio=""
+    _search=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            --all) _mode=all; shift ;;
+            --pending|--undone|--active) _mode=pending; shift ;;
+            --done|--completed) _mode=done; shift ;;
+            -p|--priority)
+                [ $# -ge 2 ] || { err "после $1 нужен приоритет"; exit 2; }
+                _prio=$(normalize_prio "$2") || { err "неизвестный приоритет: $2"; exit 2; }
+                shift 2
+                ;;
+            --priority=*)
+                _v=${1#*=}
+                _prio=$(normalize_prio "$_v") || { err "неизвестный приоритет: $_v"; exit 2; }
+                shift
+                ;;
+            -s|--search)
+                [ $# -ge 2 ] || { err "после $1 нужен текст поиска"; exit 2; }
+                _search=$2
+                shift 2
+                ;;
+            --search=*) _search=${1#*=}; shift ;;
+            -*) err "неизвестная опция: $1"; exit 2 ;;
+            *) err "лишний аргумент: $1"; exit 2 ;;
+        esac
+    done
+
+    ensure_file
+    _out=$(awk -F '\t' -v mode="$_mode" -v pf="$_prio" -v q="$_search" '
+    BEGIN {
+        ql = tolower(q)
+        found = 0
+    }
+    NF >= 4 {
+        id = $1
+        done = ($2 == 1) ? 1 : 0
+        prio = $3
+        created = $4
+        text = $5
+        if (mode == "pending" && done == 1) next
+        if (mode == "done" && done == 0) next
+        if (pf != "" && prio != pf) next
+        if (ql != "" && index(tolower(text), ql) == 0) next
+        if (prio == "high") pr = 1
+        else if (prio == "mid") pr = 2
+        else pr = 3
+        if (prio == "high") pl = "высокий"
+        else if (prio == "mid") pl = "средний"
+        else pl = "низкий"
+        mark = done ? "[x]" : "[ ]"
+        display = sprintf("%s #%s [%s] %s  (%s)", mark, id, pl, text, created)
+        printf "%d%d %08d\t%s\n", done, pr, id + 0, display
+        found = 1
+    }
+    END {
+        if (!found) exit 0
+    }' "$TODO_FILE" | sort | cut -f2-)
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        err "не удалось прочитать список задач"
+        return 1
+    fi
+    if [ -z "$_out" ]; then
+        printf '%s\n' 'Задач нет.'
+        return 0
+    fi
+    printf '%s\n' "$_out"
+    return 0
+}
+
+cmd_set_done() {
+    _id=$1
+    _val=$2
+    check_id "$_id" || { err "неверный id: $_id"; exit 2; }
+    ensure_file
+    _exists=$(awk -F '\t' -v id="$_id" '$1 == id { n++ } END { print n + 0 }' "$TODO_FILE" 2>/dev/null)
+    if [ "$_exists" -eq 0 ]; then
+        err "задача не найдена: #$_id"
+        return 1
+    fi
+    awk -F '\t' -v id="$_id" -v val="$_val" 'BEGIN { OFS = "\t" }
+        $1 == id { $2 = val }
+        { print }' "$TODO_FILE" | write_atomic || return 1
+    if [ "$_val" = "1" ]; then
+        printf 'Выполнено: #%s\n' "$_id"
+    else
+        printf 'Возвращено в работу: #%s\n' "$_id"
+    fi
+    return 0
+}
+
+cmd_rm() {
+    [ $# -ge 1 ] || { err "укажите id задачи: kos-todo rm <id>"; exit 2; }
+    _id=$1
+    check_id "$_id" || { err "неверный id: $_id"; exit 2; }
+    ensure_file
+    _exists=$(awk -F '\t' -v id="$_id" '$1 == id { n++ } END { print n + 0 }' "$TODO_FILE" 2>/dev/null)
+    if [ "$_exists" -eq 0 ]; then
+        err "задача не найдена: #$_id"
+        return 1
+    fi
+    awk -F '\t' -v id="$_id" '$1 != id { print }' "$TODO_FILE" | write_atomic || return 1
+    printf 'Удалено: #%s\n' "$_id"
+    return 0
+}
+
+cmd_clear_done() {
+    ensure_file
+    _n=$(awk -F '\t' '$2 == 1 { n++ } END { print n + 0 }' "$TODO_FILE" 2>/dev/null)
+    if [ "$_n" -eq 0 ]; then
+        printf '%s\n' 'Выполненных задач нет.'
+        return 0
+    fi
+    awk -F '\t' '$2 != 1 { print }' "$TODO_FILE" | write_atomic || return 1
+    printf 'Удалено выполненных: %s\n' "$_n"
+    return 0
+}
+
+if [ $# -eq 0 ]; then
+    resolve_file
+    cmd_list
+    exit $?
+fi
+
+_cmd=$1
+shift
+case "$_cmd" in
+    -h|--help|help) usage; exit 0 ;;
+    list|ls) resolve_file; cmd_list "$@"; exit $? ;;
+    add|new|a) resolve_file; cmd_add "$@"; exit $? ;;
+    done|do|check|complete) resolve_file; [ $# -ge 1 ] || { err "укажите id: kos-todo done <id>"; exit 2; }; cmd_set_done "$1" 1; exit $? ;;
+    undone|reopen|uncheck) resolve_file; [ $# -ge 1 ] || { err "укажите id: kos-todo undone <id>"; exit 2; }; cmd_set_done "$1" 0; exit $? ;;
+    rm|del|delete|remove) resolve_file; cmd_rm "$@"; exit $? ;;
+    clear-done|clean) resolve_file; cmd_clear_done "$@"; exit $? ;;
+    *) err "неизвестная команда: $_cmd (см. kos-todo --help)"; exit 2 ;;
+esac

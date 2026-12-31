@@ -14,6 +14,9 @@
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
 export HOME=/root
+# Всё, что создаёт система и пользователь, — только для root (600/700).
+# /tmp и /dev/shm монтируются отдельно с явным mode=1777 и sticky-битом.
+umask 077
 
 # Ссылки на applet-ы busybox только для команд, которых нет в полноценных
 # пакетах: иначе busybox перекрыл бы coreutils, iproute2, procps и другие.
@@ -30,11 +33,98 @@ mount -t sysfs sysfs /sys 2>/dev/null
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /dev/shm /run/kos /run/user/0 /var/log /root /tmp /persist
 mount -t devpts devpts /dev/pts 2>/dev/null
-# /tmp — общий временный каталог: без устройств и setuid-битов.
-mount -t tmpfs -o mode=1777,nodev,nosuid tmpfs /tmp 2>/dev/null
-mount -t tmpfs -o mode=1777,size=1G tmpfs /dev/shm 2>/dev/null
-chmod 700 /run/user/0 2>/dev/null
-chmod 700 /root 2>/dev/null
+# /tmp — общий временный каталог: без устройств, setuid и исполнения.
+mount -t tmpfs -o mode=1777,nodev,nosuid,noexec tmpfs /tmp 2>/dev/null
+# /dev/shm — только разделяемая память: без устройств, setuid и исполнения.
+mount -t tmpfs -o mode=1777,size=1G,nodev,nosuid,noexec tmpfs /dev/shm 2>/dev/null
+# mode= у tmpfs может маскироваться umask — выставляем sticky-бит явно.
+chmod 1777 /tmp /dev/shm 2>/dev/null
+chmod 700 /run/kos /run/user/0 /root 2>/dev/null
+# Профиль браузера — только root (700/600); новые файлы Chromium унаследуют
+# umask 077 от init. Актуальный профиль kOSb — /persist/kosb-profile (или
+# /run/kos/kosb-profile без /persist); старый /root/.config/kosb остаётся
+# источником для переноса при первом запуске.
+chmod 700 /root/.config /root/.config/kosb /root/.config/kosb/Default 2>/dev/null
+chmod 600 /root/.config/kosb/Default/Preferences 2>/dev/null
+chmod 700 /persist/kosb-profile /persist/kosb-profile/Default 2>/dev/null
+chmod 600 /persist/kosb-profile/Default/Preferences 2>/dev/null
+chmod 700 /persist/Downloads 2>/dev/null
+chmod 700 /run/kos/kosb-profile /run/kos/kosb-profile/Default 2>/dev/null
+chmod 600 /run/kos/kosb-profile/Default/Preferences 2>/dev/null
+chmod 700 /run/kos/Downloads 2>/dev/null
+
+# ------------------------------------------------------------------------------
+# Харденинг ядра и сети (sysctl).
+# ------------------------------------------------------------------------------
+# Работает и без утилиты sysctl: пишем значения напрямую в /proc/sys.
+# /etc/sysctl.d/99-kos.conf (alpha/beta) применяется поверх встроенного
+# минимума; неизвестные ядру ключи молча пропускаются.
+apply_sysctl_one() {
+    key="$1"
+    val="$2"
+    [ -n "$key" ] || return 0
+    p=$(printf '%s' "$key" | tr '.' '/')
+    [ -w "/proc/sys/$p" ] || return 0
+    printf '%s\n' "$val" > "/proc/sys/$p" 2>/dev/null || true
+}
+
+apply_sysctl_file() {
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+        k=$(printf '%s' "$k" | tr -d ' \t\r')
+        case "$k" in ''|'#'*|';'*) continue ;; esac
+        v=$(printf '%s' "$v" | tr -d '\r')
+        v="${v%%#*}"
+        v=$(printf '%s' "$v" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        apply_sysctl_one "$k" "$v"
+    done < "$1"
+}
+
+apply_kernel_hardening() {
+    for kv in \
+        kernel.dmesg_restrict=1 \
+        kernel.kptr_restrict=2 \
+        kernel.yama.ptrace_scope=1 \
+        kernel.unprivileged_bpf_disabled=2 \
+        kernel.perf_event_paranoid=3 \
+        kernel.kexec_load_disabled=1 \
+        kernel.randomize_va_space=2 \
+        kernel.core_uses_pid=1 \
+        'kernel.core_pattern=|/bin/false' \
+        fs.suid_dumpable=0 \
+        fs.protected_symlinks=1 \
+        fs.protected_hardlinks=1 \
+        fs.protected_fifos=2 \
+        fs.protected_regular=2 \
+        net.ipv4.ip_forward=0 \
+        net.ipv6.conf.all.forwarding=0 \
+        net.ipv4.conf.all.rp_filter=1 \
+        net.ipv4.conf.default.rp_filter=1 \
+        net.ipv4.conf.all.accept_redirects=0 \
+        net.ipv4.conf.default.accept_redirects=0 \
+        net.ipv4.conf.all.secure_redirects=0 \
+        net.ipv4.conf.default.secure_redirects=0 \
+        net.ipv4.conf.all.send_redirects=0 \
+        net.ipv4.conf.default.send_redirects=0 \
+        net.ipv4.conf.all.accept_source_route=0 \
+        net.ipv4.conf.default.accept_source_route=0 \
+        net.ipv4.icmp_echo_ignore_broadcasts=1 \
+        net.ipv4.icmp_ignore_bogus_error_responses=1 \
+        net.ipv4.tcp_syncookies=1 \
+        net.ipv4.tcp_rfc1337=1 \
+        net.ipv6.conf.all.accept_redirects=0 \
+        net.ipv6.conf.default.accept_redirects=0 \
+        net.ipv6.conf.all.accept_source_route=0 \
+        net.ipv6.conf.default.accept_source_route=0
+    do
+        apply_sysctl_one "${kv%%=*}" "${kv#*=}"
+    done
+    apply_sysctl_file /etc/sysctl.d/99-kos.conf
+    if command -v sysctl >/dev/null 2>&1 && [ -f /etc/sysctl.d/99-kos.conf ]; then
+        sysctl -q -e -p /etc/sysctl.d/99-kos.conf >/dev/null 2>&1 || true
+    fi
+}
+apply_kernel_hardening
 
 hostname kos 2>/dev/null
 stty rows 40 cols 120 2>/dev/null
@@ -136,6 +226,8 @@ try_persist_dev() {
     [ -b "$pdev" ] || return 1
     # Сначала только чтение: чужой vfat (флешка, загрузочный раздел) не трогаем.
     # /persist — только данные: без исполнения файлов, устройств и setuid.
+    # Игры и утилиты лежат в /usr/bin, а конфиги читаются как данные, поэтому
+    # noexec не мешает им работать; umask=077 даёт файлам 600, каталогам 700.
     mount -t vfat -o ro,umask=077,nosuid,nodev,noexec,utf8=1 "$pdev" /persist 2>/dev/null || return 1
     label=$(blkid -o value -s LABEL "$pdev" 2>/dev/null)
     is_persist=0
@@ -217,6 +309,13 @@ else
     echo off > /run/kos/solitaire
     echo "kOS: no persistence disk, running live" > /dev/console
 fi
+# Права профиля kOSb после монтирования /persist (каталог создаёт лаунчер).
+chmod 700 /persist/kosb-profile /persist/kosb-profile/Default 2>/dev/null
+chmod 600 /persist/kosb-profile/Default/Preferences 2>/dev/null
+chmod 700 /persist/Downloads 2>/dev/null
+chmod 700 /run/kos/kosb-profile /run/kos/kosb-profile/Default 2>/dev/null
+chmod 600 /run/kos/kosb-profile/Default/Preferences 2>/dev/null
+chmod 700 /run/kos/Downloads 2>/dev/null
 
 # ------------------------------------------------------------------------------
 # Режим и параметры ядра
@@ -239,6 +338,13 @@ set +f
 if [ -e /sys/class/net/eth0 ]; then
     ( ifconfig eth0 up 2>/dev/null || ip link set eth0 up 2>/dev/null
       udhcpc -i eth0 -b -q >/dev/null 2>&1 ) &
+fi
+
+# Фаервол (alpha/beta): применяем в фоне, чтобы не задерживать загрузку.
+# Правила по умолчанию разрешают loopback, established/related, DHCP, DNS и
+# все исходящие — сеть QEMU и kOSb продолжают работать.
+if [ -x /usr/bin/kos-firewall ]; then
+    ( /usr/bin/kos-firewall boot >/dev/null 2>&1 & )
 fi
 
 # Кеши загрузчиков картинок и шрифтов: без них swaybg не откроет обои,

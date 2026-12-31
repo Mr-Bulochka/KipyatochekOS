@@ -1,0 +1,685 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-users: управление пользователями (CLI/TUI)
+# ==============================================================================
+# Команды:
+#   list                         список пользователей (/etc/passwd)
+#   groups [имя]                 группы (все или для пользователя)
+#   add <имя> [--shell SHELL] [--groups g1,g2]
+#                                добавить пользователя
+#   del <имя>                    удалить пользователя (кроме root/системных)
+#   passwd <имя>                 сменить пароль (утилита passwd, если есть)
+#   lock <имя> / unlock <имя>    заблокировать / разблокировать вход
+#   backup                       скопировать /etc/{passwd,shadow,group,gshadow}
+#                                в /persist/users
+#   restore                      восстановить файлы из /persist/users
+#
+# Использует busybox/shadow adduser, deluser, passwd, если они есть и пути
+# стандартные; иначе аккуратно правит /etc/passwd и /etc/shadow.
+# В live-режиме (без /persist) изменения не переживут перезагрузку — при
+# наличии /persist копии сохраняются в /persist/users.
+#
+# Пути можно переопределить для проверок:
+#   KOS_PASSWD KOS_SHADOW KOS_GROUP KOS_GSHADOW KOS_USERS_BACKUP_DIR
+#   KOS_HOME_BASE KOS_PERSIST_DIR
+# ==============================================================================
+
+set -u
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+
+PROG=kos-users
+
+PASSWD_FILE=${KOS_PASSWD:-/etc/passwd}
+SHADOW_FILE=${KOS_SHADOW:-/etc/shadow}
+GROUP_FILE=${KOS_GROUP:-/etc/group}
+GSHADOW_FILE=${KOS_GSHADOW:-/etc/gshadow}
+PERSIST_DIR=${KOS_PERSIST_DIR:-/persist}
+BACKUP_DIR=${KOS_USERS_BACKUP_DIR:-}
+CUSTOM_FILES=0
+case "${KOS_PASSWD:-}${KOS_SHADOW:-}${KOS_GROUP:-}${KOS_GSHADOW:-}" in
+    ?*) CUSTOM_FILES=1 ;;
+esac
+if [ -z "$BACKUP_DIR" ] && [ "$CUSTOM_FILES" = "0" ] && [ -d "$PERSIST_DIR" ]; then
+    BACKUP_DIR="$PERSIST_DIR/users"
+fi
+
+# Где создавать домашние каталоги (в изолированном режиме — только явно).
+if [ -n "${KOS_HOME_BASE:-}" ]; then
+    HOME_BASE="$KOS_HOME_BASE"
+elif [ "$CUSTOM_FILES" = "0" ]; then
+    HOME_BASE=/home
+else
+    HOME_BASE=""
+fi
+
+usage() {
+    cat <<'EOF'
+kos-users — управление пользователями kOS
+
+Использование:
+  kos-users list
+  kos-users groups [ИМЯ]
+  kos-users add ИМЯ [--shell ОБОЛОЧКА] [--groups ГРУППА1,ГРУППА2]
+  kos-users del ИМЯ
+  kos-users passwd ИМЯ
+  kos-users lock ИМЯ
+  kos-users unlock ИМЯ
+  kos-users backup
+  kos-users restore
+  kos-users -h | --help
+
+Имена: строчные латинские буквы, цифры, '_' и '-', начинаются с буквы '_'
+или буквы, до 32 символов. root и системные пользователи (UID < 1000)
+защищены от удаления и блокировки.
+
+Пароль: используется утилита passwd, если она есть. Если утилиты нет
+(например, в минимальной сборке), смените пароль экранной блокировки
+командой: kos-lock set-password
+
+Live-режим: без постоянного диска /persist изменения в /etc не сохраняются
+после перезагрузки. При наличии /persist копии passwd/shadow/group/gshadow
+автоматически сохраняются в /persist/users (восстановление: kos-users restore).
+
+Коды возврата: 0 — успех; 1 — ошибка операции; 2 — неверные аргументы;
+3 — нет прав; 4 — утилита/файл недоступны.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+info() { printf '%s\n' "$*"; }
+
+# ------------------------------------------------------------------------------
+# Проверки и вспомогательные функции.
+# ------------------------------------------------------------------------------
+valid_name() {
+    case "$1" in
+        ''|*[!a-z0-9_-]*) return 1 ;;
+    esac
+    case "$1" in
+        [a-z_]*) ;;
+        *) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ] || return 1
+    return 0
+}
+
+file_has_user() { # $1 файл, $2 имя
+    [ -f "$1" ] || return 1
+    awk -F: -v n="$2" '$1 == n { found = 1 } END { exit !found }' "$1"
+}
+
+uid_of() {
+    awk -F: -v n="$1" '$1 == n { print $3; exit }' "$PASSWD_FILE" 2>/dev/null
+}
+
+current_user() {
+    id -un 2>/dev/null || printf 'root'
+}
+
+is_protected() { # для удаления/блокировки
+    n=$1
+    [ "$n" = "root" ] && return 0
+    if [ "$CUSTOM_FILES" = "0" ] && [ "$n" = "$(current_user)" ]; then
+        return 0
+    fi
+    u=$(uid_of "$n")
+    case "$u" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$u" -lt 1000 ] && return 0
+    return 1
+}
+
+require_user() {
+    file_has_user "$PASSWD_FILE" "$1" || { printf 'пользователь не найден: %s\n' "$1" >&2; return 1; }
+}
+
+writable() {
+    if [ -f "$1" ]; then
+        [ -w "$1" ] || { printf 'нет прав на запись: %s (нужен root)\n' "$1" >&2; return 1; }
+    else
+        d=${1%/*}
+        [ -w "$d" ] || { printf 'нет прав на создание: %s (нужен root)\n' "$1" >&2; return 1; }
+    fi
+    return 0
+}
+
+# Заменить содержимое файла, сохранив его права/владельца (запись на месте).
+replace_file() { # $1 файл, содержимое из stdin
+    f=$1
+    tmp="${f}.kos-users.$$"
+    cat > "$tmp" || { rm -f "$tmp"; return 1; }
+    if [ -f "$f" ]; then
+        cat "$tmp" > "$f" || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+    else
+        mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+    fi
+    return 0
+}
+
+live_note() {
+    if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] && [ -w "$BACKUP_DIR" ]; then
+        printf 'Изменения сохранены в %s (переживут перезагрузку).\n' "$BACKUP_DIR"
+        return 0
+    fi
+    if [ ! -d "$PERSIST_DIR" ]; then
+        printf 'Внимание: /persist не найден — изменения в /etc не сохранятся после перезагрузки (live-среда).\n' >&2
+    fi
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Резервные копии в /persist/users (если постоянный диск подключён).
+# ------------------------------------------------------------------------------
+backup_files() {
+    if [ -z "$BACKUP_DIR" ]; then
+        return 0
+    fi
+    if ! mkdir -p "$BACKUP_DIR" 2>/dev/null; then
+        return 0
+    fi
+    chmod 700 "$BACKUP_DIR" 2>/dev/null || :
+    for pair in "passwd:$PASSWD_FILE" "shadow:$SHADOW_FILE" "group:$GROUP_FILE" "gshadow:$GSHADOW_FILE"; do
+        name=${pair%%:*}
+        src=${pair#*:}
+        [ -f "$src" ] || continue
+        if cp "$src" "$BACKUP_DIR/$name" 2>/dev/null; then
+            chmod 600 "$BACKUP_DIR/$name" 2>/dev/null || :
+        fi
+    done
+    printf '%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" > "$BACKUP_DIR/timestamp" 2>/dev/null || :
+    return 0
+}
+
+restore_files() {
+    [ -n "$BACKUP_DIR" ] || die "резервная копия не настроена (нужен /persist)" 4
+    [ -d "$BACKUP_DIR" ] || die "нет резервной копии: $BACKUP_DIR" 4
+    for pair in "passwd:$PASSWD_FILE:644" "shadow:$SHADOW_FILE:640" "group:$GROUP_FILE:644" "gshadow:$GSHADOW_FILE:640"; do
+        name=$(printf '%s' "$pair" | cut -d: -f1)
+        dst=$(printf '%s' "$pair" | cut -d: -f2)
+        mode=$(printf '%s' "$pair" | cut -d: -f3)
+        src="$BACKUP_DIR/$name"
+        [ -f "$src" ] || continue
+        writable "$dst" || exit 3
+        if [ -f "$dst" ]; then
+            cat "$src" > "$dst" || die "не удалось восстановить $dst" 1
+        else
+            cp "$src" "$dst" || die "не удалось восстановить $dst" 1
+        fi
+        chmod "$mode" "$dst" 2>/dev/null || :
+    done
+    info "Файлы пользователей восстановлены из $BACKUP_DIR"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# list / groups.
+# ------------------------------------------------------------------------------
+groups_of() { # $1 имя -> строка групп через пробел
+    n=$1
+    gid=$(awk -F: -v n="$n" '$1 == n { print $4; exit }' "$PASSWD_FILE" 2>/dev/null)
+    out=""
+    if [ -f "$GROUP_FILE" ]; then
+        while IFS=: read -r gname _ gid_field members || [ -n "${gname:-}" ]; do
+            [ -n "${gname:-}" ] || continue
+            is_member=0
+            if [ -n "$gid" ] && [ "$gid_field" = "$gid" ]; then
+                is_member=1
+            fi
+            if [ -n "${members:-}" ]; then
+                case ",$members," in
+                    *",$n,"*) is_member=1 ;;
+                esac
+            fi
+            if [ "$is_member" -eq 1 ]; then
+                if [ -z "$out" ]; then out=$gname; else out="$out,$gname"; fi
+            fi
+        done < "$GROUP_FILE"
+    fi
+    printf '%s\n' "$out"
+}
+
+cmd_list() {
+    [ -r "$PASSWD_FILE" ] || die "не удалось прочитать $PASSWD_FILE" 4
+    printf 'Текущий пользователь: %s\n' "$(current_user)"
+    printf 'Система: %s\n\n' "$( [ -d "$PERSIST_DIR" ] && printf 'с постоянным диском (%s)' "$PERSIST_DIR" || printf 'live, без /persist — изменения в /etc не переживут перезагрузку' )"
+    printf '%-20s %-6s %-6s %-24s %-8s %s\n' "ИМЯ" "UID" "GID" "ГРУППЫ" "ДОМ" "ОБОЛОЧКА"
+    while IFS=: read -r name _ uid gid gecos home shell || [ -n "${name:-}" ]; do
+        [ -n "${name:-}" ] || continue
+        case "$name" in \#*|'') continue ;; esac
+        printf '%-20s %-6s %-6s %-24s %-8s %s\n' "$name" "${uid:-}" "${gid:-}" "$(groups_of "$name")" "${home:-}" "${shell:-}"
+    done < "$PASSWD_FILE"
+    printf '\nПредупреждение: kOS — однопользовательская live-среда; по умолчанию вход под root без пароля.\n'
+    printf 'Пароль экранной блокировки: kos-lock status\n'
+    return 0
+}
+
+cmd_groups() {
+    [ -r "$GROUP_FILE" ] || die "не удалось прочитать $GROUP_FILE" 4
+    if [ $# -ge 1 ]; then
+        n=$1
+        file_has_user "$PASSWD_FILE" "$n" || die "пользователь не найден: $n" 1
+        printf '%s: %s\n' "$n" "$(groups_of "$n")"
+        return 0
+    fi
+    printf '%-24s %-8s %s\n' "ГРУППА" "GID" "УЧАСТНИКИ"
+    while IFS=: read -r gname _ gid members || [ -n "${gname:-}" ]; do
+        [ -n "${gname:-}" ] || continue
+        printf '%-24s %-8s %s\n' "$gname" "$gid" "${members:-}"
+    done < "$GROUP_FILE"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# add.
+# ------------------------------------------------------------------------------
+group_exists() {
+    [ -f "$GROUP_FILE" ] || return 1
+    awk -F: -v n="$1" '$1 == n { found = 1 } END { exit !found }' "$GROUP_FILE"
+}
+
+group_gid() {
+    awk -F: -v n="$1" '$1 == n { print $3; exit }' "$GROUP_FILE" 2>/dev/null
+}
+
+sanitize_shell() {
+    case "$1" in
+        /*) ;;
+        *) printf 'оболочка должна быть абсолютным путём: %s\n' "$1" >&2; return 1 ;;
+    esac
+    case "$1" in
+        *[!a-zA-Z0-9/_.-]*) printf 'недопустимые символы в пути оболочки: %s\n' "$1" >&2; return 1 ;;
+    esac
+    return 0
+}
+
+file_add_user() { # $1 имя, $2 shell, $3 список групп (может быть пустым)
+    name=$1; shell=$2; groups=$3
+    writable "$PASSWD_FILE" || return 3
+    if [ -f "$SHADOW_FILE" ]; then writable "$SHADOW_FILE" || return 3; fi
+    writable "$GROUP_FILE" || return 3
+
+    uid=$(awk -F: 'BEGIN { m = 999 } $3 ~ /^[0-9]+$/ && $3 + 0 > m { m = $3 + 0 } END { print m + 1 }' "$PASSWD_FILE")
+    [ "$uid" -ge 1000 ] || uid=1000
+
+    primary=""
+    extra=""
+    old_ifs=$IFS
+    IFS=','
+    for g in $groups; do
+        [ -n "$g" ] || continue
+        if ! group_exists "$g"; then
+            IFS=$old_ifs
+            printf 'группа не найдена: %s\n' "$g" >&2
+            return 1
+        fi
+        if [ -z "$primary" ]; then
+            primary=$g
+        else
+            if [ -z "$extra" ]; then extra=$g; else extra="$extra,$g"; fi
+        fi
+    done
+    IFS=$old_ifs
+
+    if [ -n "$primary" ]; then
+        gid=$(group_gid "$primary")
+    elif group_exists "$name"; then
+        gid=$(group_gid "$name")
+    else
+        gid=$uid
+        if ! awk -F: -v OFS=: -v n="$name" -v id="$gid" '{ print } END { print n, "x", id, "" }' "$GROUP_FILE" | replace_file "$GROUP_FILE"; then
+            printf 'не удалось обновить %s\n' "$GROUP_FILE" >&2
+            return 1
+        fi
+    fi
+
+    home="${HOME_BASE:-/home}/$name"
+    if ! awk -F: -v OFS=: -v n="$name" -v id="$uid" -v gid="$gid" -v h="$home" -v sh="$shell" '{ print } END { print n, "x", id, gid, n, h, sh }' "$PASSWD_FILE" | replace_file "$PASSWD_FILE"; then
+        printf 'не удалось обновить %s\n' "$PASSWD_FILE" >&2
+        return 1
+    fi
+
+    if [ -f "$SHADOW_FILE" ] && ! file_has_user "$SHADOW_FILE" "$name"; then
+        awk -F: -v OFS=: -v n="$name" '{ print } END { print n, "!", "", "0", "99999", "7", "", "", "" }' "$SHADOW_FILE" | replace_file "$SHADOW_FILE" || {
+            printf 'не удалось обновить %s\n' "$SHADOW_FILE" >&2
+            return 1
+        }
+    fi
+
+    if [ -n "$extra" ]; then
+        old_ifs=$IFS
+        IFS=','
+        for g in $extra; do
+            IFS=$old_ifs
+            [ -n "$g" ] || continue
+            cur=$(awk -F: -v n="$g" '$1 == n { print $4; exit }' "$GROUP_FILE")
+            case ",$cur," in
+                *",$name,"*) ;;
+                *)
+                    if [ -n "$cur" ]; then new="$cur,$name"; else new=$name; fi
+                    awk -F: -v OFS=: -v n="$g" -v m="$new" '$1 == n { $4 = m } { print }' "$GROUP_FILE" | replace_file "$GROUP_FILE" || return 1
+                    ;;
+            esac
+        done
+        IFS=$old_ifs
+    fi
+
+    if [ -n "$HOME_BASE" ]; then
+        if mkdir -p "$home" 2>/dev/null; then
+            chown "$uid:$gid" "$home" 2>/dev/null || :
+            chmod 700 "$home" 2>/dev/null || :
+        else
+            printf 'предупреждение: не удалось создать домашний каталог %s\n' "$home" >&2
+        fi
+    fi
+    return 0
+}
+
+cmd_add() {
+    name=""
+    shell=/bin/sh
+    groups=""
+    if [ $# -lt 1 ]; then
+        die "add: укажите имя пользователя (см. --help)" 2
+    fi
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --shell|-s)
+                [ $# -ge 2 ] || die "add: --shell требует аргумент" 2
+                shell=$2; shift 2 ;;
+            --groups|-G)
+                [ $# -ge 2 ] || die "add: --groups требует аргумент" 2
+                groups=$2; shift 2 ;;
+            -h|--help)
+                usage; exit 0 ;;
+            -*) die "add: неизвестный параметр: $1" 2 ;;
+            *)
+                if [ -n "$name" ]; then die "add: лишний аргумент: $1" 2; fi
+                name=$1; shift ;;
+        esac
+    done
+    [ -n "$name" ] || die "add: укажите имя пользователя" 2
+    valid_name "$name" || die "недопустимое имя: $name (разрешены строчные латинские буквы, цифры, '_' и '-')" 2
+    [ "$name" = "root" ] && die "add: root уже существует и защищён" 2
+    if file_has_user "$PASSWD_FILE" "$name"; then
+        die "пользователь уже существует: $name" 1
+    fi
+    sanitize_shell "$shell" || exit 2
+    [ -f "$PASSWD_FILE" ] || die "нет файла $PASSWD_FILE" 4
+
+    if [ -n "$groups" ]; then
+        old_ifs=$IFS
+        IFS=','
+        for g in $groups; do
+            IFS=$old_ifs
+            [ -n "$g" ] || continue
+            group_exists "$g" || die "группа не найдена: $g" 1
+        done
+        IFS=$old_ifs
+    fi
+
+    if [ "$CUSTOM_FILES" = "0" ] && command -v adduser >/dev/null 2>&1; then
+        first=""
+        extra=""
+        old_ifs=$IFS
+        IFS=','
+        for g in $groups; do
+            [ -n "$g" ] || continue
+            if [ -z "$first" ]; then first=$g; else
+                if [ -z "$extra" ]; then extra=$g; else extra="$extra,$g"; fi
+            fi
+        done
+        IFS=$old_ifs
+        help_txt=$(adduser --help 2>&1 || :)
+        if printf '%s' "$help_txt" | grep -q -- '--disabled-password'; then
+            if [ -n "$first" ]; then
+                adduser --disabled-password --gecos "" --shell "$shell" --ingroup "$first" "$name" || die "adduser не смог создать $name" 1
+            else
+                adduser --disabled-password --gecos "" --shell "$shell" "$name" || die "adduser не смог создать $name" 1
+            fi
+        else
+            if [ -n "$first" ]; then
+                adduser -D -s "$shell" -G "$first" "$name" || die "adduser не смог создать $name" 1
+            else
+                adduser -D -s "$shell" "$name" || die "adduser не смог создать $name" 1
+            fi
+        fi
+        if [ -n "$extra" ]; then
+            old_ifs=$IFS
+            IFS=','
+            for g in $extra; do
+                IFS=$old_ifs
+                [ -n "$g" ] || continue
+                if command -v addgroup >/dev/null 2>&1; then
+                    addgroup "$name" "$g" >/dev/null 2>&1 || printf 'предупреждение: не удалось добавить в группу %s\n' "$g" >&2
+                elif command -v usermod >/dev/null 2>&1; then
+                    usermod -aG "$g" "$name" >/dev/null 2>&1 || printf 'предупреждение: не удалось добавить в группу %s\n' "$g" >&2
+                else
+                    printf 'предупреждение: нет addgroup/usermod — группа %s не добавлена\n' "$g" >&2
+                fi
+            done
+            IFS=$old_ifs
+        fi
+    else
+        file_add_user "$name" "$shell" "$groups" || exit $?
+    fi
+
+    info "Пользователь добавлен: $name (оболочка $shell)"
+    if [ -n "$groups" ]; then info "Группы: $groups"; fi
+    backup_files
+    live_note
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# del.
+# ------------------------------------------------------------------------------
+file_del_user() {
+    name=$1
+    writable "$PASSWD_FILE" || return 3
+    awk -F: -v n="$name" '$1 != n' "$PASSWD_FILE" | replace_file "$PASSWD_FILE" || return 1
+    if [ -f "$SHADOW_FILE" ] && writable "$SHADOW_FILE"; then
+        awk -F: -v n="$name" '$1 != n' "$SHADOW_FILE" | replace_file "$SHADOW_FILE" || return 1
+    fi
+    if [ -f "$GROUP_FILE" ] && writable "$GROUP_FILE"; then
+        awk -F: -v OFS=: -v n="$name" '
+            {
+                if ($4 != "") {
+                    cnt = split($4, a, ",")
+                    new = ""
+                    for (i = 1; i <= cnt; i++) {
+                        if (a[i] != n && a[i] != "") {
+                            new = (new == "" ? a[i] : new "," a[i])
+                        }
+                    }
+                    $4 = new
+                }
+                print
+            }
+        ' "$GROUP_FILE" | replace_file "$GROUP_FILE" || return 1
+        awk -F: -v n="$name" '$1 != n' "$GROUP_FILE" | replace_file "$GROUP_FILE" || return 1
+    fi
+    if [ -f "$GSHADOW_FILE" ] && writable "$GSHADOW_FILE"; then
+        awk -F: -v n="$name" '$1 != n' "$GSHADOW_FILE" | replace_file "$GSHADOW_FILE" || return 1
+    fi
+    return 0
+}
+
+cmd_del() {
+    [ $# -eq 1 ] || die "del: укажите ровно одно имя пользователя" 2
+    name=$1
+    valid_name "$name" || die "недопустимое имя: $name" 2
+    require_user "$name" || exit 1
+    [ "$name" = "root" ] && die "del: root удалить нельзя" 2
+    if is_protected "$name"; then
+        die "del: $name — системный или текущий пользователь, удаление запрещено" 2
+    fi
+    if [ "$CUSTOM_FILES" = "0" ] && command -v deluser >/dev/null 2>&1; then
+        deluser "$name" || die "deluser не смог удалить $name" 1
+    else
+        file_del_user "$name" || exit $?
+    fi
+    info "Пользователь удалён: $name"
+    backup_files
+    live_note
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# passwd.
+# ------------------------------------------------------------------------------
+cmd_passwd() {
+    [ $# -eq 1 ] || die "passwd: укажите имя пользователя" 2
+    name=$1
+    require_user "$name" || exit 1
+    if [ "$CUSTOM_FILES" = "0" ] && command -v passwd >/dev/null 2>&1; then
+        passwd "$name"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            backup_files
+            live_note
+        fi
+        return "$rc"
+    fi
+    printf '%s: утилита passwd недоступна.\n' "$PROG" >&2
+    if [ "$name" = "root" ]; then
+        printf 'Для пароля экранной блокировки используйте: kos-lock set-password\n' >&2
+    fi
+    return 4
+}
+
+# ------------------------------------------------------------------------------
+# lock / unlock (правка shadow или passwd).
+# ------------------------------------------------------------------------------
+set_lock_state() { # $1 имя, $2 lock|unlock
+    name=$1; action=$2
+    target=""
+    if [ -f "$SHADOW_FILE" ] && file_has_user "$SHADOW_FILE" "$name"; then
+        target=$SHADOW_FILE
+    elif [ -f "$PASSWD_FILE" ] && file_has_user "$PASSWD_FILE" "$name"; then
+        target=$PASSWD_FILE
+    else
+        die "не найдено ни в $SHADOW_FILE, ни в $PASSWD_FILE: $name" 1
+    fi
+    writable "$target" || exit 3
+    cur=$(awk -F: -v n="$name" '$1 == n { print $2; exit }' "$target")
+    if [ "$action" = "lock" ]; then
+        case "$cur" in
+            '!'*) info "Пользователь уже заблокирован: $name"; return 0 ;;
+        esac
+        new="!$cur"
+    else
+        new=$cur
+        while :; do
+            case "$new" in
+                '!'*) new=${new#!} ;;
+                *) break ;;
+            esac
+        done
+        if [ "$new" = "$cur" ]; then
+            info "Пользователь не заблокирован: $name"; return 0
+        fi
+    fi
+    awk -F: -v OFS=: -v n="$name" -v v="$new" '$1 == n { $2 = v } { print }' "$target" | replace_file "$target" || die "не удалось обновить $target" 1
+    return 0
+}
+
+cmd_lock() { # $1 lock|unlock, $2 имя
+    action=$1
+    [ $# -eq 2 ] || die "$action: укажите имя пользователя" 2
+    name=$2
+    valid_name "$name" || die "недопустимое имя: $name" 2
+    require_user "$name" || exit 1
+    if is_protected "$name"; then
+        if [ "$action" = "lock" ]; then
+            die "$action: $name — системный или текущий пользователь, блокировка запрещена" 2
+        fi
+    fi
+    set_lock_state "$name" "$action" || exit $?
+    if [ "$action" = "lock" ]; then
+        info "Пользователь заблокирован: $name"
+    else
+        info "Пользователь разблокирован: $name"
+    fi
+    backup_files
+    live_note
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# TUI (без аргументов в терминале).
+# ------------------------------------------------------------------------------
+tui() {
+    while :; do
+        printf '\033[2J\033[H'
+        printf '\n  kOS — пользователи\n\n'
+        cmd_list 2>/dev/null | sed -n '1,25p'
+        printf '\n  [1] добавить  [2] удалить  [3] пароль  [4] блокировать  [5] разблокировать\n'
+        printf '  [6] группы   [7] резервная копия (/persist/users)\n'
+        printf '  [q] выход\n\n  > '
+        read -r c || return 0
+        case "$c" in
+            1)
+                printf 'Имя нового пользователя: '; read -r n
+                [ -n "$n" ] && cmd_add "$n"
+                printf '\nEnter — продолжить'; read -r x ;;
+            2)
+                printf 'Имя для удаления: '; read -r n
+                [ -n "$n" ] && cmd_del "$n"
+                printf '\nEnter — продолжить'; read -r x ;;
+            3)
+                printf 'Имя для смены пароля: '; read -r n
+                [ -n "$n" ] && cmd_passwd "$n"
+                printf '\nEnter — продолжить'; read -r x ;;
+            4)
+                printf 'Имя для блокировки: '; read -r n
+                [ -n "$n" ] && cmd_lock lock "$n"
+                printf '\nEnter — продолжить'; read -r x ;;
+            5)
+                printf 'Имя для разблокировки: '; read -r n
+                [ -n "$n" ] && cmd_lock unlock "$n"
+                printf '\nEnter — продолжить'; read -r x ;;
+            6)
+                printf 'Имя (пусто — все группы): '; read -r n
+                if [ -n "$n" ]; then cmd_groups "$n"; else cmd_groups; fi
+                printf '\nEnter — продолжить'; read -r x ;;
+            7)
+                backup_files
+                if [ -n "$BACKUP_DIR" ]; then info "Сохранено в $BACKUP_DIR"; else info "Постоянный диск /persist не найден"; fi
+                printf '\nEnter — продолжить'; read -r x ;;
+            q|Q|'') return 0 ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Точка входа.
+# ------------------------------------------------------------------------------
+if [ $# -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then
+        tui
+        exit 0
+    fi
+    usage
+    exit 0
+fi
+
+cmd=$1
+shift
+case "$cmd" in
+    -h|--help|help) usage ;;
+    list|ls) cmd_list ;;
+    groups|group) cmd_groups "$@" ;;
+    add|useradd) cmd_add "$@" ;;
+    del|delete|rm|userdel) cmd_del "$@" ;;
+    passwd|password) cmd_passwd "$@" ;;
+    lock) cmd_lock lock "$@" ;;
+    unlock) cmd_lock unlock "$@" ;;
+    backup) backup_files; if [ -n "$BACKUP_DIR" ]; then info "Сохранено в $BACKUP_DIR"; else info "Постоянный диск /persist не найден"; fi ;;
+    restore) restore_files ;;
+    *)
+        echo "$PROG: неизвестная команда '$cmd' (см. --help)" >&2
+        exit 2 ;;
+esac

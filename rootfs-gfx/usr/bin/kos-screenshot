@@ -1,0 +1,194 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — скриншот рабочего стола (Wayland/Sway, grim)
+# ==============================================================================
+# Снимает весь экран, область или активное окно и сохраняет PNG в
+# /persist/screenshots (или /run/kos/screenshots, если /persist недоступен).
+# В QEMU без Wayland-композитора честно сообщает, что захват невозможен.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-screenshot [ОПЦИИ]
+
+Скриншот рабочего стола Wayland через grim.
+
+Опции:
+  -o, --output ФАЙЛ     сохранить в указанный файл (перекрывает каталог)
+  -r, --region [X,Y WxH] снять область; без координат — выбрать мышью (slurp)
+  -w, --window          снять активное окно (геометрия из swaymsg)
+  -d, --delay СЕК       задержка перед снимком
+  -s, --status          показать доступность захвата и каталог сохранения
+  -h, --help            эта справка
+
+Каталог: $KOS_SCREENSHOT_DIR, иначе /persist/screenshots,
+          иначе /run/kos/screenshots.
+
+Коды возврата:
+  0 — успех; 2 — ошибка аргументов; 3 — захват недоступен (нет grim/Wayland);
+  1 — не удалось сохранить файл.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+need_arg() { [ $# -ge 2 ] && [ -n "$2" ] || die "опции $1 нужен аргумент" 2; }
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a kOS -t 2500 "kOS — скриншот" "$1" >/dev/null 2>&1 || :
+    fi
+}
+
+have_grim() { command -v grim >/dev/null 2>&1; }
+
+outdir() {
+    if [ -n "${KOS_SCREENSHOT_DIR:-}" ]; then
+        printf '%s\n' "$KOS_SCREENSHOT_DIR"
+    elif [ -d /persist ] && [ -w /persist ]; then
+        printf '%s\n' /persist/screenshots
+    else
+        printf '%s\n' /run/kos/screenshots
+    fi
+}
+
+window_geom() {
+    command -v swaymsg >/dev/null 2>&1 || return 1
+    swaymsg -t get_tree 2>/dev/null | tr -d '\n' | awk '
+        {
+            if (!match($0, /"focused": *true/)) exit 1
+            s = substr($0, RSTART)
+            j = index(s, "\"rect\":")
+            if (j == 0) exit 1
+            s = substr(s, j)
+            if (match(s, /"x": *-?[0-9]+/)) { x = substr(s, RSTART, RLENGTH); sub(/.*:/, "", x); gsub(/ /, "", x) } else exit 1
+            if (match(s, /"y": *-?[0-9]+/)) { y = substr(s, RSTART, RLENGTH); sub(/.*:/, "", y); gsub(/ /, "", y) } else exit 1
+            if (match(s, /"width": *[0-9]+/)) { w = substr(s, RSTART, RLENGTH); sub(/.*:/, "", w); gsub(/ /, "", w) } else exit 1
+            if (match(s, /"height": *[0-9]+/)) { h = substr(s, RSTART, RLENGTH); sub(/.*:/, "", h); gsub(/ /, "", h) } else exit 1
+            printf "%s,%s %sx%s\n", x, y, w, h
+        }'
+}
+
+status_cmd() {
+    dir=$(outdir)
+    printf 'kOS — захват экрана\n'
+    printf '  wayland:      %s\n' "${WAYLAND_DISPLAY:-нет (WAYLAND_DISPLAY не задан)}"
+    printf '  grim:         %s\n' "$(have_grim && printf 'да' || printf 'нет')"
+    printf '  slurp:        %s\n' "$(command -v slurp >/dev/null 2>&1 && printf 'да' || printf 'нет')"
+    printf '  swaymsg:      %s\n' "$(command -v swaymsg >/dev/null 2>&1 && printf 'да' || printf 'нет')"
+    printf '  каталог:      %s%s\n' "$dir" "$([ -d "$dir" ] && printf '' || printf ' (будет создан)')"
+    if have_grim; then
+        printf '  статус:       готово\n'
+        return 0
+    fi
+    printf '  статус:       захват недоступен — grim не установлен\n'
+    printf '  подсказка:    в QEMU без Wayland-композитора скриншот невозможен;\n'
+    printf '                установите grim (и slurp для выбора области).\n'
+    return 3
+}
+
+MODE=screenshot
+OUTPUT=""
+REGION=""
+WINDOW=0
+DELAY=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -s|--status) MODE=status; shift ;;
+        -o|--output) need_arg "$@"; OUTPUT=$2; shift 2 ;;
+        -w|--window) WINDOW=1; shift ;;
+        -d|--delay)
+            need_arg "$@"
+            case "$2" in
+                ''|*[!0-9]*) die "задержка должна быть целым числом секунд: $2" 2 ;;
+            esac
+            DELAY=$2; shift 2
+            ;;
+        -r|--region)
+            REGION=1; shift
+            # Необязательные координаты: "X,Y WxH" (два аргумента) или "X,Y WxH".
+            if [ $# -ge 1 ]; then
+                case "$1" in
+                    [0-9]*,[0-9]*)
+                        case "${2:-}" in
+                            *x*|*X*) REGION="$1 $2"; shift 2 ;;
+                        esac
+                        ;;
+                esac
+            fi
+            ;;
+        --) shift; break ;;
+        -*) die "неизвестная опция: $1 (см. --help)" 2 ;;
+        *) die "неожиданный аргумент: $1 (см. --help)" 2 ;;
+    esac
+done
+
+if [ "$MODE" = status ]; then
+    status_cmd
+    exit $?
+fi
+
+if ! have_grim; then
+    die "захват экрана недоступен: grim не установлен или нет Wayland (в QEMU это ожидаемо). Установите grim." 3
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${WAYLAND_SOCKET:-}" ]; then
+    die "нет Wayland-сессии (WAYLAND_DISPLAY не задан) — grim не сможет снять экран" 3
+fi
+
+GEOM=""
+if [ -n "$REGION" ] && [ "$WINDOW" -eq 1 ]; then
+    die "нельзя одновременно выбрать --region и --window" 2
+fi
+if [ "$WINDOW" -eq 1 ]; then
+    GEOM=$(window_geom) || die "не удалось получить геометрию активного окна через swaymsg" 1
+elif [ -n "$REGION" ]; then
+    if [ "$REGION" = 1 ]; then
+        command -v slurp >/dev/null 2>&1 || die "выбор области требует slurp или явных координат: -r X,Y WxH" 2
+        GEOM=$(slurp 2>/dev/null) || die "выбор области отменён или slurp недоступен" 1
+        [ -n "$GEOM" ] || die "область не выбрана" 1
+    else
+        GEOM=$REGION
+    fi
+fi
+
+[ "$DELAY" -gt 0 ] && sleep "$DELAY"
+
+if [ -n "$OUTPUT" ]; then
+    target=$OUTPUT
+    tdir=$(dirname "$target")
+    mkdir -p "$tdir" 2>/dev/null || die "не удалось создать каталог: $tdir" 1
+else
+    tdir=$(outdir)
+    mkdir -p "$tdir" 2>/dev/null || die "не удалось создать каталог: $tdir" 1
+    stamp=$(date '+%Y-%m-%d_%H-%M-%S')
+    target="$tdir/screenshot-$stamp.png"
+    n=2
+    while [ -e "$target" ]; do
+        target="$tdir/screenshot-${stamp}_$n.png"
+        n=$((n + 1))
+    done
+fi
+
+tmp="$tdir/.kos-screenshot.$$.png"
+if [ -n "$GEOM" ]; then
+    grim -g "$GEOM" "$tmp" 2>/dev/null
+else
+    grim "$tmp" 2>/dev/null
+fi
+rc=$?
+
+if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then
+    rm -f "$tmp" 2>/dev/null
+    die "grim не смог сохранить снимок (код $rc)" 1
+fi
+mv -f "$tmp" "$target" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; die "не удалось записать: $target" 1; }
+chmod 644 "$target" 2>/dev/null || :
+
+printf '%s\n' "$target"
+notify "Сохранено: $target"
+exit 0

@@ -301,8 +301,9 @@ class TestWaybarTemplates(unittest.TestCase):
             "kos-clock",
             "kos-doom",
             "kos-doom-side",
-            "kos-files",
+            "kos-files-gui",
             "kos-ip",
+            "kos-power",
             "kos-settings",
             "kos-side-solitaire",
             "kos-solitaire",
@@ -335,7 +336,6 @@ class TestWaybarTemplates(unittest.TestCase):
             self.assertIn(expected, sway, f"sway config не запускает штатный {expected}")
 
         pixel_apps = (
-            "/usr/bin/kos-desktop",
             "/usr/bin/kos-settings-pixel",
             "/usr/bin/kos-cal-pixel",
             "/usr/bin/kos-shortcuts",
@@ -354,6 +354,13 @@ class TestWaybarTemplates(unittest.TestCase):
             rel = path.relative_to(root).as_posix()
             for marker in pixel_apps:
                 self.assertNotIn(marker, text, f"{rel}: экспериментальный слой запущен по умолчанию ({marker})")
+            for line in text.splitlines():
+                if "/usr/bin/kos-desktop" in line:
+                    self.assertIn(
+                        "/usr/bin/kos-desktop --band",
+                        line,
+                        f"{rel}: kos-desktop запускается только полосой ярлыков --band",
+                    )
 
 
 class TestDesktopApps(unittest.TestCase):

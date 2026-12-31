@@ -59,8 +59,16 @@ valid_app_id() {
 
 app_exists() { [ -f "$APPS_DIR/$1.desktop" ]; }
 
-app_field() { # $1 id, $2 ключ -> APP_FIELD
-    APP_FIELD=$(sed -n "s/^$2=//p" "$APPS_DIR/$1.desktop" 2>/dev/null | head -n 1 | tr -d '\r')
+cr=$(printf '\r')
+app_field() { # $1 id, $2 ключ -> APP_FIELD (без внешних процессов: быстро и на хосте, и в образе)
+    APP_FIELD=""
+    [ -f "$APPS_DIR/$1.desktop" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$cr"}
+        case "$line" in
+            "$2="*) APP_FIELD=${line#"$2="}; return 0 ;;
+        esac
+    done < "$APPS_DIR/$1.desktop"
 }
 
 state_on() { # $1 — имя флага пасхалки (solitaire, doom)
@@ -275,7 +283,13 @@ filter_items() { # $1 список через запятую -> FILTERED (тол
 
 list_has() {
     [ -n "$2" ] || return 1
-    printf '%s\n' "$1" | tr ',' '\n' | grep -Fxq -- "$2"
+    old_ifs=$IFS
+    IFS=','
+    for x in $1; do
+        if [ "$x" = "$2" ]; then IFS=$old_ifs; return 0; fi
+    done
+    IFS=$old_ifs
+    return 1
 }
 
 raw_add() { # $1 список $2 элемент -> RESULT
@@ -525,7 +539,8 @@ cmd_list() {
     set +f
     for f in "$APPS_DIR"/*.desktop; do
         [ -f "$f" ] || continue
-        id=$(basename "$f" .desktop)
+        id=${f##*/}
+        id=${id%.desktop}
         valid_app_id "$id" || continue
         app_visible "$id" || continue
         app_field "$id" Name; nm=${APP_FIELD:-$id}
@@ -591,7 +606,11 @@ cmd_change() { # $1 add|remove|toggle, $2 taskbar|desktop, $3 что
     else
         conf_write "$other" "$new" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
     fi
-    render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
+    # С рабочего стола (kos-desktop) нижний док рисует тема (kos-daynight из
+    # /etc/kos/templates/waybar), поэтому его CSS/JSON не перезаписываем.
+    if [ -z "$KOS_SHORTCUTS_NO_RENDER" ]; then
+        render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
+    fi
     if [ "$act" = "add" ]; then
         echo "Закреплено ($where): $disp"
     else
@@ -607,7 +626,9 @@ case "$1" in
     name) item_name "$2"; echo "$ITEM_NAME" ;;
     reset)
         conf_write "$DEFAULT_TASKBAR" "$DEFAULT_DESKTOP" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
-        render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
+        if [ -z "$KOS_SHORTCUTS_NO_RENDER" ]; then
+            render || { echo "Не удалось перерисовать таскбар" >&2; exit 1; }
+        fi
         echo "Ярлыки сброшены к набору по умолчанию"
         ;;
     render) render "$2" ;;

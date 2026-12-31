@@ -4,8 +4,9 @@
 
 Бета-релиз 0.2.0: визуальный слой возвращён к прежнему кофейному
 оформлению, солнце, луна и свечение в обоях — пиксельные как деталь;
-ядро milestone 8–10, сборка бета-образа и ISO, автотесты и исправления
-после ночных проверок.
+ярлыки рабочего стола, защита/анонимность/пентест/форензика, новые
+приложения и игры, браузер kOSb уровня Helium, ядро milestone 8–11,
+сборка бета-образа и ISO, автотесты и исправления после ночных проверок.
 
 ### Оформление рабочего стола
 
@@ -29,20 +30,169 @@
   TUI (тема и день/ночь, пресеты, система, нижняя полоса, секретный раздел,
   установка на диск); календарь `kos-cal` — текстовый виджет в окне foot с
   русским месяцем, сеткой Пн–Вс и подсветкой сегодняшнего дня.
-- Пиксельные наработки остаются в репозитории как экспериментальный слой и
-  в стандартном интерфейсе не используются: исходники на Rust + SDL2
+- Пиксельные наработки остаются в репозитории: исходники на Rust + SDL2
   (`rust/kos-desktop/`, `rust/kos-menu/`, `rust/kos-cal/`,
   `rust/kos-settings/` и скрипты `rust/build-desktop.py`, `build-menu.py`,
   `build-cal.py`, `build-settings.py`), готовые бинарники `kos-desktop`,
   `kos-settings-pixel`, `kos-cal-pixel`, пиксельные иконки
   `/usr/share/kos/icons/`, шрифт «kOS Pixel»
   (`/usr/share/fonts/kos/kos-pixel.ttf`) и генераторы
-  `build/gen_pixel_icons.py`, `build/gen_pixel_font.py`.
+  `build/gen_pixel_icons.py`, `build/gen_pixel_font.py`. В стандартном
+  интерфейсе запускается только полоса ярлыков `kos-desktop --band`;
+  `kos-settings-pixel`/`kos-cal-pixel` и полный режим `kos-desktop` не
+  используются.
 - Ярлыки рабочего стола и таскбара (`kos-shortcuts`, `kos-launch`,
   `kos-open`, реестр `/usr/share/kos/apps/*.desktop`, конфиги
-  `/persist/kos-shortcuts.conf` и `/persist/kos-desktop.conf`) тоже остаются
-  в репозитории, но по умолчанию не активны: нижний док — фиксированные
-  модули Waybar, отдельного слоя с ярлыками рабочего стола нет.
+  `/persist/kos-shortcuts.conf` и `/persist/kos-desktop.conf`): полоса
+  ярлыков `kos-desktop --band` активна на `1:home` (её запускает Sway),
+  нижний док и сайдбар — модули Waybar, `kos-shortcuts render` собирает
+  динамический таскбар по запросу.
+
+### Ярлыки рабочего стола
+
+- Sway запускает `kos-desktop --band` — лёгкое окно 537x190 в (160,40) с
+  ярлыками рабочего стола поверх `1:home`, без обоев и карточек.
+- Новое: `Super+D` — вернуться на рабочий стол (`1:home`);
+  `kos-arrange-once` ставит полосу ярлыков, не перекрывая сайдбар.
+- `kos-desktop` (Rust + SDL2): полоса ярлыков 5x2 заполняется построчно,
+  перетаскивание, двойной клик, правый клик (открыть/убрать, добавить
+  приложение/папку/файл, сбросить ярлыки), клавиатура (стрелки, Enter,
+  Delete, Esc), сохранение позиций в `/persist/kos-desktop-band.conf`;
+  по умолчанию 10 ярлыков (Терминал, Файлы, Браузер, Магазин, Защита, Музыка,
+  Монитор, Заметки, Счёт, Настройки); полный режим и пиксельные
+  `kos-settings-pixel`/`kos-cal-pixel` в стандартном интерфейсе не
+  запускаются.
+- `kos-menu`: вторая страница «ещё» (Магазин, Безопасность, Анонимность,
+  Пентест, Обновления, Заметки, Калькулятор, Приветствие, Бэкапы), переход
+  по `e`/Tab, возврат по `0`; пункт «Установка» запускает графический
+  установщик, «Файлы» — графический файловый менеджер.
+- `kos-welcome`: центр знакомства (версия, железо, память, диск, быстрые
+  действия), `--if-needed`/`--dismiss`/`--status`, флаг
+  `/persist/kos-welcome.done`; автозапуск при первом входе отключён по
+  умолчанию, окно открывается из меню.
+- Новые пиксельные иконки `store`, `shield`, `anon`, `pentest`,
+  `update`, `calc` в `build/gen_pixel_icons.py` (все размеры XPM/PNG).
+
+### Безопасность и анонимность
+
+- `init`: `umask 077`, `/tmp` и `/dev/shm` монтируются с `noexec`, права
+  `700` на `/run/kos`, `/run/user/0`, `/root` и профиль kOSb, `umask 077` в
+  `/etc/profile` и `/etc/kos/shrc`; харденинг sysctl применяется при
+  загрузке (dmesg/kptr_restrict, ptrace_scope, bpf/perf/kexec, RASP,
+  protected symlinks/hardlinks/fifos/regular, rp_filter, SYN-cookies и др.)
+  и из `/etc/sysctl.d/99-kos.conf`.
+- `kos-firewall` (nftables/iptables с честным fallback): входящие по
+  умолчанию закрыты, разрешены loopback, established/related, DHCP-ответы,
+  ICMPv6 ND и ICMP echo; правила — `/etc/kos/firewall.conf`,
+  `/persist/kos-firewall.conf`, автозапуск из `/etc/security.conf`.
+- `kos-security` (и `kos security`) — статус, аудит, рекомендации,
+  управление фаерволом, блокировкой и sysctl; `kos-lock` — блокировка экрана
+  и консоли паролем (хэш SHA-512 crypt в `/persist/kos-lock.conf`, 600;
+  пароль по умолчанию не задан).
+- `kos-anon` — TUI/CLI-центр анонимности: Tor/прокси, DoH, kill switch,
+  MAC/hostname, проверка утечек, очистка следов; шаблоны
+  `/etc/kos/anonymity/{torrc,proxychains.conf}`, состояние 700/600.
+- `kos-vault` (AES-256-CBC + PBKDF2-SHA256, 120000 итераций),
+  `kos-wipe` (затирание файлов и следов), `kos-passgen` (пароли и фразы из
+  256 слов с оценкой энтропии).
+
+### Пентест, форензика и пароли
+
+- `kos-pentest` (TUI/CLI: разведка, сканирование, сниффинг, соединения,
+  хэши, этика), `kos-recon` (быстрая разведка по одной цели), `kos-lab`
+  (учебный стенд только на 127.0.0.1: HTTP 8080, TCP 9001, UDP 9002,
+  SLOW 9003), `kos-netcheck` (интерфейсы, маршруты, DNS, ARP, шлюз,
+  слушающие порты по `/proc`/`/sys`).
+- `kos-hash`, `kos-strings`, `kos-hexdump`, `kos-forensics`,
+  `kos-passaudit`, `kos-encrypt`/`kos-decrypt` (контейнер `KOS-ENC-v1` с
+  AES-256-CBC, PBKDF2 и проверкой SHA-256).
+- Пакеты для легального white-hat: `nmap` (+ скрипты, ncat, nping),
+  `masscan`, `arp-scan`, `nbtscan`, `mtr`, `iperf3`, `net-snmp-tools`,
+  `ngrep`, `tcpflow`, `nethogs`, `iftop`, `sslscan`, `ffuf`, `aircrack-ng`,
+  `ltrace`, `binutils`, `gdb`; словарь `common-web.txt`.
+- Методичка и честные ограничения — `rootfs-gfx/usr/share/kos/pentest/README.md`.
+
+### Приложения, медиа и игры
+
+- Продуктивность: `kos-notes`, `kos-calc` (свой парсер без `eval`),
+  `kos-todo`, `kos-timer` (таймер, секундомер, будильник).
+- Медиа и система: `kos-screenshot` (grim/slurp), `kos-clip` (wl-copy или
+  файл-фолбэк, история без паролей), `kos-volume`, `kos-brightness`,
+  `kos-color`, `kos-fonts`.
+- Терминальные игры: `kos-mines`, `kos-2048`, `kos-sudoku` с рекордами в
+  `/persist`, `--selftest` и восстановлением терминала.
+- Справки — `/usr/share/kos/apps-help/README.md`, `/usr/share/kos/games/README.md`.
+
+### Магазин, обновления, бэкапы и свой репозиторий
+
+- `kos-store` — магазин приложений (TUI/CLI): каталог 89 реальных пакетов
+  Alpine v3.24 по разделам, поиск, установка и удаление через apk (`kos-pkg`),
+  подтверждение и понятные ошибки; `kos-pkg` — обёртка над apk.
+- `kos-update` — центр обновлений (check/apply/status/log/rollback и TUI),
+  журнал `/persist/kos-update.log`, автоматический снапшот конфигов через
+  `kos-backup` перед обновлением.
+- `kos-backup` — резервные копии конфигов в `/persist/backups` (tar.gz),
+  backup/list/restore/prune/status, защита от path traversal.
+- Собственный APK-репозиторий `/usr/share/kos/repo/x86_64`: пакеты
+  `kos-tools`, `kos-games`, `kos-docs`, `kos-meta`, подписанный
+  APKINDEX.tar.gz (RSA256), публичный ключ
+  `/etc/apk/keys/kos@kipyatochek.rsa.pub`, локальный репозиторий в
+  `/etc/apk/repositories`; сборка `build/kos_repo.py`.
+
+### Графический установщик, файловый менеджер, блокировка и настройки
+
+- `kos-installer-gui` (Rust + SDL2, 760x520): выбор диска, защита live-диска,
+  подтверждение, запуск `/usr/bin/kos-install`, прогресс и результат;
+  `--list-disks`, `--dry-run`, `--disk`, `--disks`; `kos-recover` —
+  проверка диска, переустановка загрузчика и восстановление из бэкапа.
+- `kos-files-gui` (Rust + SDL2, 960x600): сайдбар мест, сортировка, иконки,
+  мышь и клавиатура, адресная строка, новая папка, переименование, удаление в
+  корзину, копирование/вставка, открытие через `kos-open`, терминал,
+  `--path`/`--help`/`--version`; `files.desktop` и `Super+E` теперь
+  запускают GUI-версию.
+- `kos-screenlock`: swaylock/swayidle, `Super+L` (в конце sway config с
+  `--no-warn`, чтобы не конфликтовать с focus right; `Super+Right` —
+  фокус вправо), общий пароль с `kos-lock` (PAM `pam_exec`), автоблокировка
+  по простою (`idle_timeout=600`), `login_lock`, TUI-фолбэк; в
+  `apkfetch.py` добавлены `swaylock`, `swayidle`, `linux-pam`.
+- `kos-settings`: разделы «Экран и доступность», «Звук», «Сеть»,
+  «Пользователи», «Приложения», «Обновления», «Безопасность»; новые
+  `kos-users` (list/groups/add/del/passwd/lock/unlock/backup/restore) и
+  `kos-accessibility` (крупный шрифт, высокий контраст, уменьшение
+  анимаций, лупа, озвучивание).
+- `kos-games`: меню дополнено «Сапёром», «2048», «Судоку», пасхалками
+  «Косынка» и Doom (если включены).
+
+### Лицензии, GPL-комплектация и подписи
+
+- `build/gen_third_party.py` и `THIRD_PARTY_NOTICES.md`: 525 пакетов
+  Alpine v3.24 с версиями, выражениями лицензий и ссылками на aports и
+  upstream; `SOURCE_OFFER.md`: предложение исходников для GPLv2 §3,
+  GPLv3 §6, LGPL и AGPL (aports, dl-cdn, upstream, GitHub issues, 3 года,
+  mere aggregation); `licenses/`: 15 канонических текстов (GPL-2.0/3.0,
+  LGPL-2.1/3.0, AGPL-3.0, MIT, BSD-2/3, Apache-2.0, MPL-2.0, ISC, Zlib,
+  OFL-1.1, CC-BY-4.0, X11) и README; копии в `/usr/share/doc/kos/`.
+- GPG-подпись релиза: ключ kos-release (`keys/kos-release.asc`,
+  `keys/README.md`), `build/sign-release.py` подписывает SHA256SUMS и
+  релизные файлы (`.asc`), `--verify-only` проверяет подписи; приватный
+  ключ в репозиторий не входит.
+
+### Браузер kOSb
+
+- Правила блокировки расширены: `rules/ads.json` — 234 домена,
+  `rules/trackers.json` — 220 правил.
+- Антифингерпринт: шум в `getImageData`, подмена `screen`, `plugins`,
+  `getBattery`, `enumerateDevices`, `NetworkInformation`, WebGPU
+  `GPUAdapterInfo`, Client Hints и `getBoundingClientRect`; WebRTC-политика
+  `disable_non_proxied_udp`.
+- Опасные разрешения (геолокация, камера, микрофон, уведомления, датчики,
+  буфер обмена, автозапуск) блокируются по умолчанию; переключатель в
+  настройках возвращает стандартный запрос.
+- Исключения для сайтов (щит и антифингерпринт), панель защиты активного
+  сайта в боковой панели, разрешающие DNR-правила для исключений.
+- Приватные флаги дополнены (без сетевого предсказания/преконнекта/
+  пререндера, автозапуска служб и фонового режима); профиль получает права
+  `0700` (`chmod`/`umask` в `kos-browser`, `icacls` в `kOSb.ps1`).
 
 ### Исправления и оболочка
 
@@ -75,7 +225,7 @@
   `kos-fetch`, `kos-sys`, меню и календарь на `1:home`, не перекрывая
   сайдбар.
 
-### Ядро на Rust (milestone 8–10)
+### Ядро на Rust (milestone 8–11)
 
 - Milestone 8: job control (`&`, `jobs`, `fg`, `bg`, группы процессов),
   `pipe`/`dup`/`dup2`/`fcntl`/`FD_CLOEXEC`, POSIX `waitpid`, 13 сигналов,
@@ -100,8 +250,15 @@
   shared, cow faults, fork shared, demand faults). Новые демо-программы
   `cowdemo`, `protdemo`, `demanddemo`; версия ядра — `0.10`. Доказательства —
   `kernel/docs/serial-m10-*.log` и `screen-m10-*.png`.
-- Работа над следующими вехами ядра продолжается; планы и текущее состояние —
-  в `kernel/README.md` (раздел «Что дальше»).
+- Milestone 11: пользовательские сокеты — системные вызовы 34–43
+  `socket`/`bind`/`listen`/`accept`/`connect`/`send`/`recv`/`sendto`/
+  `recvfrom`/`shutdown` (`src/socket.rs`), TCP-сервер и несколько
+  TCP-соединений, UDP, `read`/`write` на сокетах, блокирующие вызовы с
+  `EINTR`, loopback для `127.0.0.0/8` и собственного IP (работает и без
+  NIC), статистика сокетов и loopback в `netstat`. Демо-программы
+  `tcpdemo`, `udpdemo`, `tcpclient`; версия ядра — `0.11`. Доказательства —
+  `kernel/docs/serial-m11-*.log` и `screen-m11-*.png`.
+- Текущее состояние и ограничения ядра — в `kernel/README.md`.
 
 ### Системные скрипты и Rust-приложения
 
@@ -128,7 +285,7 @@
   SDL-ресурсов, таймауты внешних утилит, saturating-арифметика скролла,
   атомарная запись рекорда змейки, защита от path traversal в иконках,
   валидация `theme.env` в `kos-fetch`, обработка `--help`. Добавлены
-  юнит-тесты (68 Rust + 6 Python, `rust/run-tests.sh`).
+  юнит-тесты (69 Rust + 6 Python, `rust/run-tests.sh`).
 
 ### Сборка бета-релиза
 
@@ -139,7 +296,15 @@
   ASCII и служебных подписей инструментов) и `build/release-github.ps1`
   (публикация релиза через `gh`, `--prerelease` для бета-версий).
 - `docs/release.md` — порядок сборки и публикации бета-релиза.
+- `build/build-alpha.ps1` всегда запускает `apkfetch.py` (кэш пакетов
+  переиспользуется, новые `ROOTS` подхватываются без ручного удаления
+  `out/apk-list.txt`); в `apkfetch.py` добавлены пакеты пентеста/white-hat.
 - В `build/requirements.txt` добавлен `fonttools` для `gen_pixel_font.py`.
+- `build/build-alpha.ps1` также запускает `gen_third_party.py`, копирует
+  LICENSE/THIRD_PARTY_NOTICES.md/SOURCE_OFFER.md/licenses в
+  `/usr/share/doc/kos/` и собирает локальный репозиторий `kos_repo.py`.
+- `build/sign-release.py` и `keys/`: GPG-подпись SHA256SUMS, ISO, initramfs,
+  ядра, sha256-файла и публикация `kos-release.asc` в ассетах релиза.
 
 ### Тесты и проверки
 

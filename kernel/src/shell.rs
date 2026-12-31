@@ -70,7 +70,7 @@ pub fn run() -> ! {
 
 fn kprintln_banner() {
     crate::kprintln!();
-    crate::kprintln!("kOS experimental kernel (Rust) - milestone 10");
+    crate::kprintln!("kOS experimental kernel (Rust) - milestone 11");
     crate::kprintln!("{} commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics", commands::COMMANDS.len());
     crate::kprintln!("Type 'help' for commands.");
     crate::kprintln!();

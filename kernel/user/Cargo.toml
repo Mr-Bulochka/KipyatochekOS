@@ -2,7 +2,7 @@
 name = "kos-user"
 version = "0.1.0"
 edition = "2021"
-description = "kOS ring 3 user programs (milestone 7)"
+description = "kOS ring 3 user programs (milestone 11)"
 
 [workspace]
 
@@ -73,6 +73,18 @@ path = "src/bin/protdemo.rs"
 [[bin]]
 name = "demanddemo"
 path = "src/bin/demanddemo.rs"
+
+[[bin]]
+name = "tcpdemo"
+path = "src/bin/tcpdemo.rs"
+
+[[bin]]
+name = "udpdemo"
+path = "src/bin/udpdemo.rs"
+
+[[bin]]
+name = "tcpclient"
+path = "src/bin/tcpclient.rs"
 
 [profile.release]
 panic = "abort"

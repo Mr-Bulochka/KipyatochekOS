@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Установка kOS
+Comment=Графический установщик kOS
+Exec=/usr/bin/kos-installer-gui
+Icon=install
+Terminal=false
+Categories=System;Settings;
+StartupNotify=true
+StartupWMClass=kos-installer-gui

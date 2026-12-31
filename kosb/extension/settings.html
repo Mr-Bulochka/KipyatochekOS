@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>kOSb — Настройки</title>
 <link rel="stylesheet" href="pages.css">
 </head>
@@ -106,8 +107,18 @@
     </div>
     <div class="row">
       <div class="row-label">
+        <b>Блокировать опасные разрешения</b>
+        <span>Запрет геолокации, камеры, микрофона, уведомлений, датчиков, автозапуска, платежей и чтения буфера обмена через chrome.contentSettings.</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="block-permissions" aria-label="Блокировать опасные разрешения">
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div class="row-label">
         <b>Защита от фингерпринтинга</b>
-        <span>Шум для canvas/audio, подмена WebGL и navigator через MAIN-world content script.</span>
+        <span>Шум для canvas/audio, подмена WebGL, экрана, WebGPU, батареи, устройств и navigator через MAIN-world content script.</span>
       </div>
       <label class="switch">
         <input type="checkbox" id="fingerprint-protection" aria-label="Защита от фингерпринтинга">
@@ -185,6 +196,15 @@
         <button type="button" class="secondary" id="open-split">Открыть сплит-вью</button>
       </div>
     </div>
+  </section>
+
+  <section class="card">
+    <h2>Исключения для сайтов</h2>
+    <div class="row-label">
+      <b>Сайты с изменённой защитой</b>
+      <span>Щит и антифингерпринт переключаются для активного сайта в боковой панели вкладок (клавиша V). Здесь можно вернуть сайту общие настройки.</span>
+    </div>
+    <div class="list" id="site-overrides"></div>
   </section>
 
   <section class="card">

@@ -1,0 +1,365 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-lab: локальный учебный стенд для white-hat (только 127.0.0.1).
+# ==============================================================================
+# Поднимает четыре учебных сервиса ТОЛЬКО на loopback:
+#   HTTP  :8080 — страница с заданиями и «находками» (robots.txt, /admin, ...)
+#   TCP   :9001 — echo-сервер
+#   UDP   :9002 — echo-сервер
+#   SLOW  :9003 — отвечает с задержкой 6 секунд
+# Никаких реальных уязвимостей для внешних сетей. Управление:
+#   kos-lab start | status | stop | restart | tasks | --help
+# ==============================================================================
+
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+HTTP_PORT=${KOS_LAB_HTTP_PORT:-8080}
+TCP_PORT=${KOS_LAB_TCP_PORT:-9001}
+UDP_PORT=${KOS_LAB_UDP_PORT:-9002}
+SLOW_PORT=${KOS_LAB_SLOW_PORT:-9003}
+
+if [ -n "${KOS_LAB_DIR:-}" ]; then
+    LAB_DIR=$KOS_LAB_DIR
+elif [ -d /run ] && [ -w /run ]; then
+    LAB_DIR=/run/kos/lab
+else
+    LAB_DIR=${TMPDIR:-/tmp}/kos-lab
+fi
+
+SELF=$0
+case "$SELF" in
+    */*)
+        _self_abs=$(readlink -f "$SELF" 2>/dev/null) || _self_abs=$SELF
+        SELF=$_self_abs
+        ;;
+    *)
+        _self_abs=$(command -v "$SELF" 2>/dev/null) && [ -n "$_self_abs" ] && SELF=$_self_abs
+        ;;
+esac
+
+if [ -t 1 ] && [ "${NO_COLOR:-}" = "" ]; then
+    C_G=$(printf '\033[1;32m'); C_C=$(printf '\033[1;36m')
+    C_Y=$(printf '\033[1;33m'); C_D=$(printf '\033[2m')
+    C_0=$(printf '\033[0m')
+else
+    C_G=''; C_C=''; C_Y=''; C_D=''; C_0=''
+fi
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+body_len() {
+    _bl_in=$1
+    _bl=$(printf '%s' "$_bl_in" | wc -c 2>/dev/null | tr -d ' \t\r\n')
+    case "$_bl" in
+        ''|*[!0-9]*) _bl=${#_bl_in} ;;
+    esac
+    printf '%s' "$_bl"
+}
+
+# --- внутренние режимы сервисов (запускаются через socat EXEC) ----------------
+serve_http() {
+    _req=''
+    IFS= read -r _req || true
+    # Дочитываем заголовки до пустой строки, чтобы корректно закрыть соединение.
+    _hdr=''
+    while IFS= read -r _hdr; do
+        [ -z "$_hdr" ] && break
+    done
+
+    _rest=${_req#* }
+    _path=${_rest%% *}
+    [ -z "$_path" ] && _path=/
+    case "$_path" in
+        http://*|https://*)
+            _tmp=${_path#*://}
+            case "$_tmp" in
+                */*) _path=/${_tmp#*/} ;;
+                *) _path=/ ;;
+            esac
+            ;;
+    esac
+    _path=${_path%%\?*}
+
+    case "$_path" in
+        /)
+            _code='200 OK'
+            _type='text/html; charset=utf-8'
+            _body='<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>kOS Pentest Lab</title></head>
+<body>
+<h1>kOS Pentest Lab — учебный стенд</h1>
+<p>Локальная учебная страница (только 127.0.0.1). Реальных уязвимостей для внешних сетей нет.</p>
+<h2>Задания</h2>
+<ol>
+<li>Найдите служебные файлы: <code>/robots.txt</code> и <code>/backup/notes.txt</code>.</li>
+<li>Проверьте скрытый раздел <code>/admin</code> (подсказка — в комментарии ниже).</li>
+<li>Посмотрите заголовки ответа: <code>curl -i http://127.0.0.1:8080/</code>.</li>
+<li>Определите сервис и версию через <code>nmap -sV</code>.</li>
+</ol>
+<!-- TODO(учебное): убрать из HTML комментарий с логином lab:lab123 и путь /admin -->
+<!-- debug: user=lab pass=lab123 panel=/admin -->
+<p>Сервер: kOS-Lab/1.0 (training). Только для обучения white-hat.</p>
+</body></html>
+'
+            ;;
+        /robots.txt)
+            _code='200 OK'
+            _type='text/plain; charset=utf-8'
+            _body='User-agent: *
+Disallow: /admin
+Disallow: /backup/
+# kOS Lab: подсказка для сканера — проверьте /backup/notes.txt
+'
+            ;;
+        /admin|/admin/)
+            _code='200 OK'
+            _type='text/html; charset=utf-8'
+            _body='<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>kOS Lab /admin</title></head>
+<body>
+<h1>Учебный раздел /admin</h1>
+<p>Доступ не требует пароля: это стенд. В реальном приложении здесь должна быть авторизация.</p>
+<p>Задание: почему ссылка на /admin попала в robots.txt и HTML-комментарий? Как это исправить?</p>
+<p>Сервер: kOS-Lab/1.0 (training).</p>
+</body></html>
+'
+            ;;
+        /backup/notes.txt)
+            _code='200 OK'
+            _type='text/plain; charset=utf-8'
+            _body='kOS Pentest Lab — учебные заметки
+- тестовый пользователь: lab / lab123 (только стенд!)
+- TODO: не хранить резервные копии в веб-корне
+- TODO: закрыть листинг /backup/ и убрать robots.txt из продакшена
+- TODO: не оставлять пароли в HTML-комментариях
+'
+            ;;
+        /login)
+            _code='200 OK'
+            _type='text/html; charset=utf-8'
+            _body='<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>kOS Lab /login</title></head>
+<body>
+<h1>Учебная форма входа</h1>
+<p>Введите любые данные — это стенд, а не настоящая аутентификация.</p>
+<p>Подсказка: пароль из комментария на главной странице проверяется только как пример.</p>
+</body></html>
+'
+            ;;
+        *)
+            _code='404 Not Found'
+            _type='text/plain; charset=utf-8'
+            _body='404 — нет такой страницы.
+Подсказка: начните с / и /robots.txt (только учебный стенд 127.0.0.1).
+'
+            ;;
+    esac
+
+    if [ -d "$LAB_DIR" ] && [ -w "$LAB_DIR" ]; then
+        _ts='-'
+        if have date; then
+            _ts=$(date '+%H:%M:%S' 2>/dev/null) || _ts='-'
+        fi
+        printf '%s %s\n' "$_ts" "$_path" >> "$LAB_DIR/http.log" 2>/dev/null || true
+    fi
+
+    _len=$(body_len "$_body")
+    printf 'HTTP/1.1 %s\r\nServer: kOS-Lab/1.0 (training)\r\nContent-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+        "$_code" "$_type" "$_len" "$_body"
+}
+
+serve_slow() {
+    sleep 6 2>/dev/null || true
+    _body='kOS lab: slow service (delay 6s)'
+    _len=$(body_len "$_body")
+    printf 'HTTP/1.1 200 OK\r\nServer: kOS-Lab-Slow/1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s\n' \
+        "$_len" "$_body"
+}
+
+case "${1:-}" in
+    _http) serve_http; exit 0 ;;
+    _slow) serve_slow; exit 0 ;;
+esac
+
+# --- управление стендом -------------------------------------------------------
+usage() {
+    printf '%s\n' \
+        'kos-lab — локальный учебный стенд white-hat (только 127.0.0.1)' \
+        '' \
+        'Использование:' \
+        '  kos-lab start     запустить сервисы и показать задания' \
+        '  kos-lab status    показать состояние сервисов' \
+        '  kos-lab stop      остановить сервисы' \
+        '  kos-lab restart   перезапустить' \
+        '  kos-lab tasks     показать задания и подсказки' \
+        '  kos-lab --help    эта справка' \
+        '' \
+        'Сервисы (только loopback 127.0.0.1):' \
+        "  HTTP  :$HTTP_PORT  учебная страница с подсказками" \
+        "  TCP   :$TCP_PORT  echo-сервер" \
+        "  UDP   :$UDP_PORT  echo-сервер" \
+        "  SLOW  :$SLOW_PORT  задержка ответа 6 секунд" \
+        '' \
+        'Переменные окружения:' \
+        '  KOS_LAB_DIR         каталог pid-файлов (по умолчанию /run/kos/lab)' \
+        '  KOS_LAB_HTTP_PORT, KOS_LAB_TCP_PORT, KOS_LAB_UDP_PORT, KOS_LAB_SLOW_PORT' \
+        '' \
+        'Этика: стенд слушает только 127.0.0.1 и предназначен для обучения.' \
+        'Не запускайте атаки на чужие системы — это незаконно.'
+}
+
+init_dir() {
+    if mkdir -p "$LAB_DIR" 2>/dev/null && [ -w "$LAB_DIR" ]; then
+        return 0
+    fi
+    LAB_DIR=${TMPDIR:-/tmp}/kos-lab
+    mkdir -p "$LAB_DIR" 2>/dev/null && [ -w "$LAB_DIR" ]
+}
+
+pid_alive() {
+    _pa_file=$1
+    _pa_pid=''
+    if [ -f "$_pa_file" ]; then
+        read -r _pa_pid < "$_pa_file" 2>/dev/null || _pa_pid=''
+    fi
+    if [ -n "$_pa_pid" ] && kill -0 "$_pa_pid" 2>/dev/null; then
+        printf '%s' "$_pa_pid"
+        return 0
+    fi
+    return 1
+}
+
+launch() {
+    _l_key=$1
+    shift
+    _l_pidfile="$LAB_DIR/$_l_key.pid"
+    if _l_pid=$(pid_alive "$_l_pidfile"); then
+        printf '  %s[=]%s %-4s уже работает (pid %s)\n' "$C_D" "$C_0" "$_l_key" "$_l_pid"
+        return 0
+    fi
+    rm -f "$_l_pidfile" 2>/dev/null
+    "$@" >/dev/null 2>&1 &
+    _l_pid=$!
+    printf '%s\n' "$_l_pid" > "$_l_pidfile" 2>/dev/null || true
+    printf '  [+]  %-4s запуск (pid %s)\n' "$_l_key" "$_l_pid"
+    return 0
+}
+
+cmd_tasks() {
+    printf '%sЗадания учебного стенда kos-lab%s\n' "$C_C" "$C_0"
+    printf '  Адрес: только 127.0.0.1 (внешние интерфейсы не слушаются)\n\n'
+    printf '  Сервисы:\n'
+    printf '    HTTP  http://127.0.0.1:%s/   (учебная страница с подсказками)\n' "$HTTP_PORT"
+    printf '    TCP   echo 127.0.0.1:%s\n' "$TCP_PORT"
+    printf '    UDP   echo 127.0.0.1:%s\n' "$UDP_PORT"
+    printf '    SLOW  задержка 6с 127.0.0.1:%s\n\n' "$SLOW_PORT"
+    printf '  Задание 1. Разведка:        kos-recon 127.0.0.1 (HTTP стенда: kos-recon -p %s 127.0.0.1)\n' "$HTTP_PORT"
+    printf '  Задание 2. Порты:           nmap -sT -Pn -p %s,%s-%s 127.0.0.1\n' "$HTTP_PORT" "$TCP_PORT" "$SLOW_PORT"
+    printf '  Задание 3. Версии:          nmap -sT -sV -Pn -p %s,%s,%s,%s 127.0.0.1\n' "$HTTP_PORT" "$TCP_PORT" "$UDP_PORT" "$SLOW_PORT"
+    printf '  Задание 4. HTTP:            curl -i http://127.0.0.1:%s/ ; найти /robots.txt, /backup/notes.txt, /admin\n' "$HTTP_PORT"
+    printf '  Задание 5. TCP echo:        printf "ping\\n" | nc -w 2 127.0.0.1 %s\n' "$TCP_PORT"
+    printf '  Задание 6. UDP echo:        printf "ping\\n" | nc -u -w 2 127.0.0.1 %s\n' "$UDP_PORT"
+    printf '  Задание 7. Медленный порт:  curl -s --max-time 2 http://127.0.0.1:%s/ (таймаут) vs --max-time 10 (ответ через 6с)\n' "$SLOW_PORT"
+    printf '  Задание 8. Сниффинг:        tcpdump -i lo -nn -c 10 port %s\n' "$HTTP_PORT"
+    printf '  Задание 9. Фаззинг:         ffuf -u http://127.0.0.1:%s/FUZZ -w /usr/share/kos/pentest/wordlists/common-web.txt\n' "$HTTP_PORT"
+    printf '\n  Подсказка: все команды — только для 127.0.0.1 и своего стенда.\n'
+}
+
+cmd_start() {
+    if ! have socat; then
+        printf '  %s[!]%s socat не найден — стенд не может запустить сервисы.\n' "$C_Y" "$C_0"
+        printf '      Пакет socat входит в kOS; проверьте установку.\n'
+        return 1
+    fi
+    if ! init_dir; then
+        printf '  %s[!]%s Не удалось создать каталог состояния %s\n' "$C_Y" "$C_0" "$LAB_DIR"
+        return 1
+    fi
+
+    printf '%sЗапуск kos-lab (только 127.0.0.1)%s\n' "$C_C" "$C_0"
+    launch http socat -T 5 "TCP-LISTEN:$HTTP_PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$SELF _http"
+    launch tcp socat -T 30 "TCP-LISTEN:$TCP_PORT,bind=127.0.0.1,reuseaddr,fork" EXEC:/bin/cat
+    launch udp socat -T 30 "UDP4-LISTEN:$UDP_PORT,bind=127.0.0.1,fork" EXEC:/bin/cat
+    launch slow socat -T 15 "TCP-LISTEN:$SLOW_PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$SELF _slow"
+
+    sleep 1 2>/dev/null || true
+    ok=0
+    bad=0
+    for key in http tcp udp slow; do
+        if pid_alive "$LAB_DIR/$key.pid" >/dev/null; then
+            ok=$((ok + 1))
+        else
+            rm -f "$LAB_DIR/$key.pid" 2>/dev/null
+            bad=$((bad + 1))
+            printf '  %s[!]%s %-4s не запустился (порт занят или ошибка socat)\n' "$C_Y" "$C_0" "$key"
+        fi
+    done
+    printf '  Запущено сервисов: %s из 4\n' "$ok"
+    if [ "$ok" -gt 0 ]; then
+        printf '\n'
+        cmd_tasks
+    fi
+    [ "$bad" -eq 0 ]
+}
+
+cmd_status() {
+    printf '%sСтенд kos-lab (только 127.0.0.1)%s\n' "$C_C" "$C_0"
+    printf '  Каталог состояния: %s\n' "$LAB_DIR"
+    any=0
+    for item in "http:$HTTP_PORT/TCP" "tcp:$TCP_PORT/TCP" "udp:$UDP_PORT/UDP" "slow:$SLOW_PORT/TCP"; do
+        key=${item%%:*}
+        rest=${item#*:}
+        port=${rest%%/*}
+        proto=${rest#*/}
+        if pid=$(pid_alive "$LAB_DIR/$key.pid"); then
+            printf '  %s[+]%s %-4s %s 127.0.0.1:%-5s pid=%s\n' "$C_G" "$C_0" "$key" "$proto" "$port" "$pid"
+            any=1
+        else
+            printf '  %s[-]%s %-4s %s 127.0.0.1:%-5s остановлен\n' "$C_D" "$C_0" "$key" "$proto" "$port"
+        fi
+    done
+    if [ "$any" = 1 ]; then
+        printf '  Подсказки: kos-lab tasks | Остановить: kos-lab stop\n'
+    else
+        printf '  Запустить: kos-lab start\n'
+    fi
+    return 0
+}
+
+cmd_stop() {
+    stopped=0
+    for key in http tcp udp slow; do
+        pidfile="$LAB_DIR/$key.pid"
+        if [ -f "$pidfile" ]; then
+            pid=''
+            read -r pid < "$pidfile" 2>/dev/null || pid=''
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                kill "$pid" 2>/dev/null && printf '  %s[x]%s %-4s остановлен (pid %s)\n' "$C_G" "$C_0" "$key" "$pid"
+                stopped=$((stopped + 1))
+            fi
+            rm -f "$pidfile" 2>/dev/null
+        fi
+    done
+    if [ "$stopped" = 0 ]; then
+        printf '  Стенд не запущен.\n'
+    else
+        printf '  Остановлено сервисов: %s\n' "$stopped"
+    fi
+    return 0
+}
+
+case "${1:-}" in
+    '') usage; exit 0 ;;
+    -h|--help|help) usage; exit 0 ;;
+    -V|--version) printf 'kos-lab 1.0 (kOS)\n'; exit 0 ;;
+    start) cmd_start; exit $? ;;
+    stop) cmd_stop; exit 0 ;;
+    status) cmd_status; exit 0 ;;
+    restart) cmd_stop; cmd_start; exit $? ;;
+    tasks|task) cmd_tasks; exit 0 ;;
+    *)
+        printf 'Неизвестная команда: %s\n\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

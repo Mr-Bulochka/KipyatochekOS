@@ -33,6 +33,7 @@ ROOTS = [
     "musl", "busybox", "alpine-baselayout", "alpine-baselayout-data",
     "alpine-keys", "apk-tools", "ca-certificates", "tzdata",
     "sway", "swaybar", "swaynag", "wbg", "swaybg", "foot", "chromium", "mesa-dri-gallium",
+    "swaylock", "swayidle",       # экран блокировки kOS (kos-screenlock) и автоблокировка
     "waybar",                      # верхняя панель в стиле omarchy
     "font-dejavu", "font-jetbrains-mono", "xkeyboard-config", "dbus", "grim", "wl-clipboard",
     "font-cascadia-code-nerd",     # Cascadia Code + Nerd-иконки + кириллица
@@ -67,6 +68,18 @@ ROOTS = [
     # --- Разработка и повседневные инструменты ---
     "git", "python3", "bash", "zsh", "tmux", "screen",
     "openssl", "sqlite", "pciutils", "usbutils",
+
+    # --- White-hat / пентест (лёгкие пакеты, только легальный аудит) ---------
+    # Сканеры и разведка сети.
+    "nmap", "nmap-scripts", "nmap-ncat", "nmap-nping",
+    "masscan", "arp-scan", "nbtscan",
+    "mtr", "iperf3", "net-snmp-tools",
+    # Анализ трафика (tcpdump уже в разделе «Сеть»).
+    "ngrep", "tcpflow", "nethogs", "iftop",
+    # TLS/веб и аудит Wi-Fi (только собственные точки доступа).
+    "sslscan", "ffuf", "aircrack-ng",
+    # Отладка и реверс-инжиниринг (strace уже в разделе «Процессы»).
+    "ltrace", "binutils", "gdb",
 
     # --- игры и графика -------------------------------------------------------
     # SDL2: окна, ввод, 2D-рендер. В Alpine 3.24 sdl2_image/mixer/ttf тянут

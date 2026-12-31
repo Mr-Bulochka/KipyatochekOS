@@ -1,0 +1,25 @@
+/* XPM */
+/* kOS — пиксельная иконка «anon» 16x16. Генерируется build/gen_pixel_icons.py */
+static char *kos_icon_anon[] = {
+"16 16 4 1",
+". c None",
+"K c #2a1d13",
+"t c #6b5a4a",
+"w c #f1e8dd",
+"................",
+".....KKKKKK.....",
+"....KttttttK....",
+"...KttttttttK...",
+"..KttttttttttK..",
+".KKKKKKKKKKKKKK.",
+"................",
+".KKKKKKKKKKKKKK.",
+".KwwwwK..KwwwwK.",
+".KwKKwK..KwKKwK.",
+".KwKKwK..KwKKwK.",
+".KwwwwK..KwwwwK.",
+".KKKKKK..KKKKKK.",
+"................",
+"................",
+"................"
+};

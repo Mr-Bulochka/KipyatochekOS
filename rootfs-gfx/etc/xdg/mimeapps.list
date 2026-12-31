@@ -1,0 +1,11 @@
+[Default Applications]
+text/html=kosb.desktop
+x-scheme-handler/http=kosb.desktop
+x-scheme-handler/https=kosb.desktop
+application/pdf=kosb.desktop
+
+[Added Associations]
+text/html=kosb.desktop;
+x-scheme-handler/http=kosb.desktop;
+x-scheme-handler/https=kosb.desktop;
+application/pdf=kosb.desktop;

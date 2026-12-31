@@ -1,0 +1,512 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-vault: локальное хранилище секретов
+# ==============================================================================
+# Контейнер шифруется целиком: openssl enc AES-256-CBC + PBKDF2-SHA256
+# (120000 итераций, случайная соль). Пароль не передаётся в аргументах
+# командной строки и не логируется; при вводе с терминала эхо отключено.
+#
+# Формат после расшифровки:
+#   KOSVAULT1
+#   имя:base64(значение)
+#   ...
+#
+# Файл контейнера: /persist/kos-vault.enc, если /persist доступен для записи,
+# иначе ~/.kos-vault. Переопределяется: --vault FILE или KOS_VAULT_FILE=FILE.
+# Права контейнера: 600.
+# ==============================================================================
+
+umask 077
+
+VAULT="${KOS_VAULT_FILE:-}"
+TMPD=""
+PASS=""
+PASS2=""
+VALUE=""
+PLAIN=""
+OLD_PASS=""
+NEW_PASS=""
+
+usage() {
+    cat <<'EOF'
+kos-vault — локальное зашифрованное хранилище секретов (kOS)
+
+Использование:
+  kos-vault [--vault FILE] КОМАНДА [АРГУМЕНТЫ]
+
+Команды:
+  init                создать новый контейнер (пароль спрашивается дважды)
+  add ИМЯ [ЗНАЧЕНИЕ]  добавить или обновить запись; значение можно передать
+                      через stdin (без аргумента), с терминала — скрыто
+  get ИМЯ             вывести значение записи в stdout
+  list                вывести имена записей (требуется пароль)
+  remove ИМЯ          удалить запись
+  change-pass         сменить пароль контейнера
+  status              показать путь, размер и права контейнера (без пароля)
+  help                эта справка
+
+Параметры:
+  --vault FILE        путь к контейнеру (по умолчанию /persist/kos-vault.enc
+                      или ~/.kos-vault)
+  -h, --help          эта справка
+
+Переменные (для скриптов; менее безопасно, чем ввод с терминала):
+  KOS_VAULT_FILE      путь к контейнеру
+  KOS_VAULT_PASSWORD  пароль контейнера
+  KOS_VAULT_NEW_PASSWORD  новый пароль для change-pass
+
+Примеры:
+  kos-vault init
+  kos-vault add github            # значение вводится скрыто или из stdin
+  kos-vault get github
+  kos-vault list
+  kos-vault remove github
+  printf 'секрет\n' | KOS_VAULT_PASSWORD=... kos-vault add test
+
+Шифрование: AES-256-CBC + PBKDF2-SHA256 (120000 итераций), случайная соль.
+Забытый пароль восстановить невозможно. Храните резервную копию контейнера
+отдельно от пароля. Контейнер не защищает от вредоносного ПО и root-доступа
+на уже разблокированной системе.
+EOF
+}
+
+err() {
+    printf 'kos-vault: %s\n' "$*" >&2
+}
+
+shred_tmp_file() {
+    [ -f "$1" ] || return 0
+    _sz=$(wc -c < "$1" 2>/dev/null | tr -d ' \t\r\n')
+    case "$_sz" in
+        ''|*[!0-9]*) _sz=4096 ;;
+    esac
+    _blk=$(( (_sz + 1023) / 1024 + 1 ))
+    dd if=/dev/zero of="$1" bs=1024 count="$_blk" conv=notrunc 2>/dev/null
+}
+
+cleanup() {
+    stty echo 2>/dev/null
+    if [ -n "$TMPD" ] && [ -d "$TMPD" ]; then
+        for _f in "$TMPD"/*; do
+            [ -f "$_f" ] && shred_tmp_file "$_f"
+        done
+        rm -rf "$TMPD"
+    fi
+    if [ -n "$VAULT" ]; then
+        rm -f "${VAULT}.tmp.$$" 2>/dev/null
+    fi
+    PASS=""
+    PASS2=""
+    VALUE=""
+    PLAIN=""
+    OLD_PASS=""
+    NEW_PASS=""
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+default_vault() {
+    if [ -d /persist ]; then
+        _t="/persist/.kos-vault-test.$$"
+        if ( : > "$_t" ) 2>/dev/null; then
+            rm -f "$_t" 2>/dev/null
+            printf '%s\n' "/persist/kos-vault.enc"
+            return 0
+        fi
+    fi
+    printf '%s\n' "${HOME:-/root}/.kos-vault"
+}
+
+check_openssl() {
+    if ! command -v openssl >/dev/null 2>&1; then
+        err "openssl не найден — шифрование недоступно (нужен пакет openssl)"
+        exit 1
+    fi
+}
+
+validate_name() {
+    case "$1" in
+        ''|-*|*[!A-Za-z0-9._-]*)
+            err "недопустимое имя '$1' (разрешены латинские буквы, цифры, . _ -)"
+            exit 2
+            ;;
+    esac
+    if [ "${#1}" -gt 64 ]; then
+        err "имя слишком длинное (максимум 64 символа)"
+        exit 2
+    fi
+}
+
+b64_encode() {
+    if command -v base64 >/dev/null 2>&1; then
+        printf '%s' "$1" | base64 | tr -d '\r\n'
+    else
+        printf '%s' "$1" | openssl base64 -A 2>/dev/null
+    fi
+}
+
+b64_decode() {
+    if command -v base64 >/dev/null 2>&1; then
+        printf '%s' "$1" | base64 -d 2>/dev/null
+    else
+        printf '%s' "$1" | openssl base64 -d -A 2>/dev/null
+    fi
+}
+
+# Читает пароль в PASS. $1 — приглашение, $2 — 1 для подтверждения.
+read_secret() {
+    _rs_prompt=$1
+    _rs_confirm=$2
+    if [ -n "${KOS_VAULT_PASSWORD+x}" ]; then
+        PASS=$KOS_VAULT_PASSWORD
+        if [ -z "$PASS" ]; then
+            err "пустой пароль недопустим"
+            exit 1
+        fi
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        err "нет терминала: задайте KOS_VAULT_PASSWORD (или запустите из терминала)"
+        exit 1
+    fi
+    printf '%s' "$_rs_prompt" >&2
+    stty -echo 2>/dev/null
+    IFS= read -r PASS
+    stty echo 2>/dev/null
+    printf '\n' >&2
+    if [ "$_rs_confirm" = 1 ]; then
+        printf 'Повторите пароль: ' >&2
+        stty -echo 2>/dev/null
+        IFS= read -r PASS2
+        stty echo 2>/dev/null
+        printf '\n' >&2
+        if [ "$PASS" != "$PASS2" ]; then
+            err "пароли не совпадают"
+            exit 1
+        fi
+        PASS2=""
+    fi
+    if [ -z "$PASS" ]; then
+        err "пустой пароль недопустим"
+        exit 1
+    fi
+}
+
+read_value() {
+    if [ $# -ge 1 ] && [ -n "$1" ]; then
+        VALUE=$1
+        err "предупреждение: значение в аргументах видно в ps; лучше вводить скрыто или через stdin"
+        return 0
+    fi
+    if [ -t 0 ]; then
+        printf 'Значение: ' >&2
+        stty -echo 2>/dev/null
+        IFS= read -r VALUE
+        stty echo 2>/dev/null
+        printf '\n' >&2
+    else
+        IFS= read -r VALUE || :
+    fi
+    if [ -z "$VALUE" ]; then
+        err "пустое значение недопустимо"
+        exit 1
+    fi
+}
+
+# Шифрует текст из PLAIN в файл $2 паролем $1 (атомарно, права 600).
+encrypt_plain() {
+    _ep_pass=$1
+    _ep_out=$2
+    TMPD=$(mktemp -d "${TMPDIR:-/tmp}/kos-vault.XXXXXX" 2>/dev/null) || {
+        err "не удалось создать временный каталог"
+        return 1
+    }
+    chmod 700 "$TMPD" 2>/dev/null
+    _ep_pf="$TMPD/plain"
+    ( umask 077; printf '%s\n' "$PLAIN" > "$_ep_pf" ) 2>/dev/null
+    chmod 600 "$_ep_pf" 2>/dev/null
+    _ep_tmp="${_ep_out}.tmp.$$"
+    printf '%s\n' "$_ep_pass" | openssl enc -aes-256-cbc -pbkdf2 -iter 120000 -md sha256 \
+        -salt -pass stdin -in "$_ep_pf" -out "$_ep_tmp" 2>/dev/null
+    _ep_rc=$?
+    shred_tmp_file "$_ep_pf"
+    rm -rf "$TMPD"
+    TMPD=""
+    if [ "$_ep_rc" -ne 0 ] || [ ! -s "$_ep_tmp" ]; then
+        rm -f "$_ep_tmp"
+        err "ошибка шифрования (openssl enc не сработал)"
+        return 1
+    fi
+    chmod 600 "$_ep_tmp" 2>/dev/null
+    if ! mv -f "$_ep_tmp" "$_ep_out"; then
+        rm -f "$_ep_tmp"
+        err "не удалось записать контейнер: $_ep_out"
+        return 1
+    fi
+    chmod 600 "$_ep_out" 2>/dev/null
+    return 0
+}
+
+# Расшифровывает файл $2 паролем $1 в PLAIN. Возвращает 1 при ошибке.
+decrypt_plain() {
+    _dp_pass=$1
+    _dp_in=$2
+    _dp_out=$(printf '%s\n' "$_dp_pass" | openssl enc -d -aes-256-cbc -pbkdf2 \
+        -iter 120000 -md sha256 -pass stdin -in "$_dp_in" 2>/dev/null)
+    if [ $? -ne 0 ]; then
+        return 1
+    fi
+    case "$_dp_out" in
+        KOSVAULT1*)
+            PLAIN=$_dp_out
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+require_vault() {
+    check_openssl
+    if [ ! -f "$VAULT" ]; then
+        err "контейнер не найден: $VAULT (создайте: kos-vault init)"
+        exit 1
+    fi
+}
+
+load_vault() {
+    require_vault
+    read_secret "Пароль контейнера: " 0
+    if ! decrypt_plain "$PASS" "$VAULT"; then
+        PASS=""
+        err "неверный пароль или повреждённый контейнер: $VAULT"
+        exit 1
+    fi
+}
+
+cmd_init() {
+    check_openssl
+    if [ -f "$VAULT" ]; then
+        err "контейнер уже существует: $VAULT"
+        err "если хотите создать заново — удалите файл вручную (секреты будут потеряны)"
+        exit 1
+    fi
+    _dir=$(dirname "$VAULT")
+    if [ ! -d "$_dir" ]; then
+        mkdir -p "$_dir" 2>/dev/null || {
+            err "не удалось создать каталог: $_dir"
+            exit 1
+        }
+        chmod 700 "$_dir" 2>/dev/null
+    fi
+    read_secret "Новый пароль контейнера: " 1
+    PLAIN="KOSVAULT1"
+    encrypt_plain "$PASS" "$VAULT" || exit 1
+    PASS=""
+    PLAIN=""
+    printf 'Создан контейнер: %s\n' "$VAULT"
+    printf 'Шифрование: AES-256-CBC, PBKDF2-SHA256 (120000 итераций), права 600\n'
+}
+
+cmd_add() {
+    _name=${1:-}
+    if [ -z "$_name" ]; then
+        err "использование: kos-vault add ИМЯ [ЗНАЧЕНИЕ]"
+        exit 2
+    fi
+    validate_name "$_name"
+    if [ $# -gt 2 ]; then
+        err "слишком много аргументов (значение с пробелами передайте через stdin)"
+        exit 2
+    fi
+    load_vault
+    if [ $# -ge 2 ]; then
+        read_value "$2"
+    else
+        read_value
+    fi
+    _b64=$(b64_encode "$VALUE")
+    _exists=$(printf '%s\n' "$PLAIN" | awk -F: -v n="$_name" 'NR>1 && $1==n { found=1 } END { print found+0 }')
+    _new_plain=$(printf '%s\n' "$PLAIN" | awk -F: -v n="$_name" -v line="$_name:$_b64" '
+        NR==1 { print; next }
+        $1==n { next }
+        { print }
+        END { print line }
+    ')
+    PLAIN=$_new_plain
+    encrypt_plain "$PASS" "$VAULT" || exit 1
+    if [ "$_exists" = 1 ]; then
+        printf 'Запись обновлена: %s\n' "$_name"
+    else
+        printf 'Запись добавлена: %s\n' "$_name"
+    fi
+    VALUE=""
+    _b64=""
+    PLAIN=""
+    PASS=""
+}
+
+cmd_get() {
+    _name=${1:-}
+    if [ -z "$_name" ]; then
+        err "использование: kos-vault get ИМЯ"
+        exit 2
+    fi
+    validate_name "$_name"
+    load_vault
+    _line=$(printf '%s\n' "$PLAIN" | awk -F: -v n="$_name" 'NR>1 && $1==n { sub(/^[^:]*:/, ""); print; exit }')
+    if [ -z "$_line" ]; then
+        err "запись не найдена: $_name"
+        exit 1
+    fi
+    _val=$(b64_decode "$_line")
+    if [ $? -ne 0 ]; then
+        err "ошибка декодирования записи: $_name"
+        exit 1
+    fi
+    printf '%s\n' "$_val"
+    _val=""
+    _line=""
+    PLAIN=""
+    PASS=""
+}
+
+cmd_list() {
+    load_vault
+    _names=$(printf '%s\n' "$PLAIN" | awk -F: 'NR>1 && index($0, ":") > 0 { print $1 }')
+    if [ -z "$_names" ]; then
+        printf 'контейнер пуст: %s\n' "$VAULT" >&2
+    else
+        printf '%s\n' "$_names"
+    fi
+    PLAIN=""
+    PASS=""
+}
+
+cmd_remove() {
+    _name=${1:-}
+    if [ -z "$_name" ]; then
+        err "использование: kos-vault remove ИМЯ"
+        exit 2
+    fi
+    validate_name "$_name"
+    load_vault
+    _exists=$(printf '%s\n' "$PLAIN" | awk -F: -v n="$_name" 'NR>1 && $1==n { found=1 } END { print found+0 }')
+    if [ "$_exists" != 1 ]; then
+        err "запись не найдена: $_name"
+        exit 1
+    fi
+    _new_plain=$(printf '%s\n' "$PLAIN" | awk -F: -v n="$_name" '
+        NR==1 { print; next }
+        $1==n { next }
+        { print }
+    ')
+    PLAIN=$_new_plain
+    encrypt_plain "$PASS" "$VAULT" || exit 1
+    printf 'Удалено: %s\n' "$_name"
+    PLAIN=""
+    PASS=""
+}
+
+cmd_change_pass() {
+    require_vault
+    read_secret "Текущий пароль: " 0
+    OLD_PASS=$PASS
+    if ! decrypt_plain "$OLD_PASS" "$VAULT"; then
+        err "неверный пароль или повреждённый контейнер"
+        exit 1
+    fi
+    if [ -n "${KOS_VAULT_NEW_PASSWORD+x}" ]; then
+        NEW_PASS=$KOS_VAULT_NEW_PASSWORD
+        if [ -z "$NEW_PASS" ]; then
+            err "пустой новый пароль недопустим"
+            exit 1
+        fi
+    else
+        if [ ! -t 0 ]; then
+            err "нет терминала: задайте KOS_VAULT_NEW_PASSWORD"
+            exit 1
+        fi
+        PASS=""
+        unset KOS_VAULT_PASSWORD
+        read_secret "Новый пароль: " 1
+        NEW_PASS=$PASS
+    fi
+    encrypt_plain "$NEW_PASS" "$VAULT" || exit 1
+    OLD_PASS=""
+    NEW_PASS=""
+    PASS=""
+    PLAIN=""
+    printf 'Пароль контейнера изменён.\n'
+}
+
+cmd_status() {
+    if [ -f "$VAULT" ]; then
+        _size=$(wc -c < "$VAULT" 2>/dev/null | tr -d ' \t\r\n')
+        _mode=$(stat -c '%a' "$VAULT" 2>/dev/null)
+        printf 'Контейнер: %s\n' "$VAULT"
+        printf 'Статус: существует\n'
+        printf 'Размер: %s байт\n' "${_size:-?}"
+        printf 'Права: %s\n' "${_mode:-?}"
+        printf 'Шифрование: AES-256-CBC, PBKDF2-SHA256 (120000 итераций)\n'
+    else
+        printf 'Контейнер: %s\n' "$VAULT"
+        printf 'Статус: не создан (создайте: kos-vault init)\n'
+    fi
+}
+
+if [ -z "$VAULT" ]; then
+    VAULT=$(default_vault)
+fi
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --vault|-v)
+            if [ $# -lt 2 ]; then
+                err "для $1 нужен путь к файлу"
+                exit 2
+            fi
+            VAULT=$2
+            shift 2
+            ;;
+        --vault=*)
+            VAULT=${1#*=}
+            shift
+            ;;
+        -h|--help|help)
+            usage
+            exit 0
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ $# -eq 0 ]; then
+    usage
+    exit 0
+fi
+
+_cmd=$1
+shift
+
+case "$_cmd" in
+    init|create)  cmd_init "$@" ;;
+    add|set)      cmd_add "$@" ;;
+    get|show)     cmd_get "$@" ;;
+    list|ls)      cmd_list "$@" ;;
+    remove|rm|del|delete) cmd_remove "$@" ;;
+    change-pass|passwd) cmd_change_pass "$@" ;;
+    status)       cmd_status "$@" ;;
+    help)         usage ;;
+    *)
+        err "неизвестная команда: $_cmd"
+        usage >&2
+        exit 2
+        ;;
+esac

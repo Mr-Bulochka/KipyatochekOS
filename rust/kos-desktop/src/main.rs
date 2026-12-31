@@ -28,6 +28,74 @@ const ICON: i32 = 48;
 const CARD_W: i32 = 340;
 const CARD_MARGIN: i32 = 24;
 
+// Полоса ярлыков классического рабочего стола: сверху слева, над
+// прозрачным kos-dash (чашка начинается ниже, солнце/луна — правее и ниже).
+// Размер и место дублируются в /etc/kos/sway/config и kos-arrange-once.
+const BAND_X: i32 = 160;
+const BAND_Y: i32 = 40;
+const BAND_W: i32 = 537;
+const BAND_H: i32 = 190;
+const BAND_FULL_W: i32 = 1280;
+const BAND_FULL_H: i32 = 800;
+
+#[derive(Clone, Copy)]
+struct Layout {
+    cell_w: i32,
+    cell_h: i32,
+    icon: i32,
+    label_dy: i32,
+    line_h: i32,
+    cols: i32,
+    rows: i32,
+    origin_x: i32,
+    origin_y: i32,
+    step_x: i32,
+    step_y: i32,
+    min_x: i32,
+    min_y: i32,
+    margin_r: i32,
+    margin_b: i32,
+    band: bool,
+}
+
+const FULL_LAYOUT: Layout = Layout {
+    cell_w: CELL_W,
+    cell_h: CELL_H,
+    icon: ICON,
+    label_dy: 54,
+    line_h: 20,
+    cols: 0,
+    rows: 6,
+    origin_x: SIDEBAR_W + 24,
+    origin_y: TOP_H + 24,
+    step_x: 112,
+    step_y: 108,
+    min_x: SIDEBAR_W + 4,
+    min_y: TOP_H + 4,
+    margin_r: 4,
+    margin_b: BOTTOM_H + 4,
+    band: false,
+};
+
+const BAND_LAYOUT: Layout = Layout {
+    cell_w: 100,
+    cell_h: 92,
+    icon: 40,
+    label_dy: 45,
+    line_h: 17,
+    cols: 5,
+    rows: 2,
+    origin_x: 12,
+    origin_y: 3,
+    step_x: 102,
+    step_y: 93,
+    min_x: 2,
+    min_y: 2,
+    margin_r: 2,
+    margin_b: 2,
+    band: true,
+};
+
 // --- константы SDL2 -----------------------------------------------------------
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_INIT_EVENTS: u32 = 0x4000;
@@ -43,9 +111,20 @@ const SDL_KEYDOWN: u32 = 0x300;
 const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
 const SDL_MOUSEBUTTONUP: u32 = 0x402;
+const SDL_MOUSEWHEEL: u32 = 0x403;
 
 const SDLK_RETURN: i32 = 13;
 const SDLK_ESCAPE: i32 = 27;
+const SDLK_BACKSPACE: i32 = 8;
+const SDLK_DELETE: i32 = 127;
+const SDLK_UP: i32 = 0x4000_0052;
+const SDLK_DOWN: i32 = 0x4000_0051;
+const SDLK_LEFT: i32 = 0x4000_0050;
+const SDLK_RIGHT: i32 = 0x4000_004F;
+const SDLK_PAGEUP: i32 = 0x4000_004B;
+const SDLK_PAGEDOWN: i32 = 0x4000_004E;
+const SDLK_HOME: i32 = 0x4000_004A;
+const SDLK_END: i32 = 0x4000_004D;
 
 const IMG_INIT_PNG: c_int = 0x2;
 
@@ -86,6 +165,7 @@ extern "C" {
     ) -> *mut c_void;
     fn SDL_DestroyWindow(window: *mut c_void);
     fn SDL_GetWindowSize(window: *mut c_void, w: *mut c_int, h: *mut c_int);
+    fn SDL_SetWindowSize(window: *mut c_void, w: c_int, h: c_int);
     fn SDL_CreateRenderer(window: *mut c_void, index: c_int, flags: u32) -> *mut c_void;
     fn SDL_DestroyRenderer(renderer: *mut c_void);
     fn SDL_SetRenderDrawColor(renderer: *mut c_void, r: u8, g: u8, b: u8, a: u8) -> c_int;
@@ -291,6 +371,7 @@ impl Theme {
 struct Fonts {
     f20: *mut c_void,
     f40: *mut c_void,
+    f14: *mut c_void,
     inited: bool,
 }
 
@@ -312,6 +393,7 @@ impl Fonts {
     fn open() -> Fonts {
         let mut f20 = ptr::null_mut();
         let mut f40 = ptr::null_mut();
+        let mut f14 = ptr::null_mut();
         let inited = unsafe { TTF_Init() } == 0;
         if inited {
             let pixel = ["/usr/share/fonts/kos/kos-pixel.ttf"];
@@ -327,8 +409,12 @@ impl Fonts {
             if f40.is_null() {
                 f40 = open_first(&fallback, 30);
             }
+            f14 = open_first(&pixel, 14);
+            if f14.is_null() {
+                f14 = open_first(&fallback, 12);
+            }
         }
-        Fonts { f20, f40, inited }
+        Fonts { f20, f40, f14, inited }
     }
 }
 
@@ -340,6 +426,9 @@ impl Drop for Fonts {
             }
             if !self.f40.is_null() {
                 TTF_CloseFont(self.f40);
+            }
+            if !self.f14.is_null() {
+                TTF_CloseFont(self.f14);
             }
             if self.inited {
                 TTF_Quit();
@@ -447,13 +536,45 @@ impl Wallpaper {
     }
 
     fn draw(&self, renderer: *mut c_void, w: i32, h: i32) {
+        self.draw_rect(renderer, 0, 0, w, h);
+    }
+
+    fn draw_rect(&self, renderer: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
         if self.tex.is_null() {
             return;
         }
-        let dst = SdlRect { x: 0, y: 0, w, h };
+        let dst = SdlRect { x, y, w, h };
         unsafe {
             SDL_RenderCopy(renderer, self.tex, ptr::null(), &dst);
         }
+    }
+
+    // Вырезка обоев под окно-полосу: окно стоит в экранных координатах
+    // (sx, sy) и имеет размер (w, h); кадр wbg растянут на 1280x800,
+    // поэтому пересчитываем прямоугольник в пиксели текстуры.
+    fn draw_region(&self, renderer: *mut c_void, sx: i32, sy: i32, w: i32, h: i32) -> bool {
+        if self.tex.is_null() || w <= 0 || h <= 0 {
+            return false;
+        }
+        let mut tw = 0;
+        let mut th = 0;
+        unsafe {
+            SDL_QueryTexture(self.tex, ptr::null_mut(), ptr::null_mut(), &mut tw, &mut th);
+        }
+        if tw <= 0 || th <= 0 {
+            return false;
+        }
+        let src = SdlRect {
+            x: sx * tw / BAND_FULL_W,
+            y: sy * th / BAND_FULL_H,
+            w: (w * tw / BAND_FULL_W).max(1),
+            h: (h * th / BAND_FULL_H).max(1),
+        };
+        let dst = SdlRect { x: 0, y: 0, w, h };
+        unsafe {
+            SDL_RenderCopy(renderer, self.tex, &src, &dst);
+        }
+        true
     }
 }
 
@@ -641,7 +762,8 @@ fn read_desktop_keys() -> Vec<String> {
         }
     }
     if !have {
-        value = "app:term,app:files,app:web,app:settings".to_string();
+        value = "app:term,app:files,app:web,app:store,app:security,app:settings,app:music,app:monitor,app:notes,app:calc"
+            .to_string();
     }
     let mut keys = Vec::new();
     for part in value.split(',') {
@@ -666,8 +788,15 @@ fn read_desktop_keys() -> Vec<String> {
     keys
 }
 
-fn desktop_conf_paths() -> [&'static str; 2] {
-    ["/persist/kos-desktop.conf", "/run/kos/kos-desktop.conf"]
+fn desktop_conf_paths(band: bool) -> [&'static str; 2] {
+    // Полоса ярлыков (--band) хранит позиции отдельно: в /persist от старого
+    // полноэкранного kos-desktop могут лежать координаты 1280x800, и если
+    // читать их в полосе 537x190, ярлыки сваливаются в кучу.
+    if band {
+        ["/persist/kos-desktop-band.conf", "/run/kos/kos-desktop-band.conf"]
+    } else {
+        ["/persist/kos-desktop.conf", "/run/kos/kos-desktop.conf"]
+    }
 }
 
 fn parse_positions(text: &str) -> HashMap<String, (i32, i32)> {
@@ -704,8 +833,8 @@ fn format_positions(map: &HashMap<String, (i32, i32)>) -> String {
     }
 }
 
-fn read_positions() -> HashMap<String, (i32, i32)> {
-    for p in desktop_conf_paths() {
+fn read_positions(band: bool) -> HashMap<String, (i32, i32)> {
+    for p in desktop_conf_paths(band) {
         if let Ok(text) = fs::read_to_string(p) {
             return parse_positions(&text);
         }
@@ -719,43 +848,50 @@ fn persist_mounted() -> bool {
         .unwrap_or(false)
 }
 
-fn save_positions(items: &[Item]) {
-    let mut map = read_positions();
+fn save_positions(items: &[Item], band: bool) {
+    let mut map = read_positions(band);
     for it in items {
         map.insert(it.key.clone(), (it.x, it.y));
     }
     let content = format_positions(&map);
+    let name = if band { "kos-desktop-band.conf" } else { "kos-desktop.conf" };
     let mut done = false;
     if persist_mounted() {
-        let tmp = "/persist/kos-desktop.conf.tmp";
-        if fs::write(tmp, content.as_bytes()).is_ok()
-            && fs::rename(tmp, "/persist/kos-desktop.conf").is_ok()
-        {
+        let target = format!("/persist/{}", name);
+        let tmp = format!("{}.tmp", target);
+        if fs::write(&tmp, content.as_bytes()).is_ok() && fs::rename(&tmp, &target).is_ok() {
             done = true;
         } else {
-            let _ = fs::remove_file(tmp);
+            let _ = fs::remove_file(&tmp);
         }
     }
     if !done {
         let _ = fs::create_dir_all("/run/kos");
-        let tmp = "/run/kos/kos-desktop.conf.tmp";
-        if fs::write(tmp, content.as_bytes()).is_ok()
-            && fs::rename(tmp, "/run/kos/kos-desktop.conf").is_err()
-        {
-            let _ = fs::remove_file(tmp);
+        let target = format!("/run/kos/{}", name);
+        let tmp = format!("{}.tmp", target);
+        if fs::write(&tmp, content.as_bytes()).is_ok() {
+            if fs::rename(&tmp, &target).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
         }
     }
 }
 
-fn clamp_items(items: &mut [Item], sw: i32, sh: i32) {
-    let min_x = SIDEBAR_W + 4;
-    let max_x = (sw - CELL_W - 4).max(min_x);
-    let min_y = TOP_H + 4;
-    let max_y = (sh - BOTTOM_H - CELL_H - 4).max(min_y);
+fn clamp_items_layout(items: &mut [Item], layout: &Layout, sw: i32, sh: i32) {
+    let min_x = layout.min_x;
+    let max_x = (sw - layout.cell_w - layout.margin_r).max(min_x);
+    let min_y = layout.min_y;
+    let max_y = (sh - layout.cell_h - layout.margin_b).max(min_y);
     for it in items.iter_mut() {
         it.x = it.x.clamp(min_x, max_x);
         it.y = it.y.clamp(min_y, max_y);
     }
+}
+
+fn clamp_items(items: &mut [Item], sw: i32, sh: i32) {
+    clamp_items_layout(items, &FULL_LAYOUT, sw, sh);
 }
 
 #[derive(Clone)]
@@ -767,23 +903,82 @@ struct Item {
     y: i32,
 }
 
-fn auto_pos(idx: usize) -> (i32, i32) {
-    let rows = 6usize;
-    let col = (idx / rows) as i32;
+fn auto_pos_layout(idx: usize, layout: &Layout) -> (i32, i32) {
+    // Полоса ярлыков заполняется построчно (как в Windows): слева направо,
+    // затем следующая строка. Полноэкранный стол — по столбцам, сверху вниз.
+    if layout.band {
+        let cols = layout.cols.max(1) as usize;
+        let rows = layout.rows.max(1) as usize;
+        let mut col = (idx % cols) as i32;
+        let mut row = (idx / cols) as i32;
+        if col >= layout.cols.max(1) {
+            col = layout.cols.max(1) - 1;
+        }
+        if row >= rows as i32 {
+            row = rows as i32 - 1;
+        }
+        return (
+            layout.origin_x + col * layout.step_x,
+            layout.origin_y + row * layout.step_y,
+        );
+    }
+    let rows = layout.rows.max(1) as usize;
+    let mut col = (idx / rows) as i32;
     let row = (idx % rows) as i32;
+    if layout.cols > 0 && col >= layout.cols {
+        col = layout.cols - 1;
+    }
     (
-        SIDEBAR_W + 24 + col * 112,
-        TOP_H + 24 + row * 108,
+        layout.origin_x + col * layout.step_x,
+        layout.origin_y + row * layout.step_y,
     )
 }
 
-fn load_items() -> Vec<Item> {
+fn auto_pos(idx: usize) -> (i32, i32) {
+    auto_pos_layout(idx, &FULL_LAYOUT)
+}
+
+// Свободная клетка сетки, которой не заняли уже расставленные ярлыки:
+// в полосе новые ярлыки не должны лечь на перетащенные вручную.
+fn free_cell(layout: &Layout, taken: &[(i32, i32)], idx: usize) -> (i32, i32) {
+    let cells = if layout.cols > 0 {
+        (layout.cols * layout.rows).max(1) as usize
+    } else {
+        layout.rows.max(1) as usize * 4
+    };
+    for g in 0..cells.max(idx + 1) {
+        if g >= cells {
+            break;
+        }
+        let (x, y) = auto_pos_layout(g, layout);
+        let clash = taken.iter().any(|&(tx, ty)| {
+            (tx - x).abs() < layout.cell_w && (ty - y).abs() < layout.cell_h
+        });
+        if !clash {
+            return (x, y);
+        }
+    }
+    auto_pos_layout(idx, layout)
+}
+
+fn load_items_layout(layout: &Layout) -> Vec<Item> {
     let keys = read_desktop_keys();
-    let pos = read_positions();
+    let pos = read_positions(layout.band);
+    let mut taken: Vec<(i32, i32)> = keys
+        .iter()
+        .filter_map(|k| pos.get(k).copied())
+        .collect();
     let mut items = Vec::new();
     for (idx, key) in keys.iter().enumerate() {
         let (name, icon) = item_meta(key);
-        let (x, y) = pos.get(key).copied().unwrap_or_else(|| auto_pos(idx));
+        let (x, y) = match pos.get(key).copied() {
+            Some(p) => p,
+            None => {
+                let p = free_cell(layout, &taken, idx);
+                taken.push(p);
+                p
+            }
+        };
         items.push(Item {
             key: key.clone(),
             name,
@@ -793,6 +988,10 @@ fn load_items() -> Vec<Item> {
         });
     }
     items
+}
+
+fn load_items() -> Vec<Item> {
+    load_items_layout(&FULL_LAYOUT)
 }
 
 #[derive(Clone)]
@@ -880,13 +1079,20 @@ fn read_info() -> Info {
     }
 }
 
-// --- меню ---------------------------------------------------------------------
+// --- меню и списки ------------------------------------------------------------
 #[derive(Clone)]
 enum Action {
     Open(String),
     Remove(String),
     AddApp(String),
+    PickDir(String),
+    PickFile(String),
     Reset,
+    OpenAppChooser,
+    OpenFolderPicker,
+    OpenFilePicker,
+    NavDir(String),
+    None,
 }
 
 #[derive(Clone)]
@@ -907,6 +1113,45 @@ struct Menu {
     hover: Option<usize>,
     row_h: i32,
     head_h: i32,
+}
+
+#[derive(Clone)]
+struct ListItem {
+    label: String,
+    icon: Option<String>,
+    action: Action,
+    enabled: bool,
+}
+
+#[derive(Clone)]
+enum ListMode {
+    Apps,
+    Folder(String),
+    File(String),
+}
+
+#[derive(Clone)]
+struct ListView {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    title: String,
+    footer: String,
+    items: Vec<ListItem>,
+    scroll: usize,
+    visible: usize,
+    sel: usize,
+    hover: Option<usize>,
+    row_h: i32,
+    head_h: i32,
+    foot_h: i32,
+    mode: ListMode,
+}
+
+enum Overlay {
+    Menu(Menu),
+    List(ListView),
 }
 
 fn trunc(s: &str, n: usize) -> String {
@@ -936,6 +1181,25 @@ fn text_width(font: *mut c_void, text: &str) -> i32 {
     w
 }
 
+fn fit_text(font: *mut c_void, text: &str, max_w: i32) -> String {
+    if max_w <= 0 || text_width(font, text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 2 {
+        n -= 1;
+        let mut t: String = chars[..n].iter().collect();
+        t.push_str("..");
+        if text_width(font, &t) <= max_w {
+            return t;
+        }
+    }
+    let mut t: String = chars.iter().take(1).collect();
+    t.push_str("..");
+    t
+}
+
 fn make_menu(
     title: String,
     entries: Vec<Entry>,
@@ -945,8 +1209,8 @@ fn make_menu(
     sw: i32,
     sh: i32,
 ) -> Menu {
-    let head_h = 30;
-    let row_h = 30;
+    let head_h = 26;
+    let row_h = 26;
     let pad = 6;
     let mut width = text_width(font, &title) + 28;
     for e in &entries {
@@ -956,12 +1220,16 @@ fn make_menu(
         } else {
             ew += 6;
         }
-        if ew + 16 > width {
-            width = ew + 16;
+        if ew + 28 > width {
+            width = ew + 28;
         }
     }
     if width < 190 {
         width = 190;
+    }
+    let max_w = (sw - 16).max(120);
+    if width > max_w {
+        width = max_w;
     }
     let height = head_h + entries.len() as i32 * row_h + pad;
     let mut x = mx;
@@ -1024,7 +1292,124 @@ fn open_item_menu(item: &Item, mx: i32, my: i32, font: *mut c_void, sw: i32, sh:
     make_menu(item.name.clone(), entries, mx, my, font, sw, sh)
 }
 
-fn open_add_menu(items: &[Item], mx: i32, my: i32, font: *mut c_void, sw: i32, sh: i32) -> Menu {
+fn open_empty_menu(mx: i32, my: i32, font: *mut c_void, sw: i32, sh: i32) -> Menu {
+    let entries = vec![
+        Entry {
+            label: "Добавить приложение...".to_string(),
+            icon: Some("app".to_string()),
+            action: Action::OpenAppChooser,
+            enabled: true,
+        },
+        Entry {
+            label: "Добавить папку...".to_string(),
+            icon: Some("folder".to_string()),
+            action: Action::OpenFolderPicker,
+            enabled: true,
+        },
+        Entry {
+            label: "Добавить файл...".to_string(),
+            icon: Some("file".to_string()),
+            action: Action::OpenFilePicker,
+            enabled: true,
+        },
+        Entry {
+            label: "Сбросить ярлыки".to_string(),
+            icon: Some("settings".to_string()),
+            action: Action::Reset,
+            enabled: true,
+        },
+    ];
+    make_menu("Рабочий стол".to_string(), entries, mx, my, font, sw, sh)
+}
+
+fn place_in_band(mut m: Menu) -> Menu {
+    if m.x + m.w > BAND_W - 4 {
+        m.x = BAND_W - m.w - 4;
+    }
+    if m.x < 4 {
+        m.x = 4;
+    }
+    if m.y + m.h > BAND_H - 4 {
+        m.y = BAND_H - m.h - 4;
+    }
+    if m.y < 4 {
+        m.y = 4;
+    }
+    m
+}
+
+fn list_geometry(
+    title: String,
+    footer: String,
+    items: Vec<ListItem>,
+    mode: ListMode,
+    font: *mut c_void,
+    sw: i32,
+    sh: i32,
+) -> ListView {
+    let head_h = 24;
+    let row_h = 26;
+    let foot_h = 18;
+    let w = (sw - 12).max(120);
+    let max_rows = ((sh - 20 - head_h - foot_h - 4) / row_h).max(1) as usize;
+    let visible = max_rows.min(items.len().max(1));
+    let h = head_h + visible as i32 * row_h + foot_h + 4;
+    let x = ((sw - w) / 2).max(4);
+    let y = ((sh - h) / 2).max(4);
+    ListView {
+        x,
+        y,
+        w,
+        h,
+        title: fit_text(font, &title, w - 20),
+        footer,
+        items,
+        scroll: 0,
+        visible,
+        sel: 0,
+        hover: None,
+        row_h,
+        head_h,
+        foot_h,
+        mode,
+    }
+}
+
+fn list_hit(lv: &ListView, mx: i32, my: i32) -> Option<usize> {
+    if mx < lv.x || mx > lv.x + lv.w || my < lv.y || my > lv.y + lv.h {
+        return None;
+    }
+    let top = lv.y + lv.head_h;
+    let bottom = top + lv.visible as i32 * lv.row_h;
+    if my < top || my >= bottom {
+        return None;
+    }
+    let row = ((my - top) / lv.row_h) as usize;
+    let idx = lv.scroll + row;
+    if idx < lv.items.len() {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+fn list_scroll_to(lv: &mut ListView, idx: usize) {
+    if lv.visible == 0 {
+        return;
+    }
+    if idx < lv.scroll {
+        lv.scroll = idx;
+    }
+    if idx >= lv.scroll + lv.visible {
+        lv.scroll = idx + 1 - lv.visible;
+    }
+    let max_scroll = lv.items.len().saturating_sub(lv.visible);
+    if lv.scroll > max_scroll {
+        lv.scroll = max_scroll;
+    }
+}
+
+fn list_apps(items: &[Item], font: *mut c_void, sw: i32, sh: i32) -> ListView {
     let existing: HashSet<&str> = items.iter().map(|i| i.key.as_str()).collect();
     let mut apps: Vec<(String, String, String)> = Vec::new();
     if let Ok(rd) = fs::read_dir("/usr/share/kos/apps") {
@@ -1044,9 +1429,9 @@ fn open_add_menu(items: &[Item], mx: i32, my: i32, font: *mut c_void, sw: i32, s
         }
     }
     apps.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut entries: Vec<Entry> = apps
+    let mut entries: Vec<ListItem> = apps
         .into_iter()
-        .map(|(name, id, icon)| Entry {
+        .map(|(name, id, icon)| ListItem {
             label: name,
             icon: Some(icon),
             action: Action::AddApp(id),
@@ -1054,20 +1439,123 @@ fn open_add_menu(items: &[Item], mx: i32, my: i32, font: *mut c_void, sw: i32, s
         })
         .collect();
     if entries.is_empty() {
-        entries.push(Entry {
+        entries.push(ListItem {
             label: "Все программы уже на столе".to_string(),
             icon: None,
-            action: Action::Reset,
+            action: Action::None,
             enabled: false,
         });
     }
-    entries.push(Entry {
-        label: "Сбросить ярлыки".to_string(),
-        icon: Some("settings".to_string()),
-        action: Action::Reset,
-        enabled: true,
-    });
-    make_menu("Добавить на стол".to_string(), entries, mx, my, font, sw, sh)
+    list_geometry(
+        "Добавить приложение".to_string(),
+        "↑↓ / колесо — выбор · Enter — добавить · Esc — назад".to_string(),
+        entries,
+        ListMode::Apps,
+        font,
+        sw,
+        sh,
+    )
+}
+
+fn parent_dir(path: &str) -> String {
+    let p = path.trim_end_matches('/');
+    if p.is_empty() {
+        return "/".to_string();
+    }
+    match p.rsplit_once('/') {
+        Some(("", _)) => "/".to_string(),
+        Some((parent, _)) if !parent.is_empty() => parent.to_string(),
+        _ => "/".to_string(),
+    }
+}
+
+fn list_dir(path: &str, for_folder: bool, font: *mut c_void, sw: i32, sh: i32) -> ListView {
+    let cur = if path.is_empty() { "/" } else { path };
+    let mut entries: Vec<ListItem> = Vec::new();
+    if for_folder {
+        entries.push(ListItem {
+            label: "Выбрать эту папку".to_string(),
+            icon: Some("folder".to_string()),
+            action: Action::PickDir(cur.to_string()),
+            enabled: true,
+        });
+    }
+    if cur != "/" {
+        entries.push(ListItem {
+            label: ".. (наверх)".to_string(),
+            icon: Some("folder".to_string()),
+            action: Action::NavDir(parent_dir(cur)),
+            enabled: true,
+        });
+    }
+    let mut dirs: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(rd) = fs::read_dir(cur) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let ft = match ent.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let is_dir = ft.is_dir()
+                || (ft.is_symlink()
+                    && fs::metadata(ent.path()).map(|m| m.is_dir()).unwrap_or(false));
+            if is_dir {
+                dirs.push(name);
+            } else if !for_folder && ft.is_file() {
+                files.push(name);
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let join = |name: &str| -> String {
+        if cur == "/" {
+            format!("/{}", name)
+        } else {
+            format!("{}/{}", cur.trim_end_matches('/'), name)
+        }
+    };
+    for d in dirs {
+        let p = join(&d);
+        entries.push(ListItem {
+            label: d,
+            icon: Some("folder".to_string()),
+            action: Action::NavDir(p),
+            enabled: true,
+        });
+    }
+    if !for_folder {
+        for f in files {
+            let p = join(&f);
+            let icon = file_icon(&f).to_string();
+            entries.push(ListItem {
+                label: f,
+                icon: Some(icon),
+                action: Action::PickFile(p),
+                enabled: true,
+            });
+        }
+    }
+    let title = if for_folder {
+        format!("Папка: {}", cur)
+    } else {
+        format!("Файл: {}", cur)
+    };
+    let footer = if for_folder {
+        "↑↓ / колесо — выбор · Enter — открыть/выбрать · Esc — назад".to_string()
+    } else {
+        "↑↓ / колесо — выбор · Enter — выбрать файл · Esc — назад".to_string()
+    };
+    let mode = if for_folder {
+        ListMode::Folder(cur.to_string())
+    } else {
+        ListMode::File(cur.to_string())
+    };
+    list_geometry(title, footer, entries, mode, font, sw, sh)
 }
 
 // --- рисование ----------------------------------------------------------------
@@ -1226,28 +1714,53 @@ fn wrap_label(name: &str) -> Vec<String> {
 
 fn draw_item(
     renderer: *mut c_void,
-    fonts: &Fonts,
+    label_font: *mut c_void,
     icons: &mut Icons,
     t: &Theme,
+    layout: &Layout,
     it: &Item,
     selected: bool,
     hovered: bool,
 ) {
     if selected || hovered {
-        fill(renderer, it.x - 2, it.y - 2, CELL_W + 4, CELL_H + 4, t.panel, 130);
+        fill(
+            renderer,
+            it.x - 2,
+            it.y - 2,
+            layout.cell_w + 4,
+            layout.cell_h + 4,
+            if selected { t.panel_alt } else { t.panel },
+            if selected { 235 } else { 170 },
+        );
         let c = if selected { t.accent } else { t.border_hi };
-        frame(renderer, it.x - 2, it.y - 2, CELL_W + 4, CELL_H + 4, c, 220, 2);
+        frame(
+            renderer,
+            it.x - 2,
+            it.y - 2,
+            layout.cell_w + 4,
+            layout.cell_h + 4,
+            c,
+            235,
+            2,
+        );
     }
-    let icon_path = icon_png("48", &it.icon);
-    icons.draw(renderer, &icon_path, it.x + (CELL_W - ICON) / 2, it.y, ICON);
+    let icon_dir = if layout.icon <= 48 { "48" } else { "64" };
+    let icon_path = icon_png(icon_dir, &it.icon);
+    icons.draw(
+        renderer,
+        &icon_path,
+        it.x + (layout.cell_w - layout.icon) / 2,
+        it.y + 4,
+        layout.icon,
+    );
     let lines = wrap_label(&it.name);
     for (i, line) in lines.iter().enumerate() {
         draw_text_centered(
             renderer,
-            fonts.f20,
+            label_font,
             line,
-            it.x + CELL_W / 2,
-            it.y + 54 + i as i32 * 20,
+            it.x + layout.cell_w / 2,
+            it.y + layout.label_dy + i as i32 * layout.line_h,
             t.text_bright,
             Some(t.bg_deep),
         );
@@ -1262,7 +1775,15 @@ fn draw_menu(
     m: &Menu,
 ) {
     draw_panel(renderer, m.x, m.y, m.w, m.h, t);
-    draw_text(renderer, fonts.f20, &m.title, m.x + 12, m.y + 5, t.accent2, None);
+    draw_text(
+        renderer,
+        fonts.f20,
+        &fit_text(fonts.f20, &m.title, m.w - 24),
+        m.x + 12,
+        m.y + 4,
+        t.accent2,
+        None,
+    );
     fill(renderer, m.x + 6, m.y + m.head_h - 5, m.w - 12, 2, t.border, 255);
     for (i, e) in m.entries.iter().enumerate() {
         let ry = m.y + m.head_h + i as i32 * m.row_h;
@@ -1272,14 +1793,157 @@ fn draw_menu(
         }
         let tx = if let Some(icon) = &e.icon {
             let path = icon_png("24", icon);
-            icons.draw(renderer, &path, m.x + 10, ry + 2, 24);
+            icons.draw(renderer, &path, m.x + 10, ry + 1, 24);
             m.x + 42
         } else {
             m.x + 12
         };
         let col = if e.enabled { t.text } else { t.dim };
-        draw_text(renderer, fonts.f20, &e.label, tx, ry + 4, col, None);
+        let label = fit_text(fonts.f20, &e.label, m.x + m.w - 14 - tx);
+        draw_text(renderer, fonts.f20, &label, tx, ry + 3, col, None);
     }
+}
+
+fn draw_list(
+    renderer: *mut c_void,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    t: &Theme,
+    lv: &ListView,
+) {
+    draw_panel(renderer, lv.x, lv.y, lv.w, lv.h, t);
+    draw_text(renderer, fonts.f20, &lv.title, lv.x + 12, lv.y + 3, t.accent2, None);
+    fill(renderer, lv.x + 6, lv.y + lv.head_h - 5, lv.w - 12, 2, t.border, 255);
+    let top = lv.y + lv.head_h;
+    let bottom = top + lv.visible as i32 * lv.row_h;
+    for row in 0..lv.visible {
+        let idx = lv.scroll + row;
+        let Some(it) = lv.items.get(idx) else { break };
+        let ry = top + row as i32 * lv.row_h;
+        let is_sel = idx == lv.sel && it.enabled;
+        let is_hover = lv.hover == Some(idx) && it.enabled;
+        if is_sel || is_hover {
+            fill(renderer, lv.x + 4, ry, lv.w - 8, lv.row_h - 2, t.panel_alt, 255);
+            frame(
+                renderer,
+                lv.x + 4,
+                ry,
+                lv.w - 8,
+                lv.row_h - 2,
+                if is_sel { t.accent } else { t.border_hi },
+                255,
+                1,
+            );
+        }
+        let tx = if let Some(icon) = &it.icon {
+            let path = icon_png("24", icon);
+            icons.draw(renderer, &path, lv.x + 10, ry + 1, 24);
+            lv.x + 42
+        } else {
+            lv.x + 12
+        };
+        let col = if it.enabled { t.text } else { t.dim };
+        let label = fit_text(fonts.f20, &it.label, lv.x + lv.w - 10 - tx);
+        draw_text(renderer, fonts.f20, &label, tx, ry + 3, col, None);
+    }
+    let more = if lv.items.len() > lv.visible {
+        format!("  {}–{} из {}", lv.scroll + 1, (lv.scroll + lv.visible).min(lv.items.len()), lv.items.len())
+    } else {
+        String::new()
+    };
+    let foot = format!("{}{}", lv.footer, more);
+    draw_text(
+        renderer,
+        fonts.f20,
+        &fit_text(fonts.f20, &foot, lv.w - 20),
+        lv.x + 12,
+        bottom + 1,
+        t.muted,
+        None,
+    );
+    let _ = lv.h;
+}
+
+fn draw_overlay(
+    renderer: *mut c_void,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    t: &Theme,
+    overlay: Option<&Overlay>,
+) {
+    match overlay {
+        Some(Overlay::Menu(m)) => draw_menu(renderer, fonts, icons, t, m),
+        Some(Overlay::List(lv)) => draw_list(renderer, fonts, icons, t, lv),
+        None => {}
+    }
+}
+
+fn draw_shortcuts(
+    renderer: *mut c_void,
+    label_font: *mut c_void,
+    fonts: &Fonts,
+    icons: &mut Icons,
+    t: &Theme,
+    layout: &Layout,
+    items: &[Item],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    drag_idx: Option<usize>,
+    overlay: Option<&Overlay>,
+) {
+    for (i, it) in items.iter().enumerate() {
+        if drag_idx == Some(i) {
+            continue;
+        }
+        draw_item(
+            renderer,
+            label_font,
+            icons,
+            t,
+            layout,
+            it,
+            selected == Some(i),
+            hovered == Some(i),
+        );
+    }
+    if let Some(i) = drag_idx {
+        if let Some(it) = items.get(i) {
+            draw_item(renderer, label_font, icons, t, layout, it, true, true);
+        }
+    }
+    draw_overlay(renderer, fonts, icons, t, overlay);
+}
+
+// Лёгкий режим «полоса ярлыков»: окно 537x190 (BAND_W x BAND_H) в пустой
+// верхней части колонки 1:home. Фон — вырезка из актуальных обоев, чтобы
+// полоса не отличалась от wbg; ниже и правее остаются чашка, часы-светило,
+// карточки и док.
+fn draw_band(
+    renderer: *mut c_void,
+    bw: i32,
+    bh: i32,
+    fonts: &Fonts,
+    t: &Theme,
+    wallpaper: &Wallpaper,
+    icons: &mut Icons,
+    items: &[Item],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    drag_idx: Option<usize>,
+    overlay: Option<&Overlay>,
+) {
+    set_color(renderer, t.bg, 255);
+    unsafe {
+        SDL_RenderClear(renderer);
+    }
+    fill(renderer, 0, 0, bw, bh, t.bg_deep, 255);
+    let wallpaper_ok = wallpaper.draw_region(renderer, BAND_X, BAND_Y, bw, bh);
+    if !wallpaper_ok {
+        fill(renderer, 0, 0, BAND_W, BAND_H, t.bg_deep, 255);
+    }
+    draw_shortcuts(
+        renderer, fonts.f14, fonts, icons, t, &BAND_LAYOUT, items, selected, hovered, drag_idx, overlay,
+    );
 }
 
 fn draw_all(
@@ -1296,7 +1960,7 @@ fn draw_all(
     selected: Option<usize>,
     hovered: Option<usize>,
     drag_idx: Option<usize>,
-    menu: Option<&Menu>,
+    overlay: Option<&Overlay>,
 ) {
     set_color(renderer, t.bg, 255);
     unsafe {
@@ -1382,29 +2046,19 @@ fn draw_all(
     draw_text(renderer, fonts.f20, &format!("Занято: {}%", pct), fx + 14, sy + 124, t.muted, None);
 
     // Ярлыки рабочего стола.
-    for (i, it) in items.iter().enumerate() {
-        if drag_idx == Some(i) {
-            continue;
-        }
-        draw_item(
-            renderer,
-            fonts,
-            icons,
-            t,
-            it,
-            selected == Some(i),
-            hovered == Some(i),
-        );
-    }
-    if let Some(i) = drag_idx {
-        if let Some(it) = items.get(i) {
-            draw_item(renderer, fonts, icons, t, it, true, true);
-        }
-    }
-
-    if let Some(m) = menu {
-        draw_menu(renderer, fonts, icons, t, m);
-    }
+    draw_shortcuts(
+        renderer,
+        fonts.f20,
+        fonts,
+        icons,
+        t,
+        &FULL_LAYOUT,
+        items,
+        selected,
+        hovered,
+        drag_idx,
+        overlay,
+    );
 }
 
 // --- действия -----------------------------------------------------------------
@@ -1441,24 +2095,48 @@ fn run_action(action: Action, children: &mut Vec<std::process::Child>) {
         }
         Action::Remove(key) => {
             let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
                 .args(["remove", "desktop", &key])
                 .status();
         }
         Action::AddApp(id) => {
             let key = format!("app:{}", id);
             let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
+                .args(["add", "desktop", &key])
+                .status();
+        }
+        Action::PickDir(path) => {
+            let key = format!("dir:{}", path);
+            let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
+                .args(["add", "desktop", &key])
+                .status();
+        }
+        Action::PickFile(path) => {
+            let key = format!("file:{}", path);
+            let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
                 .args(["add", "desktop", &key])
                 .status();
         }
         Action::Reset => {
-            let _ = Command::new("/usr/bin/kos-shortcuts").arg("reset").status();
+            let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
+                .arg("reset")
+                .status();
         }
+        Action::None
+        | Action::OpenAppChooser
+        | Action::OpenFolderPicker
+        | Action::OpenFilePicker
+        | Action::NavDir(_) => {}
     }
 }
 
-fn hit_item(items: &[Item], mx: i32, my: i32) -> Option<usize> {
+fn hit_item(items: &[Item], layout: &Layout, mx: i32, my: i32) -> Option<usize> {
     for (i, it) in items.iter().enumerate().rev() {
-        if mx >= it.x && mx <= it.x + CELL_W && my >= it.y && my <= it.y + CELL_H {
+        if mx >= it.x && mx <= it.x + layout.cell_w && my >= it.y && my <= it.y + layout.cell_h {
             return Some(i);
         }
     }
@@ -1528,12 +2206,109 @@ impl Drop for RendererGuard {
     }
 }
 
-fn main() {
-    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
-        println!("kos-desktop — пиксельный рабочий стол kOS (SDL2)");
-        println!("Управление: ЛКМ — выбрать/перетащить, двойной клик — открыть, ПКМ — меню, Esc — снять выделение");
+const LIST_POP_H: i32 = 560;
+
+fn overlay_close(
+    overlay: &mut Option<Overlay>,
+    window: *mut c_void,
+    band_mode: bool,
+    sw: &mut i32,
+    sh: &mut i32,
+) {
+    *overlay = None;
+    if band_mode {
+        unsafe {
+            SDL_SetWindowSize(window, BAND_W, BAND_H);
+        }
+        *sw = BAND_W;
+        *sh = BAND_H;
+    }
+}
+
+fn overlay_open_list(
+    overlay: &mut Option<Overlay>,
+    lv: ListView,
+    window: *mut c_void,
+    band_mode: bool,
+    sw: &mut i32,
+    sh: &mut i32,
+) {
+    *overlay = Some(Overlay::List(lv));
+    if band_mode {
+        unsafe {
+            SDL_SetWindowSize(window, BAND_W, LIST_POP_H);
+        }
+        *sw = BAND_W;
+        *sh = LIST_POP_H;
+    }
+}
+
+fn list_dims(band_mode: bool, sw: i32, sh: i32) -> (i32, i32) {
+    if band_mode {
+        (BAND_W, LIST_POP_H)
+    } else {
+        (sw, sh)
+    }
+}
+
+fn open_chooser(action: &Action, items: &[Item], fonts: &Fonts, w: i32, h: i32) -> Option<ListView> {
+    match action {
+        Action::OpenAppChooser => Some(list_apps(items, fonts.f20, w, h)),
+        Action::OpenFolderPicker => Some(list_dir("/", true, fonts.f20, w, h)),
+        Action::OpenFilePicker => Some(list_dir("/", false, fonts.f20, w, h)),
+        _ => None,
+    }
+}
+
+fn activate_list_item(
+    overlay: &mut Option<Overlay>,
+    idx: usize,
+    children: &mut Vec<std::process::Child>,
+    fonts: &Fonts,
+    sw: i32,
+    sh: i32,
+) {
+    let (mode, action, enabled) = match overlay.as_ref() {
+        Some(Overlay::List(lv)) => match lv.items.get(idx) {
+            Some(it) => (lv.mode.clone(), it.action.clone(), it.enabled),
+            None => return,
+        },
+        _ => return,
+    };
+    if !enabled {
         return;
     }
+    match action {
+        Action::NavDir(path) => {
+            let for_folder = matches!(mode, ListMode::Folder(_));
+            let next = list_dir(&path, for_folder, fonts.f20, sw, sh);
+            *overlay = Some(Overlay::List(next));
+        }
+        Action::None
+        | Action::OpenAppChooser
+        | Action::OpenFolderPicker
+        | Action::OpenFilePicker => {}
+        other => {
+            run_action(other, children);
+            *overlay = None;
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-desktop — пиксельный рабочий стол kOS (SDL2)");
+        println!("  kos-desktop           полный стол: обои, чашка, карточки, ярлыки");
+        println!("  kos-desktop --band    полоса ярлыков 537x190 поверх обоев wbg");
+        println!("Управление: ЛКМ — выбрать/перетащить, двойной клик — открыть, ПКМ — меню,");
+        println!("Enter — открыть, Delete — убрать, стрелки — выбор, Esc — снять выделение");
+        return;
+    }
+    let band_mode = args.iter().skip(1).any(|a| a == "--band")
+        || std::env::var("KOS_DESKTOP_MODE")
+            .map(|v| v.trim() == "band")
+            .unwrap_or(false);
     if std::env::var_os("SDL_VIDEODRIVER").is_none()
         && std::env::var_os("WAYLAND_DISPLAY").is_some()
     {
@@ -1564,17 +2339,18 @@ fn main() {
     let _img = ImgGuard { inited: img_inited };
     let fonts = Fonts::open();
 
-    let title = match CString::new("kOS Desktop") {
+    let title = match CString::new(if band_mode { "kOS Shortcuts" } else { "kOS Desktop" }) {
         Ok(c) => c,
         Err(_) => return,
     };
+    let (win_w, win_h) = if band_mode { (BAND_W, BAND_H) } else { (1280, 800) };
     let window = unsafe {
         SDL_CreateWindow(
             title.as_ptr(),
             SDL_WINDOWPOS_UNDEFINED,
             SDL_WINDOWPOS_UNDEFINED,
-            1280,
-            800,
+            win_w,
+            win_h,
             SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE,
         )
     };
@@ -1593,18 +2369,19 @@ fn main() {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     }
 
-    let mut sw = 1280;
-    let mut sh = 800;
+    let mut sw = win_w;
+    let mut sh = win_h;
     unsafe {
         SDL_GetWindowSize(window, &mut sw, &mut sh);
     }
     if sw <= 0 || sh <= 0 {
-        sw = 1280;
-        sh = 800;
+        sw = win_w;
+        sh = win_h;
     }
+    let layout = if band_mode { BAND_LAYOUT } else { FULL_LAYOUT };
 
     let mut theme = load_theme();
-    let mut items = load_items();
+    let mut items = load_items_layout(&layout);
     let mut info = read_info();
     let mut ip = "offline".to_string();
     let mut ip_rx: Option<Receiver<String>> = Some(spawn_ip_refresh());
@@ -1616,11 +2393,21 @@ fn main() {
     let mut hovered: Option<usize> = None;
     let mut drag: Option<Drag> = None;
     let mut last_click: Option<(usize, u32)> = None;
-    let mut menu: Option<Menu> = None;
+    let mut overlay: Option<Overlay> = None;
     let mut dirty = true;
     let mut running = true;
     let mut children: Vec<std::process::Child> = Vec::new();
-    clamp_items(&mut items, sw, sh);
+    let work = |sw: i32, sh: i32| -> (i32, i32) {
+        if band_mode {
+            (BAND_W, BAND_H)
+        } else {
+            (sw, sh)
+        }
+    };
+    {
+        let (cw, ch) = work(sw, sh);
+        clamp_items_layout(&mut items, &layout, cw, ch);
+    }
 
     let watch_paths = [
         "/run/kos/theme.env",
@@ -1629,6 +2416,8 @@ fn main() {
         "/etc/kos/shortcuts.conf",
         "/persist/kos-desktop.conf",
         "/run/kos/kos-desktop.conf",
+        "/persist/kos-desktop-band.conf",
+        "/run/kos/kos-desktop-band.conf",
         "/run/kos/doom",
         "/persist/doom",
         "/run/kos/solitaire",
@@ -1638,6 +2427,11 @@ fn main() {
     let mut last_watch = Instant::now();
     let mut last_info = Instant::now();
     let mut last_ip = Instant::now();
+
+    let reload_items = |items: &mut Vec<Item>, layout: &Layout, cw: i32, ch: i32| {
+        *items = load_items_layout(layout);
+        clamp_items_layout(items, layout, cw, ch);
+    };
 
     while running {
         let mut ev = EventBuf([0; 64]);
@@ -1649,20 +2443,22 @@ fn main() {
                     SDL_WINDOWEVENT => {
                         SDL_GetWindowSize(window, &mut sw, &mut sh);
                         if sw <= 0 || sh <= 0 {
-                            sw = 1280;
-                            sh = 800;
+                            sw = win_w;
+                            sh = win_h;
                         }
-                        clamp_items(&mut items, sw, sh);
+                        let (cw, ch) = work(sw, sh);
+                        clamp_items_layout(&mut items, &layout, cw, ch);
                         dirty = true;
                     }
                     SDL_MOUSEMOTION => {
                         let mx = buf_i32(&ev.0, 20);
                         let my = buf_i32(&ev.0, 24);
                         if let Some(d) = drag.as_mut() {
-                            let min_x = SIDEBAR_W + 4;
-                            let max_x = (sw - CELL_W - 4).max(min_x);
-                            let min_y = TOP_H + 4;
-                            let max_y = (sh - BOTTOM_H - CELL_H - 4).max(min_y);
+                            let (cw, ch) = work(sw, sh);
+                            let min_x = layout.min_x;
+                            let max_x = (cw - layout.cell_w - layout.margin_r).max(min_x);
+                            let min_y = layout.min_y;
+                            let max_y = (ch - layout.cell_h - layout.margin_b).max(min_y);
                             let nx = (mx - d.off_x).clamp(min_x, max_x);
                             let ny = (my - d.off_y).clamp(min_y, max_y);
                             if let Some(it) = items.get_mut(d.idx) {
@@ -1675,16 +2471,39 @@ fn main() {
                                     dirty = true;
                                 }
                             }
+                        } else if let Some(ov) = overlay.as_mut() {
+                            let h = match ov {
+                                Overlay::Menu(m) => menu_hit(m, mx, my),
+                                Overlay::List(lv) => list_hit(lv, mx, my),
+                            };
+                            let changed = match ov {
+                                Overlay::Menu(m) => m.hover != h,
+                                Overlay::List(lv) => lv.hover != h,
+                            };
+                            if changed {
+                                match ov {
+                                    Overlay::Menu(m) => m.hover = h,
+                                    Overlay::List(lv) => lv.hover = h,
+                                }
+                                dirty = true;
+                            }
                         } else {
-                            let hit = hit_item(&items, mx, my);
+                            let hit = hit_item(&items, &layout, mx, my);
                             if hit != hovered {
                                 hovered = hit;
                                 dirty = true;
                             }
-                            if let Some(m) = menu.as_mut() {
-                                let h = menu_hit(m, mx, my);
-                                if h != m.hover {
-                                    m.hover = h;
+                        }
+                    }
+                    SDL_MOUSEWHEEL => {
+                        let dy = buf_i32(&ev.0, 20);
+                        if let Some(Overlay::List(lv)) = overlay.as_mut() {
+                            if !lv.items.is_empty() && dy != 0 {
+                                let n = lv.items.len() as i32;
+                                let ns = (lv.sel as i32 + dy).clamp(0, n - 1) as usize;
+                                if ns != lv.sel {
+                                    lv.sel = ns;
+                                    list_scroll_to(lv, ns);
                                     dirty = true;
                                 }
                             }
@@ -1695,16 +2514,70 @@ fn main() {
                         let mx = buf_i32(&ev.0, 20);
                         let my = buf_i32(&ev.0, 24);
                         if button == 1 {
-                            if let Some(m) = menu.take() {
-                                if let Some(idx) = menu_hit(&m, mx, my) {
-                                    let action = m.entries[idx].action.clone();
-                                    run_action(action, &mut children);
-                                    items = load_items();
-                                    clamp_items(&mut items, sw, sh);
-                                    selected = None;
+                            if let Some(mut ov) = overlay.take() {
+                                match &mut ov {
+                                    Overlay::Menu(m) => {
+                                        if let Some(idx) = menu_hit(m, mx, my) {
+                                            let action = m.entries[idx].action.clone();
+                                            overlay = None;
+                                            if band_mode {
+                                                unsafe {
+                                                    SDL_SetWindowSize(window, BAND_W, BAND_H);
+                                                }
+                                                sw = BAND_W;
+                                                sh = BAND_H;
+                                            }
+                                            let (lw, lh) = list_dims(band_mode, sw, sh);
+                                            match open_chooser(&action, &items, &fonts, lw, lh) {
+                                                Some(lv) => {
+                                                    overlay_open_list(&mut overlay, lv, window, band_mode, &mut sw, &mut sh);
+                                                }
+                                                None => run_action(action, &mut children),
+                                            }
+                                            let (cw, ch) = work(sw, sh);
+                                            reload_items(&mut items, &layout, cw, ch);
+                                            selected = None;
+                                        } else if mx < m.x
+                                            || mx > m.x + m.w
+                                            || my < m.y
+                                            || my > m.y + m.h
+                                        {
+                                            overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
+                                        } else {
+                                            overlay = Some(ov);
+                                        }
+                                    }
+                                    Overlay::List(lv) => {
+                                        let hit = list_hit(lv, mx, my);
+                                        let outside = mx < lv.x
+                                            || mx > lv.x + lv.w
+                                            || my < lv.y
+                                            || my > lv.y + lv.h;
+                                        if let Some(idx) = hit {
+                                            lv.sel = idx;
+                                            overlay = Some(ov);
+                                            let (cw, ch) = list_dims(band_mode, sw, sh);
+                                            activate_list_item(&mut overlay, idx, &mut children, &fonts, cw, ch);
+                                            if overlay.is_none() {
+                                                if band_mode {
+                                                    unsafe {
+                                                        SDL_SetWindowSize(window, BAND_W, BAND_H);
+                                                    }
+                                                    sw = BAND_W;
+                                                    sh = BAND_H;
+                                                }
+                                                let (cw, ch) = work(sw, sh);
+                                                reload_items(&mut items, &layout, cw, ch);
+                                            }
+                                        } else if outside {
+                                            overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
+                                        } else {
+                                            overlay = Some(ov);
+                                        }
+                                    }
                                 }
                                 dirty = true;
-                            } else if let Some(idx) = hit_item(&items, mx, my) {
+                            } else if let Some(idx) = hit_item(&items, &layout, mx, my) {
                                 let now = SDL_GetTicks();
                                 let mut dbl = false;
                                 if let Some((li, t0)) = last_click {
@@ -1738,15 +2611,24 @@ fn main() {
                                 dirty = true;
                             }
                         } else if button == 3 {
-                            if menu.is_some() {
-                                menu = None;
+                            if overlay.is_some() {
+                                overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
                                 dirty = true;
-                            } else if let Some(idx) = hit_item(&items, mx, my) {
-                                menu = Some(open_item_menu(&items[idx], mx, my, fonts.f20, sw, sh));
+                            } else if let Some(idx) = hit_item(&items, &layout, mx, my) {
                                 selected = Some(idx);
+                                let max_w = if band_mode { BAND_W } else { sw };
+                                let max_h = if band_mode { BAND_H } else { sh };
+                                let m = open_item_menu(&items[idx], mx, my, fonts.f20, max_w, max_h);
+                                let m = if band_mode { place_in_band(m) } else { m };
+                                overlay = Some(Overlay::Menu(m));
                                 dirty = true;
                             } else {
-                                menu = Some(open_add_menu(&items, mx, my, fonts.f20, sw, sh));
+                                selected = None;
+                                let max_w = if band_mode { BAND_W } else { sw };
+                                let max_h = if band_mode { BAND_H } else { sh };
+                                let m = open_empty_menu(mx, my, fonts.f20, max_w, max_h);
+                                let m = if band_mode { place_in_band(m) } else { m };
+                                overlay = Some(Overlay::Menu(m));
                                 dirty = true;
                             }
                         }
@@ -1756,7 +2638,7 @@ fn main() {
                         if button == 1 {
                             if let Some(d) = drag.take() {
                                 if d.moved {
-                                    save_positions(&items);
+                                    save_positions(&items, band_mode);
                                 }
                                 dirty = true;
                             }
@@ -1764,8 +2646,106 @@ fn main() {
                     }
                     SDL_KEYDOWN => {
                         let sym = buf_i32(&ev.0, 20);
-                        if sym == SDLK_ESCAPE {
-                            menu = None;
+                        if let Some(mut ov) = overlay.take() {
+                            match &mut ov {
+                                Overlay::Menu(m) => {
+                                    if sym == SDLK_ESCAPE {
+                                        overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
+                                    } else if sym == SDLK_RETURN && m.hover.is_some() {
+                                        if let Some(idx) = m.hover {
+                                            let action = m.entries[idx].action.clone();
+                                            overlay = None;
+                                            if band_mode {
+                                                unsafe {
+                                                    SDL_SetWindowSize(window, BAND_W, BAND_H);
+                                                }
+                                                sw = BAND_W;
+                                                sh = BAND_H;
+                                            }
+                                            let (lw, lh) = list_dims(band_mode, sw, sh);
+                                            match open_chooser(&action, &items, &fonts, lw, lh) {
+                                                Some(lv) => {
+                                                    overlay_open_list(&mut overlay, lv, window, band_mode, &mut sw, &mut sh);
+                                                }
+                                                None => run_action(action, &mut children),
+                                            }
+                                            let (cw, ch) = work(sw, sh);
+                                            reload_items(&mut items, &layout, cw, ch);
+                                            selected = None;
+                                        }
+                                    } else if sym == SDLK_DOWN || sym == SDLK_UP {
+                                        let n = m.entries.len();
+                                        if n > 0 {
+                                            let cur = m.hover.unwrap_or(if sym == SDLK_UP { 0 } else { n - 1 });
+                                            let step: i32 = if sym == SDLK_DOWN { 1 } else { -1 };
+                                            let mut i = cur as i32;
+                                            for _ in 0..n {
+                                                i = (i + step).rem_euclid(n as i32);
+                                                if m.entries[i as usize].enabled {
+                                                    break;
+                                                }
+                                            }
+                                            m.hover = Some(i as usize);
+                                        }
+                                        overlay = Some(ov);
+                                    } else {
+                                        overlay = Some(ov);
+                                    }
+                                }
+                                Overlay::List(lv) => {
+                                    if sym == SDLK_ESCAPE || sym == SDLK_BACKSPACE {
+                                        let parent_opt = match &lv.mode {
+                                            ListMode::Folder(p) if p != "/" => Some((parent_dir(p), true)),
+                                            ListMode::File(p) if p != "/" => Some((parent_dir(p), false)),
+                                            _ => None,
+                                        };
+                                        match parent_opt {
+                                            Some((p, for_folder)) => {
+                                                let (cw, ch) = work(sw, sh);
+                                                let next = list_dir(&p, for_folder, fonts.f20, cw, ch);
+                                                overlay = Some(Overlay::List(next));
+                                            }
+                                            None => {
+                                                overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
+                                            }
+                                        }
+                                    } else if sym == SDLK_RETURN && !lv.items.is_empty() {
+                                        let idx = lv.sel;
+                                        overlay = Some(ov);
+                                        let (cw, ch) = list_dims(band_mode, sw, sh);
+                                        activate_list_item(&mut overlay, idx, &mut children, &fonts, cw, ch);
+                                        if overlay.is_none() {
+                                            if band_mode {
+                                                unsafe {
+                                                    SDL_SetWindowSize(window, BAND_W, BAND_H);
+                                                }
+                                                sw = BAND_W;
+                                                sh = BAND_H;
+                                            }
+                                            let (cw, ch) = work(sw, sh);
+                                            reload_items(&mut items, &layout, cw, ch);
+                                        }
+                                    } else {
+                                        if !lv.items.is_empty() {
+                                            let n = lv.items.len() as i32;
+                                            let page = lv.visible.max(1) as i32;
+                                            match sym {
+                                                SDLK_DOWN => lv.sel = ((lv.sel as i32) + 1).min(n - 1) as usize,
+                                                SDLK_UP => lv.sel = ((lv.sel as i32) - 1).max(0) as usize,
+                                                SDLK_PAGEDOWN => lv.sel = ((lv.sel as i32) + page).min(n - 1) as usize,
+                                                SDLK_PAGEUP => lv.sel = ((lv.sel as i32) - page).max(0) as usize,
+                                                SDLK_HOME => lv.sel = 0,
+                                                SDLK_END => lv.sel = (n - 1) as usize,
+                                                _ => {}
+                                            }
+                                            list_scroll_to(lv, lv.sel);
+                                        }
+                                        overlay = Some(ov);
+                                    }
+                                }
+                            }
+                            dirty = true;
+                        } else if sym == SDLK_ESCAPE {
                             drag = None;
                             selected = None;
                             dirty = true;
@@ -1777,6 +2757,34 @@ fn main() {
                                         children.push(c);
                                     }
                                 }
+                            }
+                        } else if sym == SDLK_DELETE || sym == SDLK_BACKSPACE {
+                            if let Some(i) = selected {
+                                if let Some(it) = items.get(i) {
+                                    let key = it.key.clone();
+                                    run_action(Action::Remove(key), &mut children);
+                                    let (cw, ch) = work(sw, sh);
+                                    reload_items(&mut items, &layout, cw, ch);
+                                    selected = None;
+                                    hovered = None;
+                                    dirty = true;
+                                }
+                            }
+                        } else {
+                            let step: i32 = match sym {
+                                SDLK_RIGHT => 1,
+                                SDLK_LEFT => -1,
+                                SDLK_DOWN => layout.rows.max(1),
+                                SDLK_UP => -layout.rows.max(1),
+                                _ => 0,
+                            };
+                            if step != 0 && !items.is_empty() {
+                                let n = items.len() as i32;
+                                let cur = selected.unwrap_or(0) as i32;
+                                let nx = (cur + step).clamp(0, n - 1) as usize;
+                                selected = Some(nx);
+                                hovered = None;
+                                dirty = true;
                             }
                         }
                     }
@@ -1800,8 +2808,8 @@ fn main() {
                 }
                 if drag.is_none() {
                     last_mtimes = now;
-                    items = load_items();
-                    clamp_items(&mut items, sw, sh);
+                    let (cw, ch) = work(sw, sh);
+                    reload_items(&mut items, &layout, cw, ch);
                     if let Some(sel) = selected {
                         if sel >= items.len() {
                             selected = None;
@@ -1812,7 +2820,7 @@ fn main() {
                 dirty = true;
             }
         }
-        if last_info.elapsed() > Duration::from_millis(1500) {
+        if !band_mode && last_info.elapsed() > Duration::from_millis(1500) {
             last_info = Instant::now();
             let new_info = read_info();
             let changed = new_info.hostname != info.hostname
@@ -1827,7 +2835,7 @@ fn main() {
                 dirty = true;
             }
         }
-        if last_ip.elapsed() > Duration::from_millis(10000) {
+        if !band_mode && last_ip.elapsed() > Duration::from_millis(10000) {
             last_ip = Instant::now();
             if ip_rx.is_none() {
                 ip_rx = Some(spawn_ip_refresh());
@@ -1850,22 +2858,39 @@ fn main() {
         }
 
         if dirty {
-            draw_all(
-                renderer,
-                sw,
-                sh,
-                &fonts,
-                &theme,
-                &wallpaper,
-                &mut icons,
-                &items,
-                &info,
-                &ip,
-                selected,
-                hovered,
-                drag.as_ref().map(|d| d.idx),
-                menu.as_ref(),
-            );
+            if band_mode {
+                draw_band(
+                    renderer,
+                    sw,
+                    sh,
+                    &fonts,
+                    &theme,
+                    &wallpaper,
+                    &mut icons,
+                    &items,
+                    selected,
+                    hovered,
+                    drag.as_ref().map(|d| d.idx),
+                    overlay.as_ref(),
+                );
+            } else {
+                draw_all(
+                    renderer,
+                    sw,
+                    sh,
+                    &fonts,
+                    &theme,
+                    &wallpaper,
+                    &mut icons,
+                    &items,
+                    &info,
+                    &ip,
+                    selected,
+                    hovered,
+                    drag.as_ref().map(|d| d.idx),
+                    overlay.as_ref(),
+                );
+            }
             unsafe {
                 SDL_RenderPresent(renderer);
             }
@@ -1998,11 +3023,33 @@ mod tests {
     }
 
     #[test]
+    fn band_layout_fills_two_rows_inside_the_strip() {
+        let mut items: Vec<Item> = (0..10)
+            .map(|i| {
+                let (x, y) = auto_pos_layout(i, &BAND_LAYOUT);
+                item(&format!("k{}", i), x, y)
+            })
+            .collect();
+        clamp_items_layout(&mut items, &BAND_LAYOUT, BAND_W, BAND_H);
+        for it in &items {
+            assert!(it.x >= 0 && it.x + BAND_LAYOUT.cell_w <= BAND_W, "x={}", it.x);
+            assert!(it.y >= 0 && it.y + BAND_LAYOUT.cell_h <= BAND_H, "y={}", it.y);
+        }
+        let (x0, y0) = auto_pos_layout(0, &BAND_LAYOUT);
+        let (x1, y1) = auto_pos_layout(1, &BAND_LAYOUT);
+        let (x5, y5) = auto_pos_layout(5, &BAND_LAYOUT);
+        assert_eq!(y0, y1);
+        assert!(x1 > x0);
+        assert_eq!(x5, x0);
+        assert!(y5 > y0);
+    }
+
+    #[test]
     fn hit_item_prefers_topmost_overlapping_shortcut() {
         let items = vec![item("a", 200, 100), item("b", 220, 110)];
-        assert_eq!(hit_item(&items, 205, 105), Some(0));
-        assert_eq!(hit_item(&items, 230, 120), Some(1));
-        assert_eq!(hit_item(&items, 50, 50), None);
+        assert_eq!(hit_item(&items, &FULL_LAYOUT, 205, 105), Some(0));
+        assert_eq!(hit_item(&items, &FULL_LAYOUT, 230, 120), Some(1));
+        assert_eq!(hit_item(&items, &FULL_LAYOUT, 50, 50), None);
     }
 
     #[test]

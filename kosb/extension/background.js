@@ -31,6 +31,9 @@ let currentSettings = { ...KOSB_DEFAULTS };
 const statsNotifyTimers = new Map();
 
 const CUSTOM_RULE_BASE = 10000;
+const SHIELD_ALLOW_BASE = 20000;
+const MAX_SHIELD_ALLOW_RULES = 500;
+const FP_EXCLUDE_MAX = 200;
 const FINGERPRINT_SCRIPT_ID = 'kosb-fingerprint';
 const BLOCK_RESOURCE_TYPES = [
   'sub_frame', 'stylesheet', 'script', 'image', 'font', 'object',
@@ -61,6 +64,7 @@ function pageCount(tabId) {
 }
 
 function buildStats(tabId) {
+  tabId = Number(tabId);
   const b = tabBreakdown.get(tabId) || { blocked: 0, custom: 0, https: 0, referrer: 0 };
   const network = tabId >= 0 ? (tabNetwork.get(tabId) || 0) : 0;
   const cosmetic = tabId >= 0 ? (tabCosmetic.get(tabId) || 0) : 0;
@@ -114,9 +118,12 @@ function notifyTabStats(tabId) {
 // (kOSb загружает расширение через --load-extension, так что работает).
 if (chrome.declarativeNetRequest && chrome.declarativeNetRequest.onRuleMatchedDebug) {
   chrome.declarativeNetRequest.onRuleMatchedDebug.addListener((info) => {
-    const tabId = info && info.request ? info.request.tabId : -1;
-    if (tabId == null || tabId < 0) return;
+    const tabId = info && info.request ? Number(info.request.tabId) : -1;
+    if (!Number.isFinite(tabId) || tabId < 0) return;
     const rulesetId = info.rule ? info.rule.rulesetId : '';
+    const ruleId = info.rule ? Number(info.rule.ruleId) || 0 : 0;
+    // Разрешающие правила для сайтов с выключенным щитом не считаем блокировкой.
+    if (rulesetId === '_dynamic' && ruleId >= SHIELD_ALLOW_BASE) return;
     const b = tabBreakdown.get(tabId) || { blocked: 0, custom: 0, https: 0, referrer: 0 };
 
     if (rulesetId === 'https') {
@@ -153,38 +160,121 @@ async function applyPrivacyApi(settings) {
   };
   const websites = chrome.privacy.websites;
   const network = chrome.privacy.network;
+  const services = chrome.privacy.services;
 
   // Сторонние cookie, Referer и <a ping>.
   await set(websites, 'thirdPartyCookiesAllowed', !settings.blockThirdPartyCookies);
   await set(websites, 'referrersEnabled', !settings.blockReferrer);
   await set(websites, 'hyperlinkAuditingEnabled', !settings.blockReferrer);
+  await set(websites, 'doNotTrackEnabled', true);
 
   // Privacy Sandbox: рекламные API и темы выключены всегда.
   await set(websites, 'topicsEnabled', false);
   await set(websites, 'fledgeEnabled', false);
   await set(websites, 'adMeasurementEnabled', false);
 
-  // Предзагрузка DNS/соединений и WebRTC.
+  // Предзагрузка DNS/соединений, WebRTC и телеметрия браузера.
   await set(network, 'networkPredictionEnabled', false);
-  await set(network, 'webRTCIPHandlingPolicy', settings.fingerprintProtection ? 'default_public_interface_only' : 'default');
+  await set(network, 'webRTCIPHandlingPolicy', settings.fingerprintProtection ? 'disable_non_proxied_udp' : 'default');
+  await set(network, 'webRTCNonProxiedUdpEnabled', false);
+  await set(network, 'webRTCMultipleRoutesEnabled', false);
+  await set(services, 'searchSuggestEnabled', false);
+  await set(services, 'safeBrowsingExtendedReportingEnabled', false);
+  await set(services, 'translationServiceEnabled', false);
+  await set(services, 'spellingServiceEnabled', false);
+  await set(services, 'alternateErrorPagesEnabled', false);
+  await set(services, 'hotwordSearchEnabled', false);
 }
 
-async function ensureFingerprintScript(enabled) {
+// Опасные разрешения по умолчанию запрещены (геолокация, камера, микрофон,
+// уведомления, датчики, автозапуск, платежи, буфер обмена). При выключенной
+// настройке возвращаем стандартное поведение Chromium («спрашивать»/разрешить
+// автозапуск). Неподдерживаемые в сборке типы просто пропускаем.
+async function applyContentSettings(settings) {
+  if (!chrome.contentSettings) return;
+  const block = settings.blockDangerousPermissions !== false;
+  const types = [
+    'location', 'geolocation', 'camera', 'microphone', 'notifications',
+    'autoplay', 'payment', 'clipboard', 'sensors', 'motion'
+  ];
+  for (const type of types) {
+    const api = chrome.contentSettings[type];
+    if (!api || typeof api.set !== 'function') continue;
+    const setting = block ? 'block' : (type === 'autoplay' ? 'allow' : 'ask');
+    try {
+      await kosbCall(api, 'set', {
+        primaryPattern: '<all_urls>',
+        secondaryPattern: '<all_urls>',
+        setting
+      });
+    } catch (_) {
+      try {
+        await kosbCall(api, 'set', { primaryPattern: '<all_urls>', setting });
+      } catch (_) {}
+    }
+  }
+}
+
+function hostToMatchPattern(host) {
+  const h = String(host || '').trim().toLowerCase();
+  if (!h || h.length > 253) return '';
+  if (!/^[a-z0-9.-]+$/.test(h) && !/^\[[0-9a-f:]+\]$/.test(h)) return '';
+  const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h) || h.includes(':');
+  if (isIp || !h.includes('.')) return '*://' + h + '/*';
+  return '*://*.' + h + '/*';
+}
+
+async function getSiteOverrides() {
+  const result = { shieldDisabled: [], fpDisabled: [] };
+  try {
+    const all = await kosbCall(chrome.storage.local, 'get', null);
+    for (const [key, value] of Object.entries(all || {})) {
+      if (value !== false) continue;
+      if (key.startsWith('kosb:shield:')) {
+        const host = key.slice('kosb:shield:'.length);
+        if (host) result.shieldDisabled.push(host);
+      } else if (key.startsWith('kosb:fp:')) {
+        const host = key.slice('kosb:fp:'.length);
+        if (host) result.fpDisabled.push(host);
+      }
+    }
+  } catch (_) {}
+  result.shieldDisabled = [...new Set(result.shieldDisabled)].slice(0, MAX_SHIELD_ALLOW_RULES);
+  result.fpDisabled = [...new Set(result.fpDisabled)].slice(0, FP_EXCLUDE_MAX);
+  return result;
+}
+
+async function ensureFingerprintScript(enabled, excludedHosts) {
   if (!chrome.scripting) return;
   try {
+    const excludeMatches = (excludedHosts || []).map(hostToMatchPattern).filter(Boolean);
+    const desired = {
+      js: ['fingerprint.js'],
+      matches: ['<all_urls>'],
+      excludeMatches,
+      runAt: 'document_start',
+      allFrames: true,
+      world: 'MAIN',
+      persistAcrossSessions: true
+    };
     const registered = await kosbCall(chrome.scripting, 'getRegisteredContentScripts', { ids: [FINGERPRINT_SCRIPT_ID] });
-    const exists = (registered || []).some((s) => s.id === FINGERPRINT_SCRIPT_ID);
-    if (enabled && !exists) {
-      await kosbCall(chrome.scripting, 'registerContentScripts', [{
-        id: FINGERPRINT_SCRIPT_ID,
-        js: ['fingerprint.js'],
-        matches: ['<all_urls>'],
-        runAt: 'document_start',
-        allFrames: true,
-        world: 'MAIN',
-        persistAcrossSessions: true
-      }]);
-    } else if (!enabled && exists) {
+    const existing = (registered || []).find((s) => s.id === FINGERPRINT_SCRIPT_ID);
+    if (enabled) {
+      if (!existing) {
+        await kosbCall(chrome.scripting, 'registerContentScripts', [{ id: FINGERPRINT_SCRIPT_ID, ...desired }]);
+      } else {
+        const current = (existing.excludeMatches || []).slice().sort();
+        const next = excludeMatches.slice().sort();
+        if (JSON.stringify(current) !== JSON.stringify(next) || existing.world !== 'MAIN') {
+          try {
+            await kosbCall(chrome.scripting, 'updateContentScripts', [{ id: FINGERPRINT_SCRIPT_ID, ...desired }]);
+          } catch (_) {
+            await kosbCall(chrome.scripting, 'unregisterContentScripts', { ids: [FINGERPRINT_SCRIPT_ID] });
+            await kosbCall(chrome.scripting, 'registerContentScripts', [{ id: FINGERPRINT_SCRIPT_ID, ...desired }]);
+          }
+        }
+      }
+    } else if (existing) {
       await kosbCall(chrome.scripting, 'unregisterContentScripts', { ids: [FINGERPRINT_SCRIPT_ID] });
     }
   } catch (_) {}
@@ -202,7 +292,8 @@ async function clearBrowsingData() {
       localStorage: true,
       serviceWorkers: true,
       formData: true,
-      fileSystems: true
+      fileSystems: true,
+      downloads: true
     });
     tabNetwork.clear();
     tabCosmetic.clear();
@@ -241,7 +332,8 @@ async function applySettings(settings) {
     }
   } catch (_) {}
 
-  // 2. Свои домены — динамические правила (id начиная с 10000).
+  // 2. Свои домены и исключения щита для сайтов — динамические правила.
+  const overrides = await getSiteOverrides();
   try {
     const existing = await kosbCall(chrome.declarativeNetRequest, 'getDynamicRules');
     const removeRuleIds = (existing || []).map((r) => r.id);
@@ -258,15 +350,29 @@ async function applySettings(settings) {
           }
         });
       });
+      overrides.shieldDisabled.forEach((host, i) => {
+        addRules.push({
+          id: SHIELD_ALLOW_BASE + i,
+          priority: 100,
+          action: { type: 'allow' },
+          condition: {
+            urlFilter: '*',
+            initiatorDomains: [host],
+            resourceTypes: BLOCK_RESOURCE_TYPES
+          }
+        });
+      });
     }
     await kosbCall(chrome.declarativeNetRequest, 'updateDynamicRules', { removeRuleIds, addRules });
   } catch (_) {}
 
-  // 3. Приватность через chrome.privacy (cookie, Referer, WebRTC, Privacy Sandbox).
+  // 3. Приватность через chrome.privacy и contentSettings (cookie, Referer,
+  //    WebRTC, Privacy Sandbox, опасные разрешения).
   await applyPrivacyApi(settings);
+  await applyContentSettings(settings);
 
-  // 4. Защита от фингерпринтинга — MAIN-world content script.
-  await ensureFingerprintScript(settings.fingerprintProtection);
+  // 4. Защита от фингерпринтинга — MAIN-world content script (с исключениями сайтов).
+  await ensureFingerprintScript(settings.fingerprintProtection, overrides.fpDisabled);
 
   // 5. Размер шрифта по умолчанию для страниц.
   try {
@@ -310,7 +416,14 @@ function scheduleRefresh() {
 if (chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' && area !== 'sync') return;
-    if (changes[KOSB_SETTINGS_KEY]) scheduleRefresh();
+    const keys = Object.keys(changes || {});
+    if (changes[KOSB_SETTINGS_KEY]) {
+      scheduleRefresh();
+      return;
+    }
+    if (area === 'local' && keys.some((k) => k.startsWith('kosb:shield:') || k.startsWith('kosb:fp:'))) {
+      scheduleRefresh();
+    }
   });
 }
 
@@ -718,7 +831,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'kosb-stats') {
-    sendResponse(buildStats(tabId));
+    let statsTabId = tabId;
+    if (msg.tabId != null && Number.isFinite(Number(msg.tabId))) {
+      statsTabId = Number(msg.tabId);
+    }
+    sendResponse(buildStats(statsTabId));
     return;
   }
 

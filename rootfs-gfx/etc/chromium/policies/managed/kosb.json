@@ -1,0 +1,22 @@
+{
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "UserFeedbackAllowed": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "BackgroundModeEnabled": false,
+  "HardwareAccelerationModeEnabled": false,
+  "ShowHomeButton": true,
+  "HomepageLocation": "chrome://newtab/",
+  "RestoreOnStartup": 5,
+  "DefaultSearchProviderEnabled": true,
+  "DefaultSearchProviderName": "DuckDuckGo",
+  "DefaultSearchProviderKeyword": "duckduckgo",
+  "DefaultSearchProviderSearchURL": "https://duckduckgo.com/?q={searchTerms}",
+  "DefaultSearchProviderSuggestURL": "https://duckduckgo.com/ac/?q={searchTerms}&type=list",
+  "DefaultSearchProviderIconURL": "https://duckduckgo.com/favicon.ico",
+  "PrintingEnabled": true,
+  "DeveloperToolsAvailability": 2,
+  "DownloadDirectory": "/persist/Downloads",
+  "PromptForDownload": false
+}

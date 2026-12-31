@@ -1,0 +1,405 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-accessibility: быстрые настройки доступности
+# ==============================================================================
+# Крупный шрифт терминалов/панелей, высокий контраст палитры, уменьшение
+# анимаций. Настройки хранятся в /persist/kos-accessibility.conf (если есть
+# постоянный диск) или в /run/kos/kos-accessibility.conf, значения по
+# умолчанию — /etc/kos/accessibility.conf.
+#
+# Применение: перегенерирует конфиги темы через `kos-daynight --render`
+# (если доступно) и аккуратно правит font=/цвета в /run/kos/foot/*.ini,
+# затем перезагружает foot. По умолчанию всё выключено — визуал не меняется.
+#
+# Команды:
+#   kos-accessibility status | --status
+#   kos-accessibility on | off
+#   kos-accessibility large-font [on|off|toggle]
+#   kos-accessibility high-contrast [on|off|toggle]
+#   kos-accessibility reduce-motion [on|off|toggle]
+#   kos-accessibility apply
+#   kos-accessibility magnifier      (честно: недоступно)
+#   kos-accessibility speak [ТЕКСТ]  (espeak/espeak-ng, если установлен)
+#   kos-accessibility --help
+# ==============================================================================
+
+set -u
+
+PROG=kos-accessibility
+RUN_DIR=${KOS_RUN_DIR:-/run/kos}
+DEFAULT_CONF=${KOS_ACCESSIBILITY_DEFAULT:-/etc/kos/accessibility.conf}
+USER_CONF=${KOS_ACCESSIBILITY_CONF:-}
+DAYNIGHT=${KOS_DAYNIGHT:-/usr/bin/kos-daynight}
+WAYBAR_DIR=${KOS_WAYBAR_DIR:-$RUN_DIR/waybar}
+
+if [ -z "$USER_CONF" ]; then
+    if [ -f /persist/kos-accessibility.conf ]; then
+        USER_CONF=/persist/kos-accessibility.conf
+    elif [ -d /persist ] && { mountpoint -q /persist 2>/dev/null || grep -q ' /persist ' /proc/mounts 2>/dev/null; }; then
+        USER_CONF=/persist/kos-accessibility.conf
+    else
+        USER_CONF="$RUN_DIR/kos-accessibility.conf"
+    fi
+fi
+STATE_FILE=${KOS_ACCESSIBILITY_STATE:-$RUN_DIR/accessibility.state}
+
+large_font=off
+high_contrast=off
+reduce_motion=off
+font_size=11
+large_font_size=16
+
+usage() {
+    cat <<'EOF'
+kos-accessibility — быстрые настройки доступности kOS
+
+Использование:
+  kos-accessibility status            показать текущее состояние
+  kos-accessibility on                включить крупный шрифт, контраст и
+                                      уменьшение анимаций
+  kos-accessibility off               выключить всё (вид по умолчанию)
+  kos-accessibility large-font [on|off|toggle]
+                                      крупный шрифт терминалов и панелей
+  kos-accessibility high-contrast [on|off|toggle]
+                                      высококонтрастная палитра
+  kos-accessibility reduce-motion [on|off|toggle]
+                                      отключить переходы/анимации
+  kos-accessibility apply             применить текущие настройки
+  kos-accessibility magnifier         экранная лупа (честно: недоступна)
+  kos-accessibility speak [ТЕКСТ]     озвучка через espeak/espeak-ng
+  kos-accessibility -h | --help       эта справка
+
+Конфиг: /persist/kos-accessibility.conf (или /run/kos/kos-accessibility.conf
+без постоянного диска); значения по умолчанию — /etc/kos/accessibility.conf.
+
+По умолчанию все функции выключены. Крупный шрифт и контраст применяются к
+конфигам foot в /run/kos/foot (терминал и панели kOS); при смене темы
+kos-daynight перегенерирует их, поэтому запустите kos-accessibility apply
+ещё раз (или переключите настройку).
+
+Коды возврата: 0 — успех; 1 — недоступно/ошибка; 2 — неверные аргументы;
+3 — нет прав на запись конфига.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+trim() {
+    s=$1
+    while :; do
+        case "$s" in
+            ' '*|'	'*) s=${s#?} ;;
+            *' '|*'	') s=${s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$s"
+}
+
+load_file() {
+    f=$1
+    [ -f "$f" ] || return 0
+    while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+        k=$(trim "$k")
+        v=$(trim "${v:-}")
+        v=${v%%#*}
+        v=$(trim "$v")
+        case "$k" in
+            large_font) case "$v" in on|off) large_font=$v ;; esac ;;
+            high_contrast) case "$v" in on|off) high_contrast=$v ;; esac ;;
+            reduce_motion) case "$v" in on|off) reduce_motion=$v ;; esac ;;
+            font_size) case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -ge 6 ] && [ "$v" -le 32 ] && font_size=$v ;; esac ;;
+            large_font_size) case "$v" in ''|*[!0-9]*) ;; *) [ "$v" -ge 8 ] && [ "$v" -le 48 ] && large_font_size=$v ;; esac ;;
+        esac
+    done < "$f"
+}
+
+save_conf() {
+    dir=${USER_CONF%/*}
+    if ! mkdir -p "$dir" 2>/dev/null; then
+        die "не удалось создать каталог $dir" 3
+    fi
+    if [ -e "$USER_CONF" ] && [ ! -w "$USER_CONF" ]; then
+        die "нет прав на запись $USER_CONF" 3
+    fi
+    tmp="${USER_CONF}.tmp.$$"
+    if ! cat > "$tmp" <<EOF
+# kOS — настройки доступности (kos-accessibility)
+# Формат: ключ=значение. По умолчанию все переключатели выключены.
+large_font=$large_font
+high_contrast=$high_contrast
+reduce_motion=$reduce_motion
+font_size=$font_size
+large_font_size=$large_font_size
+EOF
+    then
+        rm -f "$tmp"
+        die "не удалось записать $USER_CONF" 3
+    fi
+    mv "$tmp" "$USER_CONF" || { rm -f "$tmp"; die "не удалось сохранить $USER_CONF" 3; }
+    chmod 644 "$USER_CONF" 2>/dev/null || :
+}
+
+load_conf() {
+    load_file "$DEFAULT_CONF"
+    load_file "$USER_CONF"
+}
+
+bool_label() {
+    if [ "$1" = "on" ]; then printf 'вкл'; else printf 'выкл'; fi
+}
+
+# Поиск espeak для озвучки.
+find_speak() {
+    if command -v espeak-ng >/dev/null 2>&1; then printf 'espeak-ng'; return 0; fi
+    if command -v espeak >/dev/null 2>&1; then printf 'espeak'; return 0; fi
+    return 1
+}
+
+state_matches() {
+    [ -f "$STATE_FILE" ] || return 1
+    grep -q "^large_font=$large_font\$" "$STATE_FILE" 2>/dev/null &&
+    grep -q "^high_contrast=$high_contrast\$" "$STATE_FILE" 2>/dev/null &&
+    grep -q "^reduce_motion=$reduce_motion\$" "$STATE_FILE" 2>/dev/null &&
+    grep -q "^font_size=$font_size\$" "$STATE_FILE" 2>/dev/null &&
+    grep -q "^large_font_size=$large_font_size\$" "$STATE_FILE" 2>/dev/null
+}
+
+write_state() {
+    mkdir -p "${STATE_FILE%/*}" 2>/dev/null || :
+    cat > "$STATE_FILE" <<EOF 2>/dev/null || :
+large_font=$large_font
+high_contrast=$high_contrast
+reduce_motion=$reduce_motion
+font_size=$font_size
+large_font_size=$large_font_size
+EOF
+}
+
+print_status() {
+    if state_matches; then state_txt="применено"; else state_txt="не применено (запустите: kos-accessibility apply)"; fi
+    if find_speak >/dev/null 2>&1; then
+        speech_txt="доступна ($(find_speak))"
+    else
+        speech_txt="недоступна (espeak/espeak-ng не установлен)"
+    fi
+    printf 'Доступность (kos-accessibility)\n'
+    printf '  Конфиг: %s\n' "$USER_CONF"
+    printf '  Крупный шрифт: %s (размер %s, крупный %s)\n' "$(bool_label "$large_font")" "$font_size" "$large_font_size"
+    printf '  Высокий контраст: %s\n' "$(bool_label "$high_contrast")"
+    printf '  Уменьшить анимации: %s\n' "$(bool_label "$reduce_motion")"
+    printf '  Экранная лупа: недоступна (в Sway-сессии нет поддержки лупы)\n'
+    printf '  Озвучка: %s\n' "$speech_txt"
+    printf '  Состояние: %s\n' "$state_txt"
+}
+
+# ------------------------------------------------------------------------------
+# Применение к сгенерированным конфигам foot и панелей.
+# ------------------------------------------------------------------------------
+apply_foot() {
+    fresh=$1
+    target_dir=${KOS_FOOT_DIR:-}
+    if [ -z "$target_dir" ]; then
+        target_dir="$RUN_DIR/foot"
+    fi
+    if [ ! -d "$target_dir" ]; then
+        mkdir -p "$target_dir" 2>/dev/null || return 0
+    fi
+    if [ -d /etc/xdg/foot ]; then
+        for tpl in /etc/xdg/foot/*.ini; do
+            [ -f "$tpl" ] || continue
+            b=${tpl##*/}
+            [ -f "$target_dir/$b" ] || cp "$tpl" "$target_dir/$b" 2>/dev/null || :
+        done
+    fi
+    base_dir="$target_dir/.kos-a11y-base"
+    mkdir -p "$base_dir" 2>/dev/null || :
+
+    if [ "$large_font" = "on" ]; then fs=$large_font_size; else fs=$font_size; fi
+    changed=0
+    for f in "$target_dir"/*.ini; do
+        [ -f "$f" ] || continue
+        b=${f##*/}
+        base="$base_dir/$b"
+        if [ "$fresh" = "1" ] || [ ! -f "$base" ]; then
+            cp "$f" "$base" 2>/dev/null || base=$f
+        fi
+        tmp="${f}.kos-a11y.$$"
+        if awk -v sz="$fs" -v hc="$high_contrast" '
+            BEGIN {
+                if (hc == "on") {
+                    h["background"] = "000000"
+                    h["foreground"] = "ffffff"
+                    h["regular0"] = "000000"
+                    h["regular1"] = "ff5555"
+                    h["regular2"] = "55ff55"
+                    h["regular3"] = "ffff55"
+                    h["regular4"] = "5555ff"
+                    h["regular5"] = "ff55ff"
+                    h["regular6"] = "55ffff"
+                    h["regular7"] = "ffffff"
+                    h["bright0"] = "808080"
+                    h["bright1"] = "ff8080"
+                    h["bright2"] = "80ff80"
+                    h["bright3"] = "ffff80"
+                    h["bright4"] = "8080ff"
+                    h["bright5"] = "ff80ff"
+                    h["bright6"] = "80ffff"
+                    h["bright7"] = "ffffff"
+                    h["cursor"] = "ffffff 000000"
+                    h["selection-foreground"] = "000000"
+                    h["selection-background"] = "ffffff"
+                }
+            }
+            /^\[/ { sec = $0 }
+            /^font=/ { gsub(/size=[0-9]+/, "size=" sz); print; next }
+            hc == "on" && (sec == "[colors-dark]" || sec == "[colors-light]") && /^[A-Za-z0-9_-]+=/ {
+                key = $0
+                sub(/=.*/, "", key)
+                if (key in h) { print key "=" h[key]; next }
+            }
+            { print }
+        ' "$base" > "$tmp"; then
+            mv "$tmp" "$f" && changed=$((changed + 1))
+        else
+            rm -f "$tmp"
+        fi
+    done
+    if [ "$changed" -eq 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+apply_waybar_motion() {
+    [ -d "$WAYBAR_DIR" ] || return 0
+    for css in "$WAYBAR_DIR"/*.css; do
+        [ -f "$css" ] || continue
+        tmp="${css}.kos-a11y.$$"
+        awk '
+            /^\/\* kos-accessibility: reduce-motion begin \*\// { skip = 1; next }
+            /^\/\* kos-accessibility: reduce-motion end \*\// { skip = 0; next }
+            !skip { print }
+        ' "$css" > "$tmp" || { rm -f "$tmp"; continue; }
+        if [ "$reduce_motion" = "on" ]; then
+            cat >> "$tmp" <<'EOF'
+/* kos-accessibility: reduce-motion begin */
+* { transition: none !important; animation: none !important; }
+/* kos-accessibility: reduce-motion end */
+EOF
+        fi
+        mv "$tmp" "$css" 2>/dev/null || rm -f "$tmp"
+    done
+    return 0
+}
+
+reload_ui() {
+    if [ "${KOS_ACCESSIBILITY_NO_RELOAD:-0}" = "1" ]; then
+        return 0
+    fi
+    pids=$(pidof foot 2>/dev/null || :)
+    [ -n "$pids" ] && kill -USR1 $pids 2>/dev/null
+    wpids=$(pidof waybar 2>/dev/null || :)
+    [ -n "$wpids" ] && kill -USR2 $wpids 2>/dev/null
+    return 0
+}
+
+apply_accessibility() {
+    fresh=0
+    if [ "${KOS_ACCESSIBILITY_RENDER:-1}" != "0" ] && [ -x "$DAYNIGHT" ]; then
+        if "$DAYNIGHT" --render >/dev/null 2>&1; then
+            fresh=1
+        fi
+    fi
+    if apply_foot "$fresh"; then
+        printf 'Конфиги foot обновлены (шрифт %s, контраст %s).\n' \
+            "$( [ "$large_font" = "on" ] && printf '%s' "$large_font_size" || printf '%s' "$font_size" )" \
+            "$(bool_label "$high_contrast")"
+    else
+        printf 'Конфиги foot не найдены (рендер ещё не готов) — настройки применятся позже.\n'
+    fi
+    apply_waybar_motion
+    write_state
+    reload_ui
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Команды.
+# ------------------------------------------------------------------------------
+set_toggle() { # $1 ключ, $2 значение (пусто/toggle => переключить)
+    key=$1; arg=${2:-}
+    eval "cur=\$$key"
+    case "$arg" in
+        on|1|true|yes|enable|вкл) new=on ;;
+        off|0|false|no|disable|выкл) new=off ;;
+        ''|toggle) if [ "$cur" = "on" ]; then new=off; else new=on; fi ;;
+        *) die "неизвестное значение для $key: $arg (ожидается on/off/toggle)" 2 ;;
+    esac
+    eval "$key=\$new"
+    save_conf
+    apply_accessibility
+    case "$key" in
+        large_font) printf 'Крупный шрифт: %s\n' "$(bool_label "$new")" ;;
+        high_contrast) printf 'Высокий контраст: %s\n' "$(bool_label "$new")" ;;
+        reduce_motion) printf 'Уменьшить анимации: %s\n' "$(bool_label "$new")" ;;
+    esac
+    return 0
+}
+
+cmd_magnifier() {
+    printf '%s: экранная лупа недоступна: в этой сборке (Sway) нет встроенной лупы.\n' "$PROG" >&2
+    return 1
+}
+
+cmd_speak() {
+    speak=$(find_speak) || {
+        printf '%s: озвучка недоступна: espeak/espeak-ng не установлен.\n' "$PROG" >&2
+        return 3
+    }
+    if [ $# -eq 0 ]; then
+        printf 'Озвучка доступна: %s\n' "$speak"
+        return 0
+    fi
+    "$speak" "$*"
+}
+
+# ------------------------------------------------------------------------------
+# Точка входа.
+# ------------------------------------------------------------------------------
+load_conf
+
+cmd=${1:-status}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+    -h|--help|help) usage ;;
+    status|--status|show) print_status ;;
+    on|enable)
+        large_font=on; high_contrast=on; reduce_motion=on
+        save_conf
+        apply_accessibility
+        printf 'Режим доступности включён.\n'
+        ;;
+    off|disable)
+        large_font=off; high_contrast=off; reduce_motion=off
+        save_conf
+        apply_accessibility
+        printf 'Режим доступности выключен — вид по умолчанию.\n'
+        ;;
+    large-font|large_font|font|font-size)
+        set_toggle large_font "${1:-}" ;;
+    high-contrast|high_contrast|contrast)
+        set_toggle high_contrast "${1:-}" ;;
+    reduce-motion|reduce_motion|motion)
+        set_toggle reduce_motion "${1:-}" ;;
+    apply|reload)
+        apply_accessibility ;;
+    magnifier|magnify|zoom)
+        cmd_magnifier ;;
+    speak|say)
+        cmd_speak "$@" ;;
+    *)
+        printf '%s: неизвестная команда: %s (см. --help)\n' "$PROG" "$cmd" >&2
+        exit 2 ;;
+esac

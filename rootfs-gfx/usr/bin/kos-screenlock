@@ -1,0 +1,352 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — графический экран блокировки (swaylock) поверх TUI kos-lock
+# ==============================================================================
+# Пароль один — тот же, что у kos-lock (/persist/kos-lock.conf, права 600).
+# swaylock проверяет его через PAM (/etc/pam.d/swaylock) вызовом
+# `kos-screenlock pam-auth`, поэтому /etc/shadow не трогаем.
+#
+# Команды:
+#   kos-screenlock lock                 заблокировать экран (swaylock; без него
+#                                       или вне Wayland — TUI kos-lock)
+#   kos-screenlock idle                 запустить swayidle (таймаут из конфига)
+#   kos-screenlock status               состояние блокировки, пароля и таймеров
+#   kos-screenlock set-password         задать/сменить пароль (через kos-lock)
+#   kos-screenlock clear-password       удалить пароль (через kos-lock)
+#   kos-screenlock pam-auth             внутреннее: PAM-помощник для swaylock
+#   kos-screenlock help
+#
+# Настройки: /etc/kos/screenlock.conf, перекрывается /persist/kos-screenlock.conf
+#   idle_timeout=600     автоблокировка, секунды (0 — выключена)
+#   login_lock=0         1 — блокировать экран при старте сессии
+#   wallpaper=/etc/kos/wallpaper.png   фон, если нет темы kos-daynight
+# Переменные: KOS_LOGIN_LOCK=1, KOS_SCREENLOCK_IDLE, KOS_SCREENLOCK_CONF,
+#             KOS_RUN_DIR, KOS_PERSIST_DIR, KOS_THEME_RUN.
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+umask 077
+
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+CONF="${KOS_SCREENLOCK_CONF:-/etc/kos/screenlock.conf}"
+PERSIST_CONF="$PERSIST_DIR/kos-screenlock.conf"
+SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
+STATE_FILE="$RUN_DIR/lock-state"
+IDLE_PID="$RUN_DIR/swayidle.pid"
+cr=$(printf '\r')
+
+trim() {
+    s="$1"
+    while :; do
+        case "$s" in
+            ' '*|'	'*) s=${s#?} ;;
+            *' '|*'	') s=${s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$s"
+}
+
+conf_get_file() { # $1 файл, $2 ключ -> значение (пусто, если нет)
+    key="$2"
+    val=""
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+        k="${k%"$cr"}"
+        k=$(trim "$k")
+        [ "$k" = "$key" ] || continue
+        v="${v%"$cr"}"
+        v="${v%%#*}"
+        val=$(trim "$v")
+    done < "$1"
+    printf '%s' "$val"
+}
+
+conf_get() { # $1 ключ, $2 значение по умолчанию
+    val=$(conf_get_file "$CONF" "$1")
+    pval=$(conf_get_file "$PERSIST_CONF" "$1")
+    [ -n "$pval" ] && val="$pval"
+    [ -n "$val" ] || val="$2"
+    printf '%s' "$val"
+}
+
+conf_int() { # $1 ключ, $2 по умолчанию -> неотрицательное целое
+    v=$(conf_get "$1" "$2")
+    case "$v" in ''|*[!0-9]*) v="$2" ;; esac
+    printf '%s' "$v"
+}
+
+persist_ok() {
+    [ -d "$PERSIST_DIR" ] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q "$PERSIST_DIR" 2>/dev/null && return 0
+    fi
+    grep -q " $PERSIST_DIR " /proc/mounts 2>/dev/null
+}
+
+lock_conf_path() {
+    if [ -n "${KOS_LOCK_CONF:-}" ]; then
+        printf '%s' "$KOS_LOCK_CONF"
+        return 0
+    fi
+    conf=$(conf_get_file "$SECURITY_CONF" lock_conf)
+    [ -n "$conf" ] || conf="/persist/kos-lock.conf"
+    case "$conf" in
+        "$PERSIST_DIR"/*)
+            if persist_ok; then printf '%s' "$conf"; else printf '%s' "$RUN_DIR/kos-lock.conf"; fi
+            ;;
+        *) printf '%s' "$conf" ;;
+    esac
+}
+
+password_set() {
+    f=$(lock_conf_path)
+    [ -s "$f" ]
+}
+
+load_theme() {
+    if [ -r /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env 2>/dev/null
+    fi
+    : "${KOS_BG:=#0d0906}"
+    : "${KOS_BORDER:=#3a2819}"
+    : "${KOS_ACCENT:=#e0a97a}"
+    : "${KOS_ACCENT2:=#e7bc97}"
+    : "${KOS_TEXT:=#eadccb}"
+    : "${KOS_TEXT_BRIGHT:=#f1e8dd}"
+    : "${KOS_URGENT:=#d37e60}"
+    wallpaper="${KOS_WALLPAPER:-}"
+    if [ -z "$wallpaper" ] || [ ! -r "$wallpaper" ]; then
+        wallpaper=$(conf_get wallpaper /etc/kos/wallpaper.png)
+    fi
+    if [ ! -r "$wallpaper" ]; then
+        wallpaper=""
+    fi
+}
+
+hex_of() { # $1 значение -> #rrggbb без альфа-канала
+    v="$1"
+    case "$v" in
+        '#'[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]*) v=$(printf '%s' "$v" | cut -c1-7) ;;
+        *) v="#0d0906" ;;
+    esac
+    printf '%s' "$v"
+}
+
+running_pid() { # $1 имя процесса
+    pid=$(pgrep -x "$1" 2>/dev/null | head -n 1)
+    [ -n "$pid" ] && printf '%s' "$pid"
+}
+
+cleanup_lock() {
+    rm -f "$STATE_FILE" 2>/dev/null || true
+}
+
+lock_tui() {
+    if command -v kos-lock >/dev/null 2>&1; then
+        exec /usr/bin/kos-lock lock
+    fi
+    echo "kos-screenlock: нет ни swaylock, ни kos-lock." >&2
+    exit 1
+}
+
+lock_screen() {
+    if ! password_set; then
+        echo "Пароль блокировки не задан. Сначала: kos-screenlock set-password" >&2
+        return 1
+    fi
+    if command -v swaylock >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        load_theme
+        bg=$(hex_of "$KOS_BG")
+        border=$(hex_of "$KOS_BORDER")
+        accent=$(hex_of "$KOS_ACCENT")
+        accent2=$(hex_of "$KOS_ACCENT2")
+        text=$(hex_of "$KOS_TEXT")
+        textb=$(hex_of "$KOS_TEXT_BRIGHT")
+        urgent=$(hex_of "$KOS_URGENT")
+        set -- swaylock \
+            -c "$bg" \
+            -s fill \
+            --inside-color "${bg}cc" \
+            --inside-ver-color "${bg}dd" \
+            --inside-wrong-color "${urgent}cc" \
+            --ring-color "${border}cc" \
+            --ring-ver-color "$accent" \
+            --ring-wrong-color "$urgent" \
+            --key-hl-color "$accent" \
+            --bs-hl-color "$accent2" \
+            --caps-lock-key-hl-color "$accent2" \
+            --line-color "${bg}00" \
+            --separator-color "${bg}00" \
+            --text-color "$text" \
+            --text-ver-color "$textb" \
+            --text-wrong-color "$urgent" \
+            --font "CaskaydiaCove Nerd Font" \
+            --indicator-idle-visible --show-failed-attempts
+        if [ -n "$wallpaper" ]; then
+            set -- "$@" -i "$wallpaper"
+        fi
+        mkdir -p "$RUN_DIR" 2>/dev/null || true
+        printf '%s %s\n' "$$" "$(date +%s 2>/dev/null)" > "$STATE_FILE" 2>/dev/null || true
+        chmod 600 "$STATE_FILE" 2>/dev/null || true
+        trap 'cleanup_lock; exit 0' INT TERM HUP
+        trap 'cleanup_lock' EXIT
+        "$@"
+        rc=$?
+        cleanup_lock
+        trap - EXIT INT TERM HUP
+        return $rc
+    fi
+    lock_tui
+}
+
+idle_seconds() {
+    if [ -n "${KOS_SCREENLOCK_IDLE:-}" ]; then
+        case "$KOS_SCREENLOCK_IDLE" in
+            ''|*[!0-9]*) ;;
+            *) printf '%s' "$KOS_SCREENLOCK_IDLE"; return 0 ;;
+        esac
+    fi
+    conf_int idle_timeout 600
+}
+
+idle_run() {
+    t=$(idle_seconds)
+    if [ "$t" -le 0 ] 2>/dev/null; then
+        echo "Автоблокировка выключена (idle_timeout=0)."
+        return 0
+    fi
+    if ! command -v swayidle >/dev/null 2>&1; then
+        echo "kos-screenlock: swayidle не установлен — автоблокировка недоступна." >&2
+        return 1
+    fi
+    if pid=$(running_pid swayidle); then
+        return 0
+    fi
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    printf '%s\n' "$$" > "$IDLE_PID" 2>/dev/null || true
+    trap 'rm -f "$IDLE_PID" 2>/dev/null || true' EXIT
+    trap 'exit 0' INT TERM HUP
+    swayidle -w timeout "$t" "/usr/bin/kos-screenlock lock"
+}
+
+login_start() {
+    enabled=$(conf_get login_lock 0)
+    [ "${KOS_LOGIN_LOCK:-0}" = "1" ] && enabled=1
+    [ "$enabled" = "1" ] || return 0
+    password_set || return 0
+    if command -v swaylock >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        lock_screen
+    fi
+    return 0
+}
+
+pam_auth() {
+    IFS= read -r pw || pw=""
+    pw="${pw%"$cr"}"
+    printf '%s\n' "$pw" | /usr/bin/kos-lock check --stdin >/dev/null 2>&1
+}
+
+print_status() {
+    echo "Экран блокировки kOS"
+    if password_set; then
+        echo "  Пароль: задан ($(lock_conf_path))"
+    else
+        echo "  Пароль: не задан"
+        echo "           задать: kos-screenlock set-password"
+    fi
+    if command -v swaylock >/dev/null 2>&1; then
+        if pid=$(running_pid swaylock); then
+            echo "  swaylock: запущен (pid $pid)"
+        else
+            echo "  swaylock: установлен, не запущен"
+        fi
+    else
+        echo "  swaylock: не установлен (будет TUI kos-lock)"
+    fi
+    if command -v swayidle >/dev/null 2>&1; then
+        if pid=$(running_pid swayidle); then
+            echo "  swayidle: запущен (pid $pid)"
+        else
+            echo "  swayidle: установлен, не запущен"
+        fi
+    else
+        echo "  swayidle: не установлен"
+    fi
+    t=$(idle_seconds)
+    if [ "$t" -gt 0 ] 2>/dev/null; then
+        echo "  Автоблокировка: через $t с простоя"
+    else
+        echo "  Автоблокировка: выключена"
+    fi
+    enabled=$(conf_get login_lock 0)
+    [ "${KOS_LOGIN_LOCK:-0}" = "1" ] && enabled=1
+    if [ "$enabled" = "1" ]; then
+        echo "  Вход: блокировка при старте сессии включена"
+    else
+        echo "  Вход: блокировка при старте сессии выключена"
+    fi
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        echo "  Wayland: $WAYLAND_DISPLAY"
+    else
+        echo "  Wayland: сессия не задана (WAYLAND_DISPLAY пуст)"
+    fi
+    if [ -f "$STATE_FILE" ]; then
+        pid=$(awk '{print $1}' "$STATE_FILE" 2>/dev/null)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "  Состояние: заблокирован (pid $pid)"
+        else
+            echo "  Состояние: разблокирован (устаревший маркер)"
+        fi
+    fi
+}
+
+usage() {
+    cat <<'EOF'
+kOS — графический экран блокировки (swaylock + kos-lock)
+
+  kos-screenlock lock              заблокировать экран (swaylock; fallback — TUI)
+  kos-screenlock idle              запустить swayidle (автоблокировка по простою)
+  kos-screenlock status            состояние пароля, блокировки и таймеров
+  kos-screenlock set-password      задать/сменить пароль (делегирует kos-lock)
+  kos-screenlock clear-password    удалить пароль (делегирует kos-lock)
+  kos-screenlock pam-auth          внутреннее: проверка пароля для PAM swaylock
+  kos-screenlock help
+
+Пароль хранится в /persist/kos-lock.conf (права 600), общий с kos-lock.
+Настройки: /etc/kos/screenlock.conf и /persist/kos-screenlock.conf
+  idle_timeout=600  (0 — выключить автоблокировку)
+  login_lock=0      (1 — блокировать экран при старте сессии; или KOS_LOGIN_LOCK=1)
+EOF
+}
+
+cmd="${1:-lock}"
+shift 2>/dev/null || true
+case "$cmd" in
+    lock|lock-now) lock_screen ;;
+    idle|idle-run) idle_run ;;
+    login-start|lock-on-start) login_start ;;
+    status) print_status ;;
+    set-password|passwd|set)
+        if command -v kos-lock >/dev/null 2>&1; then
+            exec /usr/bin/kos-lock set-password "$@"
+        fi
+        echo "kos-screenlock: kos-lock не найден." >&2
+        exit 1
+        ;;
+    clear-password|clear|remove|unset)
+        if command -v kos-lock >/dev/null 2>&1; then
+            exec /usr/bin/kos-lock clear-password "$@"
+        fi
+        echo "kos-screenlock: kos-lock не найден." >&2
+        exit 1
+        ;;
+    pam-auth) pam_auth ;;
+    help|-h|--help) usage ;;
+    *)
+        echo "kos-screenlock: неизвестная команда '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

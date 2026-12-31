@@ -8,6 +8,8 @@
 #   kos install --disk /dev/vda --yes  — без вопросов (для тестов)
 #   kos install --list             — показать подходящие диски
 #   kos install --source /dev/sr0  — откуда взять ядро и initramfs
+#   kos install --check-source     — проверить целостность источника и выйти
+#                                    (SHA-256 из SHA256SUMS / *.sha256, если есть)
 #
 # Что делает:
 #   1. Находит ядро (vmlinuz) и initramfs на загрузочном носителе (ISO/флешка).
@@ -19,6 +21,7 @@
 # ==============================================================================
 
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+umask 077
 
 RUN_DIR=/run/kos
 LOG="$RUN_DIR/kos-install.log"
@@ -30,6 +33,9 @@ SYSLINUX_DIR=/usr/share/syslinux
 DISK=""
 ASSUME_YES=0
 LIST_ONLY=0
+CHECK_SOURCE_ONLY=0
+KERNEL_SHA=""
+INITRD_SHA=""
 SOURCE_ARG=""
 SOURCE_DEV=""
 SOURCE_DISK=""
@@ -93,6 +99,7 @@ kOS — установка на диск
   kos install --disk /dev/vda --yes  без подтверждения (для тестов)
   kos install --list               показать подходящие диски
   kos install --source /dev/sr0    откуда взять vmlinuz и initramfs
+  kos install --check-source       проверить SHA-256 источника и выйти
   kos install --help               эта справка
 
 Внимание: все данные на выбранном диске будут стёрты.
@@ -209,35 +216,36 @@ require_whole_disk() {
     is_whole_disk "$1" || die "Недопустимый целевой диск: $1. Нужен целый диск (/dev/sd*, /dev/vd*, /dev/nvme*n*, /dev/mmcblk*), не раздел и не sr0."
 }
 
-# Диск, с которого загружена live-система (сравнение по родительскому диску).
+# Диск, с которого загружена live-система или на котором есть смонтированные
+# чужие данные (сравнение по родительскому диску).
+# Исключение — /persist: он может остаться от прошлой установки kOS, когда
+# система загружена с ISO и переустанавливается на тот же диск (установщик
+# отмонтирует его перед разметкой).
 is_live_disk() {
     dev="$1"
     [ -n "$dev" ] || return 1
+    dev_parent=$(parent_disk "$dev" 2>/dev/null)
+    [ -n "$dev_parent" ] || dev_parent="$dev"
     if [ -n "$SOURCE_DISK" ]; then
         [ "$dev" = "$SOURCE_DISK" ] && return 0
         src_parent=$(parent_disk "$SOURCE_DISK" 2>/dev/null)
         [ -n "$src_parent" ] || src_parent="$SOURCE_DISK"
-        dev_parent=$(parent_disk "$dev" 2>/dev/null)
-        [ -n "$dev_parent" ] || dev_parent="$dev"
         [ "$dev" = "$src_parent" ] && return 0
         [ "$dev_parent" = "$SOURCE_DISK" ] && return 0
         [ "$dev_parent" = "$src_parent" ] && return 0
     fi
-    # Диск, на котором лежит корень или /boot (если система не в initramfs).
-    for mp in / /boot; do
-        rootdev=$(awk -v mp="$mp" '$2 == mp { print $1; exit }' /proc/mounts 2>/dev/null)
-        case "$rootdev" in
-            /dev/*)
-                root_parent=$(parent_disk "$rootdev" 2>/dev/null)
-                [ -n "$root_parent" ] || root_parent="$rootdev"
-                [ "$dev" = "$rootdev" ] && return 0
-                [ "$dev" = "$root_parent" ] && return 0
-                dev_parent=$(parent_disk "$dev" 2>/dev/null)
-                [ -n "$dev_parent" ] || dev_parent="$dev"
-                [ "$dev_parent" = "$root_parent" ] && return 0
-                ;;
+    while read -r mdev mpoint _rest; do
+        case "$mdev" in
+            /dev/*) ;;
+            *) continue ;;
         esac
-    done
+        [ "$mpoint" = "/persist" ] && continue
+        mparent=$(parent_disk "$mdev" 2>/dev/null)
+        [ -n "$mparent" ] || mparent="$mdev"
+        [ "$dev" = "$mdev" ] && return 0
+        [ "$dev" = "$mparent" ] && return 0
+        [ "$dev_parent" = "$mparent" ] && return 0
+    done < /proc/mounts 2>/dev/null
     return 1
 }
 
@@ -247,6 +255,138 @@ part_name() {
         *[0-9]) printf '%sp%s\n' "$1" "$2" ;;
         *)      printf '%s%s\n' "$1" "$2" ;;
     esac
+}
+
+# SHA-256 файла (через sha256sum, openssl или busybox).
+file_sha256() {
+    f="$1"
+    [ -f "$f" ] || return 1
+    h=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        h=$(sha256sum "$f" 2>/dev/null | awk '{print tolower($1)}')
+    elif command -v openssl >/dev/null 2>&1; then
+        h=$(openssl dgst -sha256 "$f" 2>/dev/null | awk '{print tolower($NF)}')
+    elif [ -x /bin/busybox ]; then
+        h=$(/bin/busybox sha256sum "$f" 2>/dev/null | awk '{print tolower($1)}')
+    fi
+    [ -n "$h" ] || return 1
+    printf '%s\n' "$h"
+}
+
+# Ищет SHA-256 для файла в контрольных суммах рядом с источником:
+# <файл>.sha256, SHA256SUMS, sha256sums.txt, kOS-*.sha256 и т.п.
+# Если записи нет — возвращает 1 (установка продолжается с предупреждением).
+lookup_checksum() {
+    file="$1"
+    base="${file##*/}"
+    dir="${file%/*}"
+    [ "$dir" = "$file" ] && dir="."
+    dirs="$dir"
+    if [ -n "$SOURCE_MNT" ]; then
+        dirs="$dirs $SOURCE_MNT $SOURCE_MNT/boot"
+    fi
+    if [ -n "$SOURCE_ARG" ] && [ -d "$SOURCE_ARG" ]; then
+        dirs="$dirs $SOURCE_ARG $SOURCE_ARG/boot"
+    fi
+    for d in $dirs; do
+        [ -d "$d" ] || continue
+        for c in "$d/$base.sha256" "$d/$base.sha256sum" "$d/$base.sha256.txt"; do
+            [ -f "$c" ] || continue
+            h=$(tr -d '\r' < "$c" 2>/dev/null | awk -v base="$base" '
+                NF >= 1 {
+                    h = tolower($1)
+                    if (length(h) != 64 || h !~ /^[0-9a-f]+$/) next
+                    if (NF == 1) { print h; exit }
+                    name = $2
+                    sub(/^\*/, "", name)
+                    sub(/^\.\//, "", name)
+                    m = split(name, parts, "/")
+                    if (parts[m] == base) { print h; exit }
+                }')
+            if [ -n "$h" ]; then printf '%s\n' "$h"; return 0; fi
+        done
+        for c in "$d/SHA256SUMS" "$d/sha256sums.txt" "$d/sha256sum.txt" "$d/SHA256SUMS.txt"; do
+            [ -f "$c" ] || continue
+            h=$(tr -d '\r' < "$c" 2>/dev/null | awk -v base="$base" '
+                {
+                    line = $0
+                    sub(/^[ \t]+/, "", line)
+                    if (line == "" || line ~ /^#/) next
+                    n = split(line, f, /[ \t]+/)
+                    if (n < 2) next
+                    h = tolower(f[1])
+                    if (length(h) != 64 || h !~ /^[0-9a-f]+$/) next
+                    name = f[2]
+                    sub(/^\*/, "", name)
+                    sub(/^\.\//, "", name)
+                    m = split(name, parts, "/")
+                    if (parts[m] == base) { print h; exit }
+                }')
+            if [ -n "$h" ]; then printf '%s\n' "$h"; return 0; fi
+        done
+        for c in "$d"/*.sha256; do
+            [ -f "$c" ] || continue
+            h=$(tr -d '\r' < "$c" 2>/dev/null | awk -v base="$base" '
+                {
+                    line = $0
+                    sub(/^[ \t]+/, "", line)
+                    if (line == "" || line ~ /^#/) next
+                    n = split(line, f, /[ \t]+/)
+                    if (n < 2) next
+                    h = tolower(f[1])
+                    if (length(h) != 64 || h !~ /^[0-9a-f]+$/) next
+                    name = f[2]
+                    sub(/^\*/, "", name)
+                    sub(/^\.\//, "", name)
+                    m = split(name, parts, "/")
+                    if (parts[m] == base) { print h; exit }
+                }')
+            if [ -n "$h" ]; then printf '%s\n' "$h"; return 0; fi
+        done
+    done
+    return 1
+}
+
+# Проверка целостности источника по контрольным суммам (если они есть).
+# При успехе сохраняет KERNEL_SHA/INITRD_SHA для проверки копии.
+verify_source_checksums() {
+    KERNEL_SHA=""
+    INITRD_SHA=""
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1 && [ ! -x /bin/busybox ]; then
+        log "Проверка контрольных сумм: нет sha256sum/openssl — пропуск (проверяется размер файлов)."
+        return 0
+    fi
+    verified=0
+    for pair in "kernel:$SOURCE_KERNEL" "initrd:$SOURCE_INITRD"; do
+        kind="${pair%%:*}"
+        f="${pair#*:}"
+        [ -n "$f" ] && [ -f "$f" ] || continue
+        base="${f##*/}"
+        expected=$(lookup_checksum "$f" 2>/dev/null || true)
+        if [ -z "$expected" ]; then
+            log "Контрольная сумма для $base не найдена — проверка целостности пропущена (остаётся проверка размера)."
+            continue
+        fi
+        actual=$(file_sha256 "$f" 2>/dev/null || true)
+        if [ -z "$actual" ]; then
+            log "Не удалось вычислить SHA-256 для $base — проверка пропущена."
+            continue
+        fi
+        if [ "$actual" != "$expected" ]; then
+            die "Контрольная сумма не совпадает: $f (ожидалось $expected, получено $actual). Установка остановлена."
+        fi
+        log "SHA-256 подтверждён: $base ($actual)"
+        if [ "$kind" = "kernel" ]; then
+            KERNEL_SHA="$actual"
+        else
+            INITRD_SHA="$actual"
+        fi
+        verified=$((verified + 1))
+    done
+    if [ "$verified" -eq 0 ]; then
+        log "Контрольные суммы не заданы — целостность копии проверяется по размеру."
+    fi
+    return 0
 }
 
 # Проверяет, лежат ли в каталоге ядро и initramfs (alpha, beta или свой).
@@ -283,12 +423,12 @@ try_mount_source() {
     fi
     case "$dev" in
         /dev/sr*)
-            mount -t iso9660 -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
+            mount -t iso9660 -o ro,nosuid,nodev,noexec "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
             ;;
         *)
-            mount -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || \
-            mount -t vfat -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || \
-            mount -t ext4 -o ro "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
+            mount -o ro,nosuid,nodev,noexec "$dev" "$SOURCE_MNT" 2>/dev/null || \
+            mount -t vfat -o ro,nosuid,nodev,noexec "$dev" "$SOURCE_MNT" 2>/dev/null || \
+            mount -t ext4 -o ro,nosuid,nodev,noexec "$dev" "$SOURCE_MNT" 2>/dev/null || return 1
             ;;
     esac
     if check_source_dir "$SOURCE_MNT"; then
@@ -509,6 +649,7 @@ main() {
                 [ -n "$SOURCE_ARG" ] || die "Параметр --source не может быть пустым."
                 ;;
             --list) LIST_ONLY=1 ;;
+            --check-source) CHECK_SOURCE_ONLY=1 ;;
             --help|-h) usage; exit 0 ;;
             /dev/*) DISK="$1" ;;
             *) die "Неизвестный параметр: $1 (см. kos install --help)" ;;
@@ -531,6 +672,13 @@ main() {
         exit 0
     fi
 
+    if [ "$CHECK_SOURCE_ONLY" = "1" ]; then
+        find_source
+        verify_source_checksums
+        log "Источник проверен: $SOURCE_KERNEL, $SOURCE_INITRD"
+        exit 0
+    fi
+
     for c in parted mkfs.vfat mount umount dd lsblk blkid syslinux; do
         need_cmd "$c"
     done
@@ -548,6 +696,7 @@ main() {
         SOURCE_DISK=$(parent_disk "$SOURCE_DEV")
     fi
     log "Источник: ядро $SOURCE_KERNEL, initramfs $SOURCE_INITRD"
+    verify_source_checksums
 
     # 2. Выбор диска и подтверждение.
     select_disk
@@ -626,7 +775,7 @@ main() {
 
     # 4. Загрузочный раздел: ядро, initramfs, syslinux и конфиг.
     mkdir -p "$BOOT_MNT"
-    run_or_die mount -t vfat -o rw,umask=022,utf8=1 "$PART1" "$BOOT_MNT"
+    run_or_die mount -t vfat -o rw,umask=022,nosuid,nodev,noexec,utf8=1 "$PART1" "$BOOT_MNT"
 
     avail_mb=$(df -Pm "$BOOT_MNT" 2>/dev/null | awk 'NR==2 {print $4}')
     case "$avail_mb" in ''|*[!0-9]*) avail_mb="" ;; esac
@@ -643,6 +792,15 @@ main() {
     got_i=$(wc -c < "$BOOT_MNT/boot/initrd.gz" | tr -d ' ')
     [ "$got_k" = "$kernel_bytes" ] || die "Ядро скопировалось не полностью."
     [ "$got_i" = "$initrd_bytes" ] || die "initramfs скопировался не полностью."
+    # Если контрольные суммы были заданы, сверяем и копию (защита от порчи при записи).
+    if [ -n "$KERNEL_SHA" ]; then
+        got_sha=$(file_sha256 "$BOOT_MNT/boot/vmlinuz" 2>/dev/null || true)
+        [ "$got_sha" = "$KERNEL_SHA" ] || die "Ядро скопировалось с искажением (SHA-256 не совпадает)."
+    fi
+    if [ -n "$INITRD_SHA" ]; then
+        got_sha=$(file_sha256 "$BOOT_MNT/boot/initrd.gz" 2>/dev/null || true)
+        [ "$got_sha" = "$INITRD_SHA" ] || die "initramfs скопировался с искажением (SHA-256 не совпадает)."
+    fi
 
     run_or_die cp "$SYSLINUX_DIR/ldlinux.c32" "$BOOT_MNT/ldlinux.c32"
     run_or_die cp "$SYSLINUX_DIR/linux.c32" "$BOOT_MNT/linux.c32"
@@ -683,7 +841,7 @@ main() {
 
     # 6. Раздел /persist.
     mkdir -p "$PERSIST_MNT"
-    run_or_die mount -t vfat -o rw,umask=077,utf8=1 "$PART2" "$PERSIST_MNT"
+    run_or_die mount -t vfat -o rw,umask=077,nosuid,nodev,noexec,utf8=1 "$PART2" "$PERSIST_MNT"
     run_or_die mkdir -p "$PERSIST_MNT/presets" "$PERSIST_MNT/logs"
     if ! : > "$PERSIST_MNT/.kos-persist" 2>/dev/null; then
         die "Не удалось создать маркер /persist/.kos-persist."

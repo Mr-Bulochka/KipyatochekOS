@@ -43,6 +43,7 @@ mod rtc;
 mod sched;
 mod serial;
 mod shell;
+mod socket;
 mod state;
 mod tcp;
 mod textutil;

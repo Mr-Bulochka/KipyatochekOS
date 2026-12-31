@@ -1,0 +1,230 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — пакеты (простая обёртка над apk)
+# ==============================================================================
+# Единая точка входа для работы с пакетами Alpine: поиск, информация,
+# установка, удаление, обновление индексов и системы. Отвечает понятными
+# русскими сообщениями, проверяет права и подсказывает причину ошибки,
+# если apk не смог связаться с репозиторием.
+#
+# Использование:
+#   kos-pkg search <запрос>
+#   kos-pkg info <пакет>
+#   kos-pkg install <пакет>...
+#   kos-pkg remove <пакет>...
+#   kos-pkg update
+#   kos-pkg upgrade
+#   kos-pkg list [-i|--installed] [шаблон]
+#   kos-pkg clean
+#   kos-pkg --help
+#
+# Переменные окружения для тестов:
+#   KOS_APK                 путь/имя apk (по умолчанию apk)
+#   KOS_PKG_ALLOW_NONROOT=1 разрешить запуск без root (для проверок)
+# ==============================================================================
+
+APK="${KOS_APK:-apk}"
+ALLOW_NONROOT="${KOS_PKG_ALLOW_NONROOT:-0}"
+
+usage() {
+    cat <<'EOF'
+kos-pkg — пакеты kOS (обёртка над apk)
+
+Использование:
+  kos-pkg search <запрос>            найти пакеты в репозиториях
+  kos-pkg info <пакет>               подробности о пакете
+  kos-pkg install <пакет>...         установить пакеты (apk add)
+  kos-pkg remove <пакет>...          удалить пакеты (apk del)
+  kos-pkg update                     обновить списки пакетов (apk update)
+  kos-pkg upgrade                    обновить установленные пакеты (apk upgrade)
+  kos-pkg list [шаблон]              список пакетов из индексов
+  kos-pkg list -i [шаблон]           только установленные пакеты
+  kos-pkg clean                      очистить кэш загруженных пакетов
+  kos-pkg --help                     эта справка
+
+Примеры:
+  kos-pkg search firefox
+  kos-pkg info htop
+  kos-pkg install htop tmux
+  kos-pkg remove htop
+
+Для графического каталога: kos-store
+Для обновления системы:   kos-update
+EOF
+}
+
+apk_available() {
+    command -v "$APK" >/dev/null 2>&1
+}
+
+need_apk() {
+    if ! apk_available; then
+        echo "kos-pkg: apk недоступен в этой сборке — пакеты не установить." >&2
+        echo "         Проверьте, что установлен apk-tools." >&2
+        return 1
+    fi
+    return 0
+}
+
+need_root() {
+    if [ "$ALLOW_NONROOT" = "1" ]; then
+        return 0
+    fi
+    if [ "$(id -u 2>/dev/null)" != "0" ]; then
+        echo "kos-pkg: нужны права root. Запустите от имени root (в kOS — вы уже root)." >&2
+        return 1
+    fi
+    return 0
+}
+
+valid_name() {
+    case "$1" in
+        ''|.*|-*|*[!a-z0-9._+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+check_names() {
+    for _n in "$@"; do
+        if ! valid_name "$_n"; then
+            echo "kos-pkg: недопустимое имя пакета '$_n' (разрешены a-z, 0-9, . _ + -)" >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
+repos_hint() {
+    if [ -f /etc/apk/repositories ]; then
+        if ! grep -q '[^[:space:]]' /etc/apk/repositories 2>/dev/null; then
+            echo "Внимание: список репозиториев пуст (/etc/apk/repositories)." >&2
+        fi
+    else
+        echo "Внимание: /etc/apk/repositories не найден — репозитории не настроены." >&2
+    fi
+}
+
+# Понятная причина ошибки apk по его выводу.
+classify_error() {
+    case "$1" in
+        *"network error"*|*"temporary error"*|*"Could not resolve"*|*"could not resolve"*|*"Network is unreachable"*|*"No such host"*|*"Connection refused"*|*"failed to fetch"*|*"timed out"*|*"Timeout"*|*"TLS"*|*"SSL"*)
+            echo "нет связи с репозиторием — проверьте сеть и повторите (kos-netcheck)" ;;
+        *"UNTRUSTED"*|*"BAD signature"*|*"bad signature"*|*"signature"*|*"verify"*)
+            echo "ошибка проверки подписи/ключей репозитория (ключи Alpine лежат в /usr/share/apk/keys)" ;;
+        *"permission denied"*|*"Permission denied"*|*"must be root"*|*"Access denied"*|*"Read-only file system"*)
+            echo "недостаточно прав или файловая система только для чтения (нужен root)" ;;
+        *"unable to select"*|*"not found"*|*"Not found"*|*"No such package"*|*"no packages"*|*"Unable to locate"*|*"not installed"*)
+            echo "пакет не найден (проверьте имя: kos-pkg search <запрос>)" ;;
+        *)
+            echo "apk завершился с ошибкой" ;;
+    esac
+}
+
+run_apk() {
+    _out=$("$APK" "$@" 2>&1)
+    _rc=$?
+    if [ -n "$_out" ]; then
+        printf '%s\n' "$_out"
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        echo "Ошибка: $(classify_error "$_out") (код $_rc)." >&2
+    fi
+    return "$_rc"
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || { usage; exit 2; }
+shift
+
+case "$cmd" in
+    -h|--help|help)
+        usage
+        exit 0
+        ;;
+    search)
+        need_apk || exit 1
+        [ -n "${1:-}" ] || { echo "kos-pkg: укажите запрос: kos-pkg search <запрос>" >&2; exit 2; }
+        _out=$("$APK" search -v "$1" 2>&1)
+        _rc=$?
+        if [ -n "$_out" ]; then
+            printf '%s\n' "$_out"
+        fi
+        if [ "$_rc" -ne 0 ]; then
+            echo "Ошибка: $(classify_error "$_out") (код $_rc)." >&2
+            exit "$_rc"
+        fi
+        if [ -z "$_out" ]; then
+            echo "По запросу '$1' пакетов не найдено."
+            exit 1
+        fi
+        ;;
+    info)
+        need_apk || exit 1
+        [ -n "${1:-}" ] || { echo "kos-pkg: укажите пакет: kos-pkg info <пакет>" >&2; exit 2; }
+        check_names "$1" || exit 2
+        run_apk info "$1"
+        ;;
+    install)
+        need_apk || exit 1
+        need_root || exit 1
+        [ "$#" -gt 0 ] || { echo "kos-pkg: укажите пакет: kos-pkg install <пакет>..." >&2; exit 2; }
+        check_names "$@" || exit 2
+        repos_hint
+        run_apk add "$@"
+        _rc=$?
+        [ "$_rc" -eq 0 ] && echo "Установлено: $*"
+        exit "$_rc"
+        ;;
+    remove|del|uninstall)
+        need_apk || exit 1
+        need_root || exit 1
+        [ "$#" -gt 0 ] || { echo "kos-pkg: укажите пакет: kos-pkg remove <пакет>..." >&2; exit 2; }
+        check_names "$@" || exit 2
+        run_apk del "$@"
+        _rc=$?
+        [ "$_rc" -eq 0 ] && echo "Удалено: $*"
+        exit "$_rc"
+        ;;
+    update)
+        need_apk || exit 1
+        need_root || exit 1
+        repos_hint
+        run_apk update
+        ;;
+    upgrade)
+        need_apk || exit 1
+        need_root || exit 1
+        repos_hint
+        run_apk upgrade
+        ;;
+    list)
+        need_apk || exit 1
+        _inst=0
+        case "${1:-}" in
+            -i|--installed) _inst=1; shift ;;
+        esac
+        if [ "$_inst" -eq 1 ]; then
+            if [ -n "${1:-}" ]; then
+                run_apk list -I "$1"
+            else
+                run_apk list -I
+            fi
+        else
+            if [ -n "${1:-}" ]; then
+                run_apk list "$1"
+            else
+                run_apk list
+            fi
+        fi
+        ;;
+    clean)
+        need_apk || exit 1
+        need_root || exit 1
+        run_apk cache clean
+        ;;
+    *)
+        echo "kos-pkg: неизвестная команда '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,203 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — буфер обмена: copy / paste / clear / history / status
+# ==============================================================================
+# Использует wl-copy/wl-paste (Wayland), если они есть. Иначе — файл
+# /run/kos/clipboard.txt с правами 600 (живёт до перезагрузки).
+# История хранится в /persist/kos-clipboard.history (иначе в /run/kos) и
+# не пополняется строками, похожими на пароли/секреты.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-clip КОМАНДА [АРГУМЕНТЫ]
+
+Буфер обмена kOS (wl-copy/wl-paste или файл-заглушка).
+
+Команды:
+  copy [ТЕКСТ]      скопировать текст (без аргумента — читать stdin)
+  paste             вывести содержимое буфера
+  clear             очистить буфер обмена
+  history [N]       показать последние N записей истории (по умолчанию 10)
+  history clear     очистить историю
+  status            показать бэкенд, пути и размер истории
+  -h, --help        эта справка
+
+Переменные:
+  KOS_CLIP_RUNDIR         каталог состояния (по умолчанию /run/kos)
+  KOS_CLIP_HISTORY_FILE   путь к файлу истории
+  KOS_CLIP_HISTORY=0      отключить запись истории
+
+Внимание: буфер обмена видят все программы вашей сессии. Скопированные
+пароли не попадают в историю, если строка похожа на секрет, но сам буфер
+обмена для паролей использовать не рекомендуется.
+
+Коды возврата: 0 — успех; 2 — ошибка аргументов; 1 — буфер пуст/ошибка.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+RUNDIR=${KOS_CLIP_RUNDIR:-/run/kos}
+CLIPFILE="$RUNDIR/clipboard.txt"
+if [ -n "${KOS_CLIP_HISTORY_FILE:-}" ]; then
+    HISTFILE=$KOS_CLIP_HISTORY_FILE
+elif [ -d /persist ] && [ -w /persist ]; then
+    HISTFILE=/persist/kos-clipboard.history
+else
+    HISTFILE="$RUNDIR/kos-clipboard.history"
+fi
+
+have_wl_copy() { command -v wl-copy >/dev/null 2>&1; }
+have_wl_paste() { command -v wl-paste >/dev/null 2>&1; }
+
+ensure_rundir() {
+    mkdir -p "$RUNDIR" 2>/dev/null || die "не удалось создать каталог: $RUNDIR" 1
+    chmod 700 "$RUNDIR" 2>/dev/null || :
+}
+
+is_secret_text() {
+    printf '%s' "$1" | grep -Eiq '(password|passwd|пароль|secret|token|api[_-]?key|cvv|pin[[:space:]]*:|-----BEGIN [A-Z ]*PRIVATE KEY)'
+}
+
+history_path() {
+    hdir=$(dirname "$HISTFILE")
+    mkdir -p "$hdir" 2>/dev/null || die "не удалось создать каталог истории: $hdir" 1
+}
+
+record_history() {
+    [ "${KOS_CLIP_HISTORY:-1}" = "0" ] && return 0
+    text=$1
+    [ -n "$text" ] || return 0
+    if is_secret_text "$text"; then
+        printf '%s: история: запись похожа на секрет — не сохраняю\n' "$PROG" >&2
+        return 0
+    fi
+    history_path
+    one=$(printf '%s' "$text" | tr '\n\r\t' '   ' | cut -c1-200)
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    umask 077
+    printf '%s\t%s\n' "$ts" "$one" >> "$HISTFILE" 2>/dev/null || return 0
+    chmod 600 "$HISTFILE" 2>/dev/null || :
+    # держим историю компактной: последние 200 строк
+    if [ "$(wc -l < "$HISTFILE" 2>/dev/null || printf 0)" -gt 200 ]; then
+        tail -n 200 "$HISTFILE" > "$HISTFILE.tmp.$$" 2>/dev/null && mv -f "$HISTFILE.tmp.$$" "$HISTFILE" 2>/dev/null
+        chmod 600 "$HISTFILE" 2>/dev/null || :
+    fi
+}
+
+cmd_copy() {
+    if [ $# -gt 0 ]; then
+        text=$*
+    else
+        text=$(cat)
+    fi
+    [ -n "$text" ] || die "нечего копировать: пустой текст" 2
+
+    if have_wl_copy; then
+        if printf '%s' "$text" | wl-copy 2>/dev/null; then
+            record_history "$text"
+            printf 'Скопировано в буфер обмена (wl-copy)\n'
+            return 0
+        fi
+    fi
+
+    ensure_rundir
+    umask 077
+    tmp="$CLIPFILE.tmp.$$"
+    if ! printf '%s' "$text" > "$tmp" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null
+        die "не удалось записать буфер: $CLIPFILE" 1
+    fi
+    chmod 600 "$tmp" 2>/dev/null || :
+    mv -f "$tmp" "$CLIPFILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; die "не удалось сохранить буфер: $CLIPFILE" 1; }
+    chmod 600 "$CLIPFILE" 2>/dev/null || :
+    record_history "$text"
+    printf 'Скопировано в файл-буфер %s (wl-copy недоступен)\n' "$CLIPFILE"
+    return 0
+}
+
+cmd_paste() {
+    if have_wl_paste; then
+        if out=$(wl-paste 2>/dev/null); then
+            [ -n "$out" ] || die "буфер обмена пуст" 1
+            printf '%s\n' "$out"
+            return 0
+        fi
+    fi
+    if [ -r "$CLIPFILE" ]; then
+        out=$(cat "$CLIPFILE" 2>/dev/null)
+        [ -n "$out" ] || die "буфер обмена пуст" 1
+        printf '%s\n' "$out"
+        return 0
+    fi
+    die "буфер обмена пуст (wl-paste недоступен, файл $CLIPFILE не найден)" 1
+}
+
+cmd_clear() {
+    if have_wl_copy; then
+        wl-copy --clear 2>/dev/null || :
+    fi
+    if [ -f "$CLIPFILE" ]; then
+        : > "$CLIPFILE" 2>/dev/null || die "не удалось очистить $CLIPFILE" 1
+        chmod 600 "$CLIPFILE" 2>/dev/null || :
+    fi
+    printf 'Буфер обмена очищен (история сохранена; очистить: kos-clip history clear)\n'
+    return 0
+}
+
+cmd_history() {
+    local_n=10
+    if [ $# -ge 1 ]; then
+        case "$1" in
+            clear|--clear)
+                if [ -f "$HISTFILE" ]; then
+                    : > "$HISTFILE" 2>/dev/null || die "не удалось очистить $HISTFILE" 1
+                    chmod 600 "$HISTFILE" 2>/dev/null || :
+                fi
+                printf 'История буфера обмена очищена\n'
+                return 0
+                ;;
+            *[!0-9]*|'') die "history: ожидается число или clear" 2 ;;
+            *) local_n=$1 ;;
+        esac
+    fi
+    [ "$local_n" -gt 0 ] || die "history: число должно быть положительным" 2
+    if [ ! -s "$HISTFILE" ]; then
+        printf 'История буфера обмена пуста\n'
+        return 0
+    fi
+    tail -n "$local_n" "$HISTFILE"
+    return 0
+}
+
+cmd_status() {
+    backend="файл ($CLIPFILE)"
+    if have_wl_copy || have_wl_paste; then
+        backend="wl-copy/wl-paste$(have_wl_copy && printf '' || printf ' (нет wl-copy)')$(have_wl_paste && printf '' || printf ' (нет wl-paste)')"
+    fi
+    hlines=0
+    [ -f "$HISTFILE" ] && hlines=$(wc -l < "$HISTFILE" 2>/dev/null | tr -d ' ')
+    printf 'kOS — буфер обмена\n'
+    printf '  бэкенд:       %s\n' "$backend"
+    printf '  файл-буфер:   %s%s\n' "$CLIPFILE" "$([ -f "$CLIPFILE" ] && printf '' || printf ' (нет)')"
+    printf '  история:      %s (записей: %s)\n' "$HISTFILE" "${hlines:-0}"
+    printf '  Wayland:      %s\n' "${WAYLAND_DISPLAY:-нет}"
+    printf '  приватность:  пароли не пишутся в историю; буфер виден программам сессии\n'
+    return 0
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+cmd=$1; shift
+case "$cmd" in
+    copy|cp|set) cmd_copy "$@" ;;
+    paste|get|show) cmd_paste "$@" ;;
+    clear) cmd_clear "$@" ;;
+    history|hist) cmd_history "$@" ;;
+    status|info) cmd_status ;;
+    -h|--help|help) usage ;;
+    *) die "неизвестная команда: $cmd (см. --help)" 2 ;;
+esac

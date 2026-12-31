@@ -1,0 +1,348 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-calc: калькулятор выражений в терминале
+# ==============================================================================
+# Выражение разбирается собственным рекурсивным парсером на POSIX awk:
+# никакого eval, только числа, + - * / ^ % ( ) и пробелы. Проценты — это
+# постфиксный оператор (15% = 0.15), степень — ^ (правоассоциативная,
+# ^ имеет приоритет выше унарного минуса: -2^2 = -4).
+#
+# История: /persist/kos-calc.history (fallback /run/kos/kos-calc.history).
+# Переменные для тестов: KOS_CALC_HISTORY, KOS_RUN_DIR.
+# ==============================================================================
+
+APP=kos-calc
+KOS_RUN_DIR=${KOS_RUN_DIR:-/run/kos}
+umask 077
+HIST_FILE=""
+HIST_OFF=0
+
+usage() {
+    cat <<'EOF'
+kos-calc — калькулятор выражений (kOS)
+
+Использование:
+  kos-calc [опции] [выражение...]
+  kos-calc                        интерактивный режим (calc>)
+
+Опции:
+  -h, --help            эта справка
+  -H, --history         показать историю вычислений
+  -c, --clear-history   очистить историю
+  -n, --no-history      не записывать вычисления в историю
+
+Поддерживаются:
+  числа с десятичной точкой, + - * / ( ), пробелы;
+  ^ — степень (2^10 = 1024, 2^-2 = 0.25);
+  % — процент как постфиксный оператор (200*15% = 30).
+
+В интерактивном режиме доступны команды: history, clear, help, quit
+(или exit, q). Ctrl+D и Ctrl+C завершают работу с восстановлением терминала.
+
+Примеры:
+  kos-calc "2 + 2 * 2"            → 6
+  kos-calc "(1 + 2) * 3"          → 9
+  kos-calc "200 * 15%"            → 30
+  kos-calc "2^10 / 4"             → 256
+  kos-calc                        интерактивно
+
+Коды возврата: 0 — успех, 1 — ошибка вычисления, 2 — неверные аргументы.
+EOF
+}
+
+err() {
+    printf '%s: %s\n' "$APP" "$*" >&2
+}
+
+persist_ok() {
+    [ -d /persist ] || return 1
+    if command -v mountpoint >/dev/null 2>&1; then
+        if mountpoint -q /persist 2>/dev/null; then
+            return 0
+        fi
+    fi
+    grep -qs '^[^ ]* /persist ' /proc/mounts 2>/dev/null
+}
+
+resolve_history() {
+    if [ -n "${KOS_CALC_HISTORY:-}" ]; then
+        HIST_FILE=$KOS_CALC_HISTORY
+    elif persist_ok; then
+        HIST_FILE=/persist/kos-calc.history
+    else
+        HIST_FILE=$KOS_RUN_DIR/kos-calc.history
+    fi
+}
+
+# Возвращает 0 и печатает результат в RESULT, либо возвращает 1 и печатает
+# причину в RESULT. Никакой пользовательский текст не попадает в shell.
+calc_eval() {
+    RESULT=$(EXPR="$1" awk '
+    function fail(msg) {
+        print msg
+        exit 3
+    }
+    function tokenize(   i, c, num, dot, n) {
+        n = 0
+        i = 1
+        while (i <= len) {
+            c = substr(expr, i, 1)
+            if (c == " " || c == "\t") { i++; continue }
+            if (c ~ /[0-9.]/) {
+                num = ""
+                dot = 0
+                while (i <= len) {
+                    c = substr(expr, i, 1)
+                    if (c ~ /[0-9]/) {
+                        num = num c
+                        i++
+                    } else if (c == "." && !dot) {
+                        dot = 1
+                        num = num c
+                        i++
+                    } else if (c == ".") {
+                        fail("ошибка: лишняя точка в числе")
+                    } else {
+                        break
+                    }
+                }
+                if (num == ".") fail("ошибка: число без цифр")
+                n++
+                tk[n] = "num"
+                tv[n] = num + 0
+                continue
+            }
+            if (c == "+" || c == "-" || c == "*" || c == "/" ||
+                c == "^" || c == "%" || c == "(" || c == ")") {
+                n++
+                tk[n] = c
+                i++
+                continue
+            }
+            fail("ошибка: недопустимый символ: " c)
+        }
+        nt = n
+    }
+    function peek() { return (p <= nt) ? tk[p] : "" }
+    function advance() { p++ }
+    function parse_expr(   v, op) {
+        v = parse_term()
+        while (1) {
+            op = peek()
+            if (op == "+") { advance(); v += parse_term() }
+            else if (op == "-") { advance(); v -= parse_term() }
+            else return v
+        }
+    }
+    function parse_term(   v, op, rhs) {
+        v = parse_unary()
+        while (1) {
+            op = peek()
+            if (op == "*") {
+                advance()
+                v *= parse_unary()
+            } else if (op == "/") {
+                advance()
+                rhs = parse_unary()
+                if (rhs == 0) fail("ошибка: деление на ноль")
+                v /= rhs
+            } else {
+                return v
+            }
+        }
+    }
+    function parse_unary(   op) {
+        op = peek()
+        if (op == "+") { advance(); return parse_unary() }
+        if (op == "-") { advance(); return -parse_unary() }
+        return parse_power()
+    }
+    function parse_power(   base) {
+        base = parse_postfix()
+        if (peek() == "^") {
+            advance()
+            return base ^ parse_unary()
+        }
+        return base
+    }
+    function parse_postfix(   v) {
+        v = parse_primary()
+        while (peek() == "%") {
+            advance()
+            v /= 100
+        }
+        return v
+    }
+    function parse_primary(   v, op) {
+        op = peek()
+        if (op == "num") {
+            v = tv[p]
+            advance()
+            return v
+        }
+        if (op == "(") {
+            advance()
+            v = parse_expr()
+            if (peek() != ")") fail("ошибка: пропущена закрывающая скобка")
+            advance()
+            return v
+        }
+        if (op == "") fail("ошибка: неполное выражение")
+        fail("ошибка: неожиданный символ: " op)
+    }
+    function format_result(x,   s) {
+        if (x != x || (x - x) != 0) fail("ошибка: результат не определён")
+        s = sprintf("%.10f", x)
+        sub(/0+$/, "", s)
+        sub(/\.$/, "", s)
+        if (s == "-0" || s == "") s = "0"
+        return s
+    }
+    BEGIN {
+        expr = ENVIRON["EXPR"]
+        len = length(expr)
+        if (expr ~ /^\n/ || expr ~ /\n/) fail("ошибка: перенос строки не допускается")
+        tokenize()
+        if (nt == 0) fail("ошибка: пустое выражение")
+        p = 1
+        val = parse_expr()
+        if (p <= nt) fail("ошибка: лишний символ: " tk[p])
+        print format_result(val)
+    }' 2>&1)
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        [ -n "$RESULT" ] || RESULT="ошибка вычисления"
+        return 1
+    fi
+    return 0
+}
+
+ensure_history_dir() {
+    _dir=${HIST_FILE%/*}
+    [ "$_dir" != "$HIST_FILE" ] || _dir=.
+    if [ ! -d "$_dir" ]; then
+        mkdir -p "$_dir" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
+record_history() {
+    [ "$HIST_OFF" -eq 1 ] && return 0
+    [ -n "$HIST_FILE" ] || resolve_history
+    ensure_history_dir || return 0
+    printf '%s = %s\n' "$1" "$2" >> "$HIST_FILE" 2>/dev/null || true
+    chmod 600 "$HIST_FILE" 2>/dev/null || true
+}
+
+show_history() {
+    [ -n "$HIST_FILE" ] || resolve_history
+    if [ ! -f "$HIST_FILE" ] || [ ! -s "$HIST_FILE" ]; then
+        printf '%s\n' 'История пуста.'
+        return 0
+    fi
+    cat "$HIST_FILE"
+}
+
+clear_history() {
+    [ -n "$HIST_FILE" ] || resolve_history
+    rm -f "$HIST_FILE" 2>/dev/null || return 1
+    printf '%s\n' 'История очищена.'
+    return 0
+}
+
+evaluate() {
+    _expr=$1
+    if calc_eval "$_expr"; then
+        printf '%s\n' "$RESULT"
+        record_history "$_expr" "$RESULT"
+        return 0
+    fi
+    err "$RESULT"
+    return 1
+}
+
+cleanup() {
+    :
+}
+
+run_interactive() {
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    while :; do
+        printf 'calc> '
+        IFS= read -r _line || { printf '\n'; break; }
+        _line=$(printf '%s' "$_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        [ -n "$_line" ] || continue
+        case "$_line" in
+            quit|exit|q|выход|в) break ;;
+            history|история|h) show_history; continue ;;
+            clear|cls|очистить) printf '\033[2J\033[H'; continue ;;
+            help|справка|'?') usage; continue ;;
+        esac
+        evaluate "$_line" || true
+    done
+    return 0
+}
+
+MODE=eval
+EXPR_ARGS=""
+HAVE_EXPR=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -H|--history) MODE=history; shift ;;
+        -c|--clear-history) MODE=clear; shift ;;
+        -n|--no-history) HIST_OFF=1; shift ;;
+        --) shift; break ;;
+        -*)
+            if printf '%s' "$1" | grep -q -- '^-[0-9.(]'; then
+                break
+            fi
+            err "неизвестная опция: $1 (см. kos-calc --help)"
+            exit 2
+            ;;
+        *) break ;;
+    esac
+done
+
+if [ $# -gt 0 ]; then
+    HAVE_EXPR=1
+    EXPR_ARGS=$*
+fi
+
+resolve_history
+
+case "$MODE" in
+    history)
+        show_history
+        exit $?
+        ;;
+    clear)
+        clear_history
+        exit $?
+        ;;
+esac
+
+if [ "$HAVE_EXPR" -eq 1 ]; then
+    evaluate "$EXPR_ARGS"
+    exit $?
+fi
+
+if [ -t 0 ]; then
+    run_interactive
+    exit $?
+fi
+
+_rc=0
+while IFS= read -r _line || [ -n "$_line" ]; do
+    _line=$(printf '%s' "$_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    [ -n "$_line" ] || continue
+    case "$_line" in
+        quit|exit|q) break ;;
+    esac
+    evaluate "$_line" || _rc=1
+done
+exit "$_rc"

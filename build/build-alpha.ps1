@@ -25,10 +25,10 @@ Write-Host "[kOS] base image..." -ForegroundColor Cyan
 
 Write-Host "[kOS] apk packages..." -ForegroundColor Cyan
 $list = Join-Path $out 'apk-list.txt'
-if (-not (Test-Path $list)) {
-    python (Join-Path $me 'apkfetch.py')
-    if ($LASTEXITCODE -ne 0) { throw "apkfetch failed" }
-}
+# Always refresh the list: apkfetch is a no-op for cached packages and picks
+# up new ROOTS without a manual delete of out/apk-list.txt.
+python (Join-Path $me 'apkfetch.py')
+if ($LASTEXITCODE -ne 0) { throw "apkfetch failed" }
 
 Write-Host "[kOS] wallpaper + theme assets..." -ForegroundColor Cyan
 python (Join-Path $me 'gen_wallpaper.py') | Out-Null
@@ -57,6 +57,24 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 }
 $buildLine = "version=$Version label=$label tag=v$Version build_time_utc=$buildTime commit=$commit packages=$pkgCount"
 Set-Content -Path (Join-Path $kosEtc 'build') -Value $buildLine -Encoding ascii
+
+Write-Host "[kOS] third-party notices..." -ForegroundColor Cyan
+try { python (Join-Path $me 'gen_third_party.py') | Out-Null } catch { Write-Warning "gen_third_party failed: $_" }
+$docDir = Join-Path $root 'rootfs-gfx/usr/share/doc/kos'
+$docLic = Join-Path $docDir 'licenses'
+New-Item -ItemType Directory -Force -Path $docLic | Out-Null
+foreach ($f in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'SOURCE_OFFER.md')) {
+    $srcFile = Join-Path $root $f
+    if (Test-Path $srcFile) { Copy-Item -Force -Path $srcFile -Destination (Join-Path $docDir $f) }
+}
+$licSrc = Join-Path $root 'licenses'
+if (Test-Path $licSrc) {
+    Get-ChildItem -Path $licSrc -File | ForEach-Object { Copy-Item -Force -Path $_.FullName -Destination (Join-Path $docLic $_.Name) }
+}
+
+Write-Host "[kOS] kOS package repository..." -ForegroundColor Cyan
+python (Join-Path $me 'kos_repo.py')
+if ($LASTEXITCODE -ne 0) { throw "kos_repo failed" }
 
 Write-Host "[kOS] packing $label initramfs (this takes a while)..." -ForegroundColor Cyan
 $image = Join-Path $out "kOS-$label-initramfs.cpio.gz"

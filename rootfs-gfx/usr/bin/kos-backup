@@ -1,0 +1,700 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — резервное копирование и восстановление конфигов (/persist)
+# ==============================================================================
+# Создаёт архив tar.gz только из пользовательских конфигов kOS и умеет их
+# восстанавливать. Перед восстановлением проверяет имена файлов в архиве
+# (защита от path traversal) и делает снимок текущих конфигов.
+#
+# Состав архива: theme, presets, kos-shortcuts.conf, kos-desktop*.conf,
+# kos-theme.conf, kos-lock.conf, kos-firewall.conf, kos-notes, kos-todo.txt,
+# kos-vault.enc. В архиве лежат только эти файлы (без паролей в открытом
+# виде: kos-lock.conf — хэш, kos-vault.enc — шифр), но сам архив храните
+# с правами 600 и никому не передавайте.
+#
+# Использование:
+#   kos-backup                      TUI
+#   kos-backup backup               создать копию
+#   kos-backup list                 список копий
+#   kos-backup restore <файл>       восстановить копию
+#   kos-backup prune [N]            оставить N последних копий (по умолчанию 5)
+#   kos-backup status               состояние
+#   kos-backup --help
+#
+# Переменные окружения (для тестов):
+#   KOS_PERSIST_DIR   каталог постоянных данных (по умолчанию /persist)
+#   KOS_BACKUP_DIR    куда складывать архивы (по умолчанию <persist>/backups)
+#   KOS_RUN_DIR       временный каталог (по умолчанию /run/kos)
+# ==============================================================================
+
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+CONFIG_FILES="theme presets kos-shortcuts.conf kos-theme.conf kos-lock.conf kos-firewall.conf kos-notes kos-todo.txt kos-vault.enc"
+
+persist_ready() {
+    [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]
+}
+
+resolve_backup_dir() {
+    if [ -n "${KOS_BACKUP_DIR:-}" ]; then
+        BACKUP_DIR="$KOS_BACKUP_DIR"
+    elif persist_ready; then
+        BACKUP_DIR="$PERSIST_DIR/backups"
+    else
+        BACKUP_DIR="$RUN_DIR/backups"
+    fi
+}
+
+ask_yes() {
+    if [ ! -t 0 ]; then
+        printf '%s [y/N] (нет терминала — нужен --yes)\n' "$1"
+        return 1
+    fi
+    printf '%s [y/N] ' "$1"
+    IFS= read -r _ans || _ans=""
+    case "$_ans" in
+        y|Y|yes|YES|д|Д|да|Да|ДА) return 0 ;;
+    esac
+    return 1
+}
+
+collect_files() {
+    CF=""
+    for _f in $CONFIG_FILES; do
+        if [ -e "$PERSIST_DIR/$_f" ]; then
+            CF="$CF $_f"
+        fi
+    done
+    for _f in "$PERSIST_DIR"/kos-desktop*.conf; do
+        [ -e "$_f" ] || continue
+        _b=${_f##*/}
+        case "$_b" in
+            *[!A-Za-z0-9._-]*) continue ;;
+        esac
+        case " $CF " in
+            *" $_b "*) ;;
+            *) CF="$CF $_b" ;;
+        esac
+    done
+    CF=${CF# }
+}
+
+allowed_name() {
+    case "$1" in
+        theme|presets|kos-shortcuts.conf|kos-theme.conf|kos-lock.conf|kos-firewall.conf|kos-notes|kos-todo.txt|kos-vault.enc|kos-desktop.conf|kos-desktop-*.conf|kos-desktop_*.conf) return 0 ;;
+    esac
+    return 1
+}
+
+do_backup() {
+    _tag="${1:-backup}"
+    if ! persist_ready; then
+        echo "Постоянный каталог $PERSIST_DIR недоступен — сохраняю копию во временный $RUN_DIR/backups."
+        echo "Внимание: временный каталог очищается при перезагрузке."
+    fi
+    resolve_backup_dir
+    collect_files
+    if [ -z "$CF" ]; then
+        echo "В $PERSIST_DIR не найдено конфигов kOS — резервная копия не создана."
+        return 1
+    fi
+    if ! mkdir -p "$BACKUP_DIR" 2>/dev/null; then
+        echo "Не удалось создать каталог для копий: $BACKUP_DIR"
+        return 1
+    fi
+    _ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+    [ -n "$_ts" ] || _ts=$(date +%s)
+    _name="kos-backup-$_ts.tar.gz"
+    _n=2
+    while [ -e "$BACKUP_DIR/$_name" ]; do
+        _name="kos-backup-$_ts-$_n.tar.gz"
+        _n=$((_n + 1))
+    done
+    _out="$BACKUP_DIR/$_name"
+    _oldumask=$(umask)
+    umask 077
+    if ! ( cd "$PERSIST_DIR" && tar -czf "$_out" $CF ) 2>/dev/null; then
+        umask "$_oldumask"
+        rm -f "$_out" 2>/dev/null
+        echo "Не удалось создать архив $_out."
+        return 1
+    fi
+    umask "$_oldumask"
+    chmod 600 "$_out" 2>/dev/null
+    if ! tar -tzf "$_out" >/dev/null 2>&1; then
+        rm -f "$_out" 2>/dev/null
+        echo "Архив повреждён при проверке — удалён."
+        return 1
+    fi
+    _size=$(du -h "$_out" 2>/dev/null | cut -f1)
+    [ -n "$_size" ] || _size=$(wc -c < "$_out" 2>/dev/null | tr -d ' ')
+    echo "Создана резервная копия: $_out ($_size)"
+    echo "Файлов в архиве: $CF"
+    if [ "$_tag" != "pre-restore" ]; then
+        case "$_out" in
+            "$RUN_DIR"/*)
+                echo "Совет: подключите /persist, чтобы копии пережили перезагрузку."
+                ;;
+        esac
+    fi
+    return 0
+}
+
+list_archives() {
+    resolve_backup_dir
+    ls -1 "$BACKUP_DIR"/kos-backup-*.tar.gz 2>/dev/null
+}
+
+do_list() {
+    resolve_backup_dir
+    _any=0
+    for _f in "$BACKUP_DIR"/kos-backup-*.tar.gz; do
+        [ -e "$_f" ] || continue
+        _any=1
+        break
+    done
+    if [ "$_any" -eq 0 ]; then
+        echo "Резервных копий нет (каталог: $BACKUP_DIR)."
+        return 0
+    fi
+    printf 'Резервные копии в %s:\n\n' "$BACKUP_DIR"
+    for _f in "$BACKUP_DIR"/kos-backup-*.tar.gz; do
+        [ -e "$_f" ] || continue
+        _b=${_f##*/}
+        _sz=$(du -h "$_f" 2>/dev/null | cut -f1)
+        _dt=$(date -r "$_f" '+%Y-%m-%d %H:%M' 2>/dev/null)
+        [ -n "$_dt" ] || _dt="-"
+        printf '  %-36s %6s  %s\n' "$_b" "${_sz:-?}" "$_dt"
+    done
+    return 0
+}
+
+validate_archive() {
+    _members=$(tar -tzf "$VA_FILE" 2>/dev/null) || {
+        echo "Не удалось прочитать архив (это не tar.gz?): $VA_FILE"
+        return 1
+    }
+    if [ -z "$_members" ]; then
+        echo "Архив пуст: $VA_FILE"
+        return 1
+    fi
+    _bad=0
+    _oldifs=$IFS
+    IFS='
+'
+    for _m in $_members; do
+        IFS=$_oldifs
+        case "$_m" in
+            */)
+                _d=${_m%/}
+                case "$_d" in
+                    theme|presets) ;;
+                    *) echo "Отклонён каталог в архиве: $_m"; _bad=1 ;;
+                esac
+                IFS='
+'
+                continue
+                ;;
+        esac
+        case "$_m" in
+            /*|*..*|*\\*)
+                echo "Отклонён подозрительный путь в архиве: $_m"
+                _bad=1
+                IFS='
+'
+                continue
+                ;;
+        esac
+        case "$_m" in
+            */*)
+                case "$_m" in
+                    presets/*)
+                        _sub=${_m#presets/}
+                        case "$_sub" in
+                            ''|*/*|*[!A-Za-z0-9._-]*)
+                                echo "Отклонён подозрительный путь в архиве: $_m"
+                                _bad=1
+                                ;;
+                        esac
+                        ;;
+                    *)
+                        echo "Отклонён вложенный путь в архиве: $_m"
+                        _bad=1
+                        ;;
+                esac
+                IFS='
+'
+                continue
+                ;;
+        esac
+        if ! allowed_name "$_m"; then
+            echo "Отклонён файл не из конфигов kOS: $_m"
+            _bad=1
+        fi
+        IFS='
+'
+    done
+    IFS=$_oldifs
+    [ "$_bad" -eq 0 ] || return 1
+    return 0
+}
+
+resolve_archive() {
+    RA_ARG="$1"
+    if [ -f "$RA_ARG" ]; then
+        RA_FILE="$RA_ARG"
+        return 0
+    fi
+    resolve_backup_dir
+    if [ -f "$BACKUP_DIR/$RA_ARG" ]; then
+        RA_FILE="$BACKUP_DIR/$RA_ARG"
+        return 0
+    fi
+    return 1
+}
+
+# Восстановление: do_restore <файл> [yes|no]
+do_restore() {
+    _file="$1"
+    _yes="${2:-no}"
+    resolve_archive "$_file" || {
+        echo "Архив не найден: $_file"
+        resolve_backup_dir
+        echo "Посмотрите список: kos-backup list"
+        return 1
+    }
+    VA_FILE="$RA_FILE"
+    echo "Проверка архива: ${RA_FILE##*/}"
+    if ! validate_archive; then
+        echo "Восстановление отменено — архив не прошёл проверку."
+        return 1
+    fi
+    if ! persist_ready; then
+        echo "Постоянный каталог $PERSIST_DIR недоступен — восстанавливать некуда."
+        return 1
+    fi
+    printf 'Будут восстановлены файлы:\n'
+    tar -tzf "$RA_FILE" 2>/dev/null | sed 's/^/  /'
+    echo "Внимание: в архиве могут быть хэш блокировки (kos-lock.conf) и шифр хранилища (kos-vault.enc)."
+    if [ "$_yes" != "yes" ]; then
+        ask_yes "Восстановить конфиги из ${RA_FILE##*/}?" || { echo "Отменено."; return 1; }
+    fi
+    # Снимок текущих конфигов, чтобы можно было вернуться назад.
+    do_backup "pre-restore" >/dev/null 2>&1 || true
+    _tmp="$RUN_DIR/kos-restore.$$"
+    mkdir -p "$_tmp" 2>/dev/null || _tmp="${TMPDIR:-/tmp}/kos-restore.$$"
+    mkdir -p "$_tmp" 2>/dev/null || { echo "Не удалось создать временный каталог для распаковки."; return 1; }
+    if ! tar -xzf "$RA_FILE" -C "$_tmp" 2>/dev/null; then
+        rm -rf "$_tmp"
+        echo "Не удалось распаковать архив."
+        return 1
+    fi
+    _cnt=0
+    _list=$(tar -tzf "$RA_FILE" 2>/dev/null)
+    _oldifs=$IFS
+    IFS='
+'
+    for _m in $_list; do
+        IFS=$_oldifs
+        case "$_m" in
+            */)
+                _d=${_m%/}
+                mkdir -p "$PERSIST_DIR/$_d" 2>/dev/null
+                IFS='
+'
+                continue
+                ;;
+        esac
+        if [ -f "$_tmp/$_m" ]; then
+            _dst="$PERSIST_DIR/$_m"
+            case "$_m" in
+                */*) mkdir -p "${_dst%/*}" 2>/dev/null ;;
+            esac
+            if cp -p "$_tmp/$_m" "$_dst" 2>/dev/null; then
+                _cnt=$((_cnt + 1))
+            else
+                echo "Не удалось восстановить: $_m"
+            fi
+        fi
+        IFS='
+'
+    done
+    IFS=$_oldifs
+    rm -rf "$_tmp"
+    echo "Восстановлено файлов: $_cnt"
+    echo "Предыдущее состояние сохранено в новой резервной копии (см. kos-backup list)."
+    return 0
+}
+
+do_prune() {
+    _keep="${1:-5}"
+    _yes="${2:-no}"
+    case "$_keep" in
+        ''|*[!0-9]*) echo "kos-backup: N должно быть числом (оставить N последних копий)."; return 1 ;;
+    esac
+    resolve_backup_dir
+    _all=$(ls -1 "$BACKUP_DIR"/kos-backup-*.tar.gz 2>/dev/null | sort -r)
+    if [ -z "$_all" ]; then
+        echo "Резервных копий нет (каталог: $BACKUP_DIR)."
+        return 0
+    fi
+    _total=$(printf '%s\n' "$_all" | grep -c '')
+    if [ "$_total" -le "$_keep" ]; then
+        echo "Копий: $_total, удалять нечего (оставляем $_keep)."
+        return 0
+    fi
+    _del=$(printf '%s\n' "$_all" | tail -n +$((_keep + 1)))
+    _cnt=$(printf '%s\n' "$_del" | grep -c '')
+    echo "Будут удалены старые копии ($_cnt):"
+    printf '%s\n' "$_del" | sed 's|.*/|  |'
+    if [ "$_yes" != "yes" ]; then
+        ask_yes "Удалить эти копии?" || { echo "Отменено."; return 1; }
+    fi
+    _gone=0
+    _oldifs=$IFS
+    IFS='
+'
+    for _f in $_del; do
+        IFS=$_oldifs
+        [ -n "$_f" ] || { IFS='
+'; continue; }
+        if rm -f "$_f" 2>/dev/null; then _gone=$((_gone + 1)); fi
+        IFS='
+'
+    done
+    IFS=$_oldifs
+    echo "Удалено копий: $_gone"
+    return 0
+}
+
+show_status() {
+    resolve_backup_dir
+    echo "Резервное копирование kOS"
+    echo "Постоянный каталог: $PERSIST_DIR — $(persist_ready && echo 'доступен' || echo 'НЕДОСТУПЕН (live-режим?)')"
+    echo "Каталог копий:      $BACKUP_DIR"
+    _cnt=0
+    _sum=0
+    for _f in "$BACKUP_DIR"/kos-backup-*.tar.gz; do
+        [ -e "$_f" ] || continue
+        _cnt=$((_cnt + 1))
+        _s=$(wc -c < "$_f" 2>/dev/null | tr -d ' ')
+        case "$_s" in ''|*[!0-9]*) _s=0 ;; esac
+        _sum=$((_sum + _s))
+    done
+    echo "Копий:              $_cnt (всего $((_sum / 1024)) КБ)"
+    if [ "$_cnt" -gt 0 ]; then
+        _last=$(ls -1t "$BACKUP_DIR"/kos-backup-*.tar.gz 2>/dev/null | head -n 1)
+        [ -n "$_last" ] && echo "Последняя:          ${_last##*/}"
+    fi
+    _free=$(df -h "$PERSIST_DIR" 2>/dev/null | awk 'NR==2 {print $4}')
+    [ -n "$_free" ] && echo "Свободно на диске:  $_free"
+    echo "В копию входят: theme, presets, kos-shortcuts.conf, kos-desktop*.conf, kos-theme.conf,"
+    echo "                kos-lock.conf, kos-firewall.conf, kos-notes, kos-todo.txt, kos-vault.enc"
+    return 0
+}
+
+usage() {
+    cat <<'EOF'
+kos-backup — резервное копирование конфигов kOS
+
+Использование:
+  kos-backup                        открыть меню (TUI)
+  kos-backup backup                 создать резервную копию конфигов
+  kos-backup list                   показать список копий
+  kos-backup restore <файл>         восстановить конфиги из копии
+  kos-backup restore <файл> --yes   без вопроса подтверждения
+  kos-backup prune [N]              оставить N последних копий (по умолчанию 5)
+  kos-backup prune N --yes          без вопроса подтверждения
+  kos-backup status                 состояние резервного копирования
+  kos-backup --help                 эта справка
+
+Куда сохраняется: /persist/backups/kos-backup-YYYYMMDD-HHMMSS.tar.gz (права 600),
+если /persist недоступен — /run/kos/backups (до перезагрузки).
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# TUI
+# ------------------------------------------------------------------------------
+setup_colors() {
+    if [ -r /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env 2>/dev/null
+    fi
+    : "${KOS_BG_RGB:=13;9;6}"
+    : "${KOS_TEXT_RGB:=234;220;203}"
+    : "${KOS_ACCENT2_RGB:=231;188;151}"
+    : "${KOS_ACCENT_RGB:=224;169;122}"
+    : "${KOS_MUTED_RGB:=166;146;126}"
+    : "${KOS_DIM_RGB:=106;88;72}"
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+    OK=$(printf '\033[38;2;150;200;140m')
+    WARN=$(printf '\033[38;2;220;170;100m')
+    ERR=$(printf '\033[38;2;220;120;100m')
+    RST=$(printf '\033[0m\033[38;2;%sm\033[48;2;%sm' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+    CLEAR=$(printf '\033[38;2;%sm\033[48;2;%sm\033[2J\033[H' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+}
+
+TTY_STATE=""
+TUI_ACTIVE=0
+tui_enter() {
+    TUI_ACTIVE=1
+    printf '\033[?25l\033[?7l\033[2J\033[H'
+    if [ -t 0 ] && TTY_STATE=$(stty -g 2>/dev/null); then
+        stty -echo 2>/dev/null
+    else
+        TTY_STATE=""
+    fi
+}
+
+tui_leave() {
+    [ "$TUI_ACTIVE" = "1" ] || return 0
+    TUI_ACTIVE=0
+    printf '\033[0m\033[?7h\033[?25h'
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+}
+
+cleanup() {
+    tui_leave
+    if [ -n "${TMPD:-}" ] && [ -d "$TMPD" ]; then
+        rm -rf "$TMPD"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+term_cols() {
+    _c=$(stty size 2>/dev/null | cut -d' ' -f2)
+    case "$_c" in ''|*[!0-9]*) _c=70 ;; esac
+    [ "$_c" -lt 24 ] && _c=24
+    printf '%s' "$_c"
+}
+
+term_rows() {
+    _r=$(stty size 2>/dev/null | cut -d' ' -f1)
+    case "$_r" in ''|*[!0-9]*) _r=24 ;; esac
+    [ "$_r" -lt 8 ] && _r=8
+    printf '%s' "$_r"
+}
+
+read_key() {
+    if [ -n "$TTY_STATE" ]; then
+        stty raw -echo min 1 time 0 2>/dev/null
+    fi
+    rk_c=$(dd bs=1 count=1 2>/dev/null)
+    rk_cr=$(printf '\r')
+    rk_nl='
+'
+    case "$rk_c" in
+        '') printf 'EOF'; return ;;
+        "$(printf '\033')")
+            if [ -n "$TTY_STATE" ]; then
+                stty -icanon min 0 time 1 2>/dev/null
+            fi
+            rk_s=$(dd bs=2 count=1 2>/dev/null)
+            case "$rk_s" in
+                '[A'|'OA') printf 'UP' ;;
+                '[B'|'OB') printf 'DOWN' ;;
+                '[C'|'OC') printf 'RIGHT' ;;
+                '[D'|'OD') printf 'LEFT' ;;
+                *) printf 'ESC' ;;
+            esac
+            ;;
+        "$rk_cr"|"$rk_nl") printf 'ENTER' ;;
+        q|Q) printf 'q' ;;
+        *) printf '%s' "$rk_c" ;;
+    esac
+}
+
+# select_from_list <файл со строками "ключ|заголовок"> <шапка> <начальный выбор>
+select_from_list() {
+    sl_file="$1"
+    sl_header="$2"
+    sl_sel="${3:-1}"
+    sl_count=$(grep -c '' "$sl_file" 2>/dev/null)
+    case "$sl_count" in ''|*[!0-9]*) sl_count=0 ;; esac
+    [ "$sl_count" -lt 1 ] && return 1
+    [ "$sl_sel" -gt "$sl_count" ] && sl_sel=$sl_count
+    [ "$sl_sel" -lt 1 ] && sl_sel=1
+    while :; do
+        sl_rows=$(term_rows)
+        sl_vis=$((sl_rows - 5))
+        [ "$sl_vis" -lt 3 ] && sl_vis=3
+        sl_top=1
+        if [ "$sl_sel" -gt "$sl_vis" ]; then
+            sl_top=$((sl_sel - sl_vis + 1))
+        fi
+        sl_end=$((sl_top + sl_vis - 1))
+        [ "$sl_end" -gt "$sl_count" ] && sl_end=$sl_count
+        printf '%s' "$CLEAR"
+        printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
+        printf '  %s↑↓ выбор · Enter открыть · q назад%s\n\n' "$DIM" "$RST"
+        sl_i=$sl_top
+        while [ "$sl_i" -le "$sl_end" ]; do
+            sl_line=$(sed -n "${sl_i}p" "$sl_file")
+            sl_rest=${sl_line#*|}
+            if [ "$sl_i" -eq "$sl_sel" ]; then
+                printf '  %s▸ %s%s\n' "$ACC" "$sl_rest" "$RST"
+            else
+                printf '    %s%s%s\n' "$TXT" "$sl_rest" "$RST"
+            fi
+            sl_i=$((sl_i + 1))
+        done
+        if [ "$sl_count" -gt "$sl_vis" ]; then
+            printf '\n  %sстроки %s–%s из %s%s\n' "$DIM" "$sl_top" "$sl_end" "$sl_count" "$RST"
+        fi
+        sl_k=$(read_key)
+        case "$sl_k" in
+            UP|k) [ "$sl_sel" -gt 1 ] && sl_sel=$((sl_sel - 1)) ;;
+            DOWN|j) [ "$sl_sel" -lt "$sl_count" ] && sl_sel=$((sl_sel + 1)) ;;
+            ENTER)
+                SEL_LINE=$(sed -n "${sl_sel}p" "$sl_file")
+                SEL_KEY=${SEL_LINE%%|*}
+                SEL_REST=${SEL_LINE#*|}
+                return 0
+                ;;
+            q|ESC|EOF) return 1 ;;
+        esac
+    done
+}
+
+press_enter() {
+    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    if [ -t 0 ]; then
+        IFS= read -r _pe || true
+    else
+        printf '\n'
+    fi
+}
+
+tui_run_op() {
+    tui_leave
+    printf '\n'
+    "$@"
+    _rc=$?
+    press_enter
+    tui_enter
+    return $_rc
+}
+
+TMPD=""
+run_tui() {
+    if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+        echo "kos-backup: для меню нужен терминал (запустите в kos-term или foot)." >&2
+        usage >&2
+        exit 2
+    fi
+    setup_colors
+    TMPD="${TMPDIR:-/tmp}/kos-backup.$$"
+    mkdir -p "$TMPD" 2>/dev/null || TMPD=""
+    tui_enter
+    while :; do
+        resolve_backup_dir
+        _cnt=0
+        for _f in "$BACKUP_DIR"/kos-backup-*.tar.gz; do
+            [ -e "$_f" ] || continue
+            _cnt=$((_cnt + 1))
+        done
+        _menu="$TMPD/menu"
+        {
+            printf 'backup|Сделать резервную копию конфигов\n'
+            printf 'list|Список копий (%s)\n' "$_cnt"
+            printf 'restore|Восстановить из копии…\n'
+            printf 'prune|Удалить старые копии (оставить 5)\n'
+            printf 'status|Статус\n'
+            printf 'quit|Выход\n'
+        } > "$_menu"
+        _title="kOS · Резервные копии"
+        if ! select_from_list "$_menu" "$_title" 1; then
+            break
+        fi
+        case "$SEL_KEY" in
+            backup)
+                tui_run_op do_backup "backup" ;;
+            list)
+                tui_run_op do_list ;;
+            restore)
+                _files="$TMPD/restore"
+                : > "$_files"
+                for _f in "$BACKUP_DIR"/kos-backup-*.tar.gz; do
+                    [ -e "$_f" ] || continue
+                    _sz=$(du -h "$_f" 2>/dev/null | cut -f1)
+                    printf '%s|%s  (%s)\n' "${_f##*/}" "${_f##*/}" "${_sz:-?}" >> "$_files"
+                done
+                if [ -s "$_files" ]; then
+                    if select_from_list "$_files" "Восстановить из копии" 1; then
+                        tui_run_op do_restore "$SEL_KEY" "no"
+                    fi
+                else
+                    tui_leave
+                    echo "Резервных копий нет ($BACKUP_DIR)."
+                    press_enter
+                    tui_enter
+                fi
+                ;;
+            prune)
+                tui_run_op do_prune 5 "no" ;;
+            status)
+                tui_run_op show_status ;;
+            quit|q)
+                break ;;
+        esac
+    done
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Разбор аргументов
+# ------------------------------------------------------------------------------
+resolve_backup_dir
+
+case "${1:-}" in
+    "")
+        run_tui
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    backup)
+        do_backup "backup"
+        ;;
+    list)
+        do_list
+        ;;
+    restore)
+        shift
+        _file="${1:-}"
+        _yes="no"
+        [ -n "$_file" ] || { echo "kos-backup: укажите файл копии: kos-backup restore <файл>" >&2; exit 2; }
+        [ "${2:-}" = "--yes" ] && _yes="yes"
+        do_restore "$_file" "$_yes"
+        ;;
+    prune)
+        shift
+        _keep="5"
+        _yes="no"
+        for _a in "$@"; do
+            case "$_a" in
+                --yes) _yes="yes" ;;
+                ''|*[!0-9]*) echo "kos-backup: N должно быть числом." >&2; exit 2 ;;
+                *) _keep="$_a" ;;
+            esac
+        done
+        do_prune "$_keep" "$_yes"
+        ;;
+    status)
+        show_status
+        ;;
+    *)
+        echo "kos-backup: неизвестная команда '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

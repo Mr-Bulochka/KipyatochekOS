@@ -1,0 +1,518 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — аудит локальных паролей и хэшей (/etc/shadow, /etc/passwd).
+# ==============================================================================
+# Проверяет:
+#   - права и владельца shadow/passwd/gshadow (world-readable/writable, root);
+#   - пустые пароли в shadow и passwd;
+#   - слабые/устаревшие алгоритмы хэширования (MD5-crypt, DES-crypt);
+#   - сроки действия: lastchg=0, отсутствие max, просроченные пароли,
+#     истёкшие учётные записи, слишком долгий срок действия;
+#   - дубликаты пользователей, лишние UID 0, хэши в passwd вместо shadow.
+#
+# Сами хэши НЕ выводятся: показывается только алгоритм и маска вида $6$***.
+# Коды возврата:
+#   0 — замечаний нет;
+#   1 — обнаружены замечания (критичные/высокие/средние/низкие);
+#   2 — неверные аргументы или не удалось прочитать ни один файл.
+# ==============================================================================
+
+set -f
+
+usage() {
+    cat <<'EOF'
+kos-passaudit — аудит локальных паролей и хэшей (shadow/passwd)
+
+Использование:
+  kos-passaudit [--shadow ФАЙЛ] [--passwd ФАЙЛ] [-h|--help]
+
+Опции:
+  -s, --shadow ФАЙЛ   путь к shadow (по умолчанию /etc/shadow или $KOS_SHADOW)
+  -p, --passwd ФАЙЛ   путь к passwd (по умолчанию /etc/passwd или $KOS_PASSWD)
+  -h, --help          показать эту справку
+
+Что проверяется:
+  - права на файлы: shadow/gshadow — не доступны всем, владелец root;
+    passwd — не доступен для записи всем, владелец root;
+  - пустые пароли (shadow и passwd);
+  - слабые алгоритмы: MD5-crypt ($1$), DES-crypt и неизвестные форматы;
+  - старение паролей: lastchg=0 (смена при входе), отсутствие/слишком
+    большой срок действия (max), просроченные пароли, истёкшие учётные
+    записи, неактивные после истечения пароля;
+  - дубликаты в shadow, пользователи с UID 0 кроме root, хэши в passwd.
+
+Хэши в отчёте маскируются: выводится только идентификатор алгоритма
+(например, $6$***) или пометка (пустой)/(заблокирован).
+
+Коды возврата:
+  0 — замечаний нет;
+  1 — найдены замечания;
+  2 — ошибка аргументов или файлы недоступны.
+
+Для полной проверки /etc/shadow запускайте от root.
+EOF
+}
+
+err() { printf 'kos-passaudit: %s\n' "$*" >&2; }
+
+shadow=${KOS_SHADOW:-/etc/shadow}
+passwd=${KOS_PASSWD:-/etc/passwd}
+gshadow=${KOS_GSHADOW:-/etc/gshadow}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -s|--shadow)
+            if [ "$#" -lt 2 ]; then
+                err "опция $1 требует путь к файлу"
+                exit 2
+            fi
+            shadow=$2
+            shift 2
+            ;;
+        -p|--passwd)
+            if [ "$#" -lt 2 ]; then
+                err "опция $1 требует путь к файлу"
+                exit 2
+            fi
+            passwd=$2
+            shift 2
+            ;;
+        --shadow=*)
+            shadow=${1#--shadow=}
+            shift
+            ;;
+        --passwd=*)
+            passwd=${1#--passwd=}
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            err "неизвестная опция: $1 (см. --help)"
+            exit 2
+            ;;
+        *)
+            err "лишний аргумент: $1 (см. --help)"
+            exit 2
+            ;;
+    esac
+done
+if [ "$#" -gt 0 ]; then
+    err "лишние аргументы (см. --help)"
+    exit 2
+fi
+
+F_CRIT=""
+F_HIGH=""
+F_MED=""
+F_LOW=""
+F_INFO=""
+cnt_crit=0
+cnt_high=0
+cnt_med=0
+cnt_low=0
+cnt_info=0
+
+add_finding() {
+    case "$1" in
+        "КРИТИЧНО")
+            cnt_crit=$((cnt_crit + 1))
+            F_CRIT="${F_CRIT}  [КРИТИЧНО] $2
+"
+            ;;
+        "ВЫСОКИЙ")
+            cnt_high=$((cnt_high + 1))
+            F_HIGH="${F_HIGH}  [ВЫСОКИЙ] $2
+"
+            ;;
+        "СРЕДНИЙ")
+            cnt_med=$((cnt_med + 1))
+            F_MED="${F_MED}  [СРЕДНИЙ] $2
+"
+            ;;
+        "НИЗКИЙ")
+            cnt_low=$((cnt_low + 1))
+            F_LOW="${F_LOW}  [НИЗКИЙ] $2
+"
+            ;;
+        *)
+            cnt_info=$((cnt_info + 1))
+            F_INFO="${F_INFO}  [ИНФО] $2
+"
+            ;;
+    esac
+}
+
+MASKED=""
+mask_hash() {
+    mh=$1
+    case "$mh" in
+        '')
+            MASKED="(пустой)"
+            ;;
+        '!'*|'*'*)
+            MASKED="(заблокирован)"
+            ;;
+        '$'*'$'*)
+            mh_id=${mh#\$}
+            mh_id=${mh_id%%\$*}
+            case "$mh_id" in
+                ''|*[!A-Za-z0-9]*) mh_id="?" ;;
+            esac
+            MASKED="\$$mh_id\$***"
+            ;;
+        *)
+            MASKED="*** (устаревший формат)"
+            ;;
+    esac
+}
+
+ALGO=""
+algo_name() {
+    an=$1
+    case "$an" in
+        '') ALGO="пустой пароль" ;;
+        '!'*|'*'*) ALGO="заблокирован" ;;
+        '$1$'*) ALGO="MD5-crypt (слабый)" ;;
+        '$2a$'*|'$2b$'*|'$2y$'*) ALGO="bcrypt" ;;
+        '$5$'*) ALGO="SHA-256 crypt" ;;
+        '$6$'*) ALGO="SHA-512 crypt" ;;
+        '$y$'*|'$7$'*) ALGO="yescrypt/scrypt" ;;
+        *) ALGO="DES-crypt/неизвестный (устаревший)" ;;
+    esac
+}
+
+check_file() {
+    cf_path=$1
+    cf_label=$2
+    cf_kind=$3
+
+    if [ ! -e "$cf_path" ]; then
+        printf '  %-8s %s: не найден\n' "$cf_label" "$cf_path"
+        if [ "$cf_kind" = "passwd" ]; then
+            add_finding "НИЗКИЙ" "$cf_label: файл $cf_path не найден"
+        else
+            add_finding "ИНФО" "$cf_label: файл $cf_path не найден (проверка пропущена)"
+        fi
+        return 1
+    fi
+    if [ ! -r "$cf_path" ]; then
+        printf '  %-8s %s: нет доступа на чтение\n' "$cf_label" "$cf_path"
+        add_finding "СРЕДНИЙ" "$cf_label: файл $cf_path недоступен для чтения (запустите от root)"
+        return 2
+    fi
+
+    cf_mode=""
+    cf_uid=""
+    cf_gid=""
+    cf_uname=""
+    cf_gname=""
+    if command -v stat >/dev/null 2>&1; then
+        cf_line=$(stat -c '%a|%u|%g|%U|%G' "$cf_path" 2>/dev/null) || cf_line=""
+        if [ -n "$cf_line" ]; then
+            cf_oldifs=$IFS
+            IFS='|'
+            set -- $cf_line
+            IFS=$cf_oldifs
+            cf_mode=${1:-}
+            cf_uid=${2:-}
+            cf_gid=${3:-}
+            cf_uname=${4:-}
+            cf_gname=${5:-}
+        fi
+    fi
+
+    cf_world_any=0
+    cf_world_write=0
+    cf_world_read=0
+    cf_world_exec=0
+    cf_group_write=0
+
+    if [ -n "$cf_mode" ]; then
+        case "$cf_mode" in
+            *[!0-7]*) cf_mode="" ;;
+        esac
+    fi
+
+    if [ -n "$cf_mode" ]; then
+        cf_m=$((0$cf_mode))
+        [ $((cf_m & 0007)) -ne 0 ] && cf_world_any=1
+        [ $((cf_m & 0004)) -ne 0 ] && cf_world_read=1
+        [ $((cf_m & 0002)) -ne 0 ] && cf_world_write=1
+        [ $((cf_m & 0001)) -ne 0 ] && cf_world_exec=1
+        [ $((cf_m & 0020)) -ne 0 ] && cf_group_write=1
+    else
+        cf_ls=$(ls -ld "$cf_path" 2>/dev/null) || cf_ls=""
+        if [ -n "$cf_ls" ]; then
+            cf_oldifs=$IFS
+            IFS=' '
+            set -- $cf_ls
+            IFS=$cf_oldifs
+            cf_perms=${1:-}
+            cf_uid=${3:-?}
+            cf_gid=${4:-?}
+            cf_uname=$cf_uid
+            cf_gname=$cf_gid
+            cf_mode="?"
+            case "$cf_perms" in ???????[rwxst]??|????????[rwxst]?|?????????[rwxst]) cf_world_any=1 ;; esac
+            case "$cf_perms" in ???????r??) cf_world_read=1 ;; esac
+            case "$cf_perms" in ????????w?) cf_world_write=1 ;; esac
+            case "$cf_perms" in ?????????x) cf_world_exec=1 ;; esac
+            case "$cf_perms" in ?????w????) cf_group_write=1 ;; esac
+        fi
+    fi
+
+    printf '  %-8s %s: права %s, владелец %s (uid %s), группа %s (gid %s)\n' \
+        "$cf_label" "$cf_path" "${cf_mode:-?}" "${cf_uname:-?}" "${cf_uid:-?}" \
+        "${cf_gname:-?}" "${cf_gid:-?}"
+
+    if [ -n "$cf_uid" ] && [ "$cf_uid" != "0" ]; then
+        add_finding "ВЫСОКИЙ" "$cf_label: владелец не root (uid $cf_uid)"
+    fi
+
+    if [ "$cf_kind" = "passwd" ]; then
+        if [ "$cf_world_write" -eq 1 ]; then
+            add_finding "КРИТИЧНО" "$cf_label: файл доступен для записи всем (права ${cf_mode}) — возможна подмена пользователей"
+        fi
+        if [ "$cf_group_write" -eq 1 ]; then
+            add_finding "СРЕДНИЙ" "$cf_label: группа имеет право записи (права ${cf_mode})"
+        fi
+    else
+        if [ "$cf_world_any" -eq 1 ]; then
+            add_finding "ВЫСОКИЙ" "$cf_label: файл доступен для всех (права ${cf_mode}); рекомендуется 600 или 640"
+        fi
+        if [ "$cf_group_write" -eq 1 ]; then
+            add_finding "ВЫСОКИЙ" "$cf_label: группа имеет право записи (права ${cf_mode})"
+        fi
+    fi
+    return 0
+}
+
+today_epoch=$(date +%s 2>/dev/null)
+case "$today_epoch" in
+    ''|*[!0-9]*) today_epoch=0 ;;
+esac
+today=$((today_epoch / 86400))
+
+echo "== kOS — аудит локальных паролей =="
+echo
+echo "== Права на файлы =="
+
+shadow_readable=0
+passwd_readable=0
+readable_files=0
+
+check_file "$shadow" "shadow" "shadow"
+if [ "$?" -eq 0 ]; then
+    shadow_readable=1
+    readable_files=$((readable_files + 1))
+fi
+check_file "$passwd" "passwd" "passwd"
+if [ "$?" -eq 0 ]; then
+    passwd_readable=1
+    readable_files=$((readable_files + 1))
+fi
+if [ -e "$gshadow" ]; then
+    check_file "$gshadow" "gshadow" "shadow"
+fi
+
+if [ "$readable_files" -eq 0 ]; then
+    err "не удалось прочитать ни $shadow, ни $passwd"
+    exit 2
+fi
+
+shadow_entries=0
+passwd_entries=0
+shadow_users="|"
+passwd_users=""
+
+if [ "$shadow_readable" -eq 1 ]; then
+    echo
+    echo "== Учётные записи (shadow: $shadow) =="
+    while IFS=: read -r s_user s_hash s_last s_min s_max s_warn s_inactive s_expire s_rest || [ -n "$s_user" ]; do
+        case "$s_user" in
+            ''|'#'*|+*|-*) continue ;;
+        esac
+        shadow_entries=$((shadow_entries + 1))
+        case "$shadow_users" in
+            *"|$s_user|"*)
+                add_finding "СРЕДНИЙ" "shadow: дубликат пользователя '$s_user'"
+                ;;
+        esac
+        shadow_users="${shadow_users}${s_user}|"
+
+        mask_hash "$s_hash"
+        s_masked=$MASKED
+        algo_name "$s_hash"
+        s_algo=$ALGO
+        case "$s_hash" in
+            '') s_status="ПУСТОЙ" ;;
+            '!'*|'*'*) s_status="заблокирован" ;;
+            *) s_status="активен" ;;
+        esac
+        printf '  %-16s %-12s пароль: %-24s алгоритм: %s\n' \
+            "$s_user" "[$s_status]" "$s_masked" "$s_algo"
+
+        if [ -z "$s_hash" ]; then
+            add_finding "КРИТИЧНО" "shadow: пользователь '$s_user' имеет ПУСТОЙ пароль (вход без пароля)"
+            continue
+        fi
+        case "$s_hash" in
+            '!'*|'*'*) continue ;;
+        esac
+
+        case "$s_hash" in
+            '$1$'*)
+                add_finding "ВЫСОКИЙ" "shadow: '$s_user': слабый алгоритм MD5-crypt; нужен SHA-512/bcrypt/yescrypt"
+                ;;
+            '$2a$'*|'$2b$'*|'$2y$'*|'$5$'*|'$6$'*|'$y$'*|'$7$'*) : ;;
+            *)
+                add_finding "ВЫСОКИЙ" "shadow: '$s_user': устаревший или неизвестный формат хэша (DES-crypt?); нужен SHA-512/bcrypt/yescrypt"
+                ;;
+        esac
+
+        s_last_ok=0
+        case "$s_last" in
+            ''|*[!0-9]*)
+                add_finding "НИЗКИЙ" "shadow: '$s_user': не задана дата последней смены пароля (политика старения не работает)"
+                ;;
+            0)
+                add_finding "СРЕДНИЙ" "shadow: '$s_user': пароль требуется сменить при следующем входе (lastchg=0)"
+                ;;
+            *)
+                s_last_ok=$s_last
+                if [ "$today" -gt 0 ] && [ "$s_last" -gt "$today" ]; then
+                    add_finding "НИЗКИЙ" "shadow: '$s_user': дата смены пароля в будущем (lastchg=$s_last)"
+                fi
+                ;;
+        esac
+
+        s_max_ok=0
+        case "$s_max" in
+            ''|*[!0-9]*)
+                add_finding "НИЗКИЙ" "shadow: '$s_user': срок действия пароля не ограничен (поле max пусто/некорректно)"
+                ;;
+            0)
+                add_finding "НИЗКИЙ" "shadow: '$s_user': срок действия пароля не ограничен (max=0)"
+                ;;
+            *)
+                s_max_ok=$s_max
+                if [ "$s_max" -gt 365 ]; then
+                    add_finding "НИЗКИЙ" "shadow: '$s_user': слишком долгий срок действия пароля (max=$s_max дней)"
+                fi
+                ;;
+        esac
+
+        if [ "$today" -gt 0 ] && [ "$s_last_ok" -gt 0 ] && [ "$s_max_ok" -gt 0 ]; then
+            if [ $((s_last_ok + s_max_ok)) -lt "$today" ]; then
+                add_finding "СРЕДНИЙ" "shadow: '$s_user': пароль просрочен (истёк $((today - s_last_ok - s_max_ok)) дн. назад)"
+            fi
+            case "$s_inactive" in
+                ''|*[!0-9]*) : ;;
+                *)
+                    if [ "$s_inactive" -gt 0 ] && [ $((s_last_ok + s_max_ok + s_inactive)) -lt "$today" ]; then
+                        add_finding "СРЕДНИЙ" "shadow: '$s_user': учётная запись неактивна после истечения пароля (inactive=$s_inactive)"
+                    fi
+                    ;;
+            esac
+        fi
+
+        case "$s_expire" in
+            ''|*[!0-9]*) : ;;
+            *)
+                if [ "$s_expire" -gt 0 ] && [ "$today" -gt 0 ] && [ "$s_expire" -le "$today" ]; then
+                    add_finding "СРЕДНИЙ" "shadow: '$s_user': срок действия учётной записи истёк (expire=$s_expire)"
+                fi
+                ;;
+        esac
+    done < "$shadow"
+fi
+
+if [ "$passwd_readable" -eq 1 ]; then
+    echo
+    echo "== Учётные записи (passwd: $passwd) =="
+    while IFS=: read -r p_user p_pass p_uid p_gid p_gecos p_home p_shell || [ -n "$p_user" ]; do
+        case "$p_user" in
+            ''|'#'*|+*|-*) continue ;;
+        esac
+        passwd_entries=$((passwd_entries + 1))
+        case "$p_pass" in
+            '') p_state="ПУСТОЙ ПАРОЛЬ" ;;
+            x) p_state="пароль в shadow" ;;
+            '*'|'!'*|'!!') p_state="заблокирован" ;;
+            *) p_state="хэш в passwd (не в shadow)" ;;
+        esac
+        printf '  %-16s uid=%-6s shell=%-18s [%s]\n' \
+            "$p_user" "${p_uid:-?}" "${p_shell:-?}" "$p_state"
+
+        case "$p_pass" in
+            '')
+                add_finding "КРИТИЧНО" "passwd: пользователь '$p_user' имеет пустое поле пароля (вход без пароля)"
+                ;;
+            x) : ;;
+            '*'|'!'*|'!!') : ;;
+            *)
+                add_finding "СРЕДНИЙ" "passwd: у пользователя '$p_user' хэш пароля хранится в passwd вместо shadow"
+                ;;
+        esac
+
+        case "$p_uid" in
+            0)
+                if [ "$p_user" != "root" ]; then
+                    add_finding "ВЫСОКИЙ" "passwd: дополнительная учётная запись с UID 0: '$p_user'"
+                fi
+                ;;
+        esac
+
+        passwd_users="${passwd_users}${p_user}:${p_pass}
+"
+    done < "$passwd"
+fi
+
+if [ "$shadow_readable" -eq 1 ] && [ -n "$passwd_users" ]; then
+    while IFS=: read -r x_user x_pass; do
+        [ -n "$x_user" ] || continue
+        if [ "$x_pass" = "x" ]; then
+            case "$shadow_users" in
+                *"|$x_user|"*) : ;;
+                *)
+                    add_finding "СРЕДНИЙ" "passwd: пользователь '$x_user' отмечен x, но отсутствует в shadow"
+                    ;;
+            esac
+        fi
+    done <<EOF
+$passwd_users
+EOF
+fi
+
+echo
+echo "== Замечания =="
+if [ $((cnt_crit + cnt_high + cnt_med + cnt_low + cnt_info)) -eq 0 ]; then
+    echo "  замечаний не найдено"
+else
+    [ -n "$F_CRIT" ] && printf '%s' "$F_CRIT"
+    [ -n "$F_HIGH" ] && printf '%s' "$F_HIGH"
+    [ -n "$F_MED" ] && printf '%s' "$F_MED"
+    [ -n "$F_LOW" ] && printf '%s' "$F_LOW"
+    [ -n "$F_INFO" ] && printf '%s' "$F_INFO"
+fi
+
+echo
+echo "== Итог =="
+printf '  Проверено записей: shadow — %s, passwd — %s\n' "$shadow_entries" "$passwd_entries"
+printf '  Замечания: критичных %s, высоких %s, средних %s, низких %s; информационных %s\n' \
+    "$cnt_crit" "$cnt_high" "$cnt_med" "$cnt_low" "$cnt_info"
+
+warn_total=$((cnt_crit + cnt_high + cnt_med + cnt_low))
+if [ "$warn_total" -gt 0 ]; then
+    printf '  Итог: обнаружено проблем — %s (требуется внимание)\n' "$warn_total"
+    exit 1
+fi
+printf '  Итог: критичных проблем не обнаружено\n'
+exit 0

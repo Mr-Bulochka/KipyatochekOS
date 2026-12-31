@@ -1,0 +1,53 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — меню питания (Super+Shift+P и кнопка питания в панели)
+# ==============================================================================
+# 1 — заблокировать экран, 2 — выйти в консоль, 3 — перезагрузить,
+# 4 — выключить, q — отмена. Действия подтверждаются через swaynag.
+# ==============================================================================
+
+export TERM=xterm-256color
+printf '\033[?25l'
+cleanup() { printf '\033[0m\033[?25h\033[?7h'; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+. /usr/bin/kos-icons
+. /usr/bin/kos-theme-env
+
+item() {
+    printf '  %s%s%s  %s%s%s %s%s%s\n' \
+        "$ACC2" "$1" "$RST" "$BONE" "$2" "$RST" "$MUTE" "$3" "$RST"
+}
+
+while :; do
+    . /usr/bin/kos-theme-env
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    ACC2=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
+    BONE=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+    RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_PANEL_ALT_RGB")
+    printf '\033[48;2;%sm\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
+    printf '  %s%s%s %skOS — питание%s\n\n' "$ACC2" "$I_POWER" "$RST" "$ACC" "$RST"
+    item "$I_LOCK"   "Заблокировать экран " "1"
+    item "$I_TERM"   "Выйти в консоль      " "2"
+    item "$I_REFRESH" "Перезагрузить        " "3"
+    item "$I_POWER"  "Выключить            " "4"
+    item "$I_CLOSE"  "Отмена               " "q"
+    printf '\n'
+    if [ ! -f /persist/kos-lock.conf ] && [ ! -f /run/kos/kos-lock.conf ]; then
+        printf '  %sПароль блокировки не задан:%s\n  %s kos-lock set-password%s\n' "$DIM" "$RST" "$ACC2" "$RST"
+    fi
+    printf '\033[?25h'
+    key=$(/usr/bin/kos-readkey)
+    printf '\033[?25l'
+    case "$key" in
+        1) setsid /usr/bin/kos-screenlock lock >/dev/null 2>&1 & exit 0 ;;
+        2) setsid swaynag -t warning -m 'Выйти из kOS в консоль?' -B 'Да, выйти' 'swaymsg exit' >/dev/null 2>&1 & exit 0 ;;
+        3) setsid swaynag -t warning -m 'Перезагрузить компьютер?' -B 'Да, перезагрузить' 'kos reboot' >/dev/null 2>&1 & exit 0 ;;
+        4) setsid swaynag -t warning -m 'Выключить компьютер?' -B 'Да, выключить' 'kos poweroff' >/dev/null 2>&1 & exit 0 ;;
+        ""|q|Q|0) exit 0 ;;
+    esac
+done

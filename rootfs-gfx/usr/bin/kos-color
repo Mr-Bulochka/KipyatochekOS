@@ -1,0 +1,274 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — работа с цветом: hex/rgb/hsl, конвертация и палитра темы
+# ==============================================================================
+# Чистый sh + awk (без внешних зависимостей). Палитра читается из
+# /run/kos/theme.env (генерирует kos-daynight); если файла нет — встроенная
+# дневная палитра kOS.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+THEME_ENV=${KOS_THEME_ENV:-/run/kos/theme.env}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-color КОМАНДА [АРГУМЕНТЫ]
+
+Конвертер цветов и палитра темы kOS (sh + awk).
+
+Команды:
+  hex2rgb #rrggbb            hex -> "R G B"
+  rgb2hex R G B              "R G B" -> #rrggbb
+  rgb2hsl R G B              "R G B" -> "H S% L%"
+  hsl2rgb H S L              "H S% L%" -> "R G B"
+  convert ЗНАЧЕНИЕ           распознаёт #hex, rgb(...), hsl(...), "r g b"
+                             и печатает HEX / RGB / HSL (+ образец цвета)
+  palette                    цвета темы из $KOS_THEME_ENV (/run/kos/theme.env)
+  -h, --help                 эта справка
+
+Примеры:
+  kos-color hex2rgb '#e0a97a'        -> 224 169 122
+  kos-color rgb2hex 224 169 122       -> #e0a97a
+  kos-color hsl2rgb 27 65% 70%        -> 224 169 122
+  kos-color convert 'hsl(27, 65%, 70%)'
+  kos-color palette
+
+Переменные: KOS_THEME_ENV (путь к theme.env), KOS_COLOR_ANSI=1|0.
+
+Коды возврата: 0 — успех; 2 — ошибка аргументов/формата.
+EOF
+}
+
+COLOR_AWK='
+function hd(c,  i) {
+    c = tolower(c)
+    i = index("0123456789abcdef", c)
+    if (i == 0) return -1
+    return i - 1
+}
+function hexparse(h,  n) {
+    sub(/^#/, "", h)
+    h = tolower(h)
+    n = length(h)
+    if (n == 3) {
+        h = substr(h,1,1) substr(h,1,1) substr(h,2,1) substr(h,2,1) substr(h,3,1) substr(h,3,1)
+        n = 6
+    }
+    if (n != 6 || h ~ /[^0-9a-f]/) return 0
+    HR = hd(substr(h,1,1))*16 + hd(substr(h,2,1))
+    HG = hd(substr(h,3,1))*16 + hd(substr(h,4,1))
+    HB = hd(substr(h,5,1))*16 + hd(substr(h,6,1))
+    return 1
+}
+function cr(v) {
+    v = int(v + 0.5)
+    if (v < 0) v = 0
+    if (v > 255) v = 255
+    return v
+}
+function rgb2hsl(r, g, b,  mx, mn, d, h, s, l) {
+    r = r / 255; g = g / 255; b = b / 255
+    mx = r; if (g > mx) mx = g; if (b > mx) mx = b
+    mn = r; if (g < mn) mn = g; if (b < mn) mn = b
+    d = mx - mn
+    l = (mx + mn) / 2
+    if (d == 0) { h = 0; s = 0 }
+    else {
+        s = (l > 0.5) ? d / (2 - mx - mn) : d / (mx + mn)
+        if (mx == r) h = (g - b) / d + (g < b ? 6 : 0)
+        else if (mx == g) h = (b - r) / d + 2
+        else h = (r - g) / d + 4
+        h = h * 60
+    }
+    HH = int(h + 0.5); HS = int(s * 100 + 0.5); HL = int(l * 100 + 0.5)
+}
+function hue2rgb(p, q, t) {
+    if (t < 0) t += 1
+    if (t > 1) t -= 1
+    if (t < 1/6) return p + (q - p) * 6 * t
+    if (t < 1/2) return q
+    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6
+    return p
+}
+function hsl2rgb(h, s, l,  q, p) {
+    h = (h % 360 + 360) % 360 / 360
+    s = s / 100; l = l / 100
+    if (s <= 0) { RR = cr(l*255); RG = cr(l*255); RB = cr(l*255); return }
+    q = (l < 0.5) ? l * (1 + s) : l + s - l * s
+    p = 2 * l - q
+    RR = cr(hue2rgb(p, q, h + 1/3) * 255)
+    RG = cr(hue2rgb(p, q, h) * 255)
+    RB = cr(hue2rgb(p, q, h - 1/3) * 255)
+}
+function parse3(s,  n, p, i, k) {
+    gsub(/[a-zA-Z()]/, " ", s)
+    gsub(/[%,]/, " ", s)
+    n = split(s, p, /[ \t]+/)
+    k = 0
+    for (i = 1; i <= n; i++) {
+        if (p[i] == "") continue
+        if (p[i] !~ /^-?[0-9]+(\.[0-9]+)?$/) return 0
+        k++
+        if (k == 1) P1 = p[i] + 0
+        else if (k == 2) P2 = p[i] + 0
+        else if (k == 3) P3 = p[i] + 0
+    }
+    return (k == 3)
+}
+function die(msg) {
+    print "kos-color: " msg > "/dev/stderr"
+    exit 2
+}
+function fmt_hsl(h, s, l) {
+    return sprintf("%d, %d%%, %d%%", h, s, l)
+}
+function swatch(r, g, b) {
+    if (ansi) return sprintf("  \033[48;2;%d;%d;%dm    \033[0m", r, g, b)
+    return ""
+}
+function show_all(r, g, b,  line) {
+    rgb2hsl(r, g, b)
+    line = swatch(r, g, b)
+    printf "HEX: #%02x%02x%02x\n", r, g, b
+    printf "RGB: %d, %d, %d\n", r, g, b
+    printf "HSL: %s\n", fmt_hsl(HH, HS, HL)
+    if (line != "") printf "%s\n", line
+}
+function add_color(name, hex,  n) {
+    if (!hexparse(hex)) return
+    CNT++
+    CNAME[CNT] = name
+    CHR[CNT] = HR; CHG[CNT] = HG; CHB[CNT] = HB
+}
+function print_palette(  i) {
+    for (i = 1; i <= CNT; i++) {
+        rgb2hsl(CHR[i], CHG[i], CHB[i])
+        printf "%s%-12s %-8s rgb(%3d,%3d,%3d)  hsl(%s)\n", swatch(CHR[i], CHG[i], CHB[i]), CNAME[i], sprintf("#%02x%02x%02x", CHR[i], CHG[i], CHB[i]), CHR[i], CHG[i], CHB[i], fmt_hsl(HH, HS, HL)
+    }
+}
+BEGIN {
+    if (mode == "hex2rgb") {
+        if (!hexparse(a1)) die("неверный hex-цвет: " a1)
+        printf "%d %d %d\n", HR, HG, HB
+        exit 0
+    }
+    if (mode == "rgb2hex") {
+        if (!parse3(a1 " " a2 " " a3)) die("ожидаются три числа R G B")
+        printf "#%02x%02x%02x\n", cr(P1), cr(P2), cr(P3)
+        exit 0
+    }
+    if (mode == "rgb2hsl") {
+        if (!parse3(a1 " " a2 " " a3)) die("ожидаются три числа R G B")
+        rgb2hsl(cr(P1), cr(P2), cr(P3))
+        printf "%d %d%% %d%%\n", HH, HS, HL
+        exit 0
+    }
+    if (mode == "hsl2rgb") {
+        if (!parse3(a1 " " a2 " " a3)) die("ожидаются три числа H S L")
+        hsl2rgb(P1, P2, P3)
+        printf "%d %d %d\n", RR, RG, RB
+        exit 0
+    }
+    if (mode == "convert") {
+        s = a1
+        gsub(/^[ \t]+|[ \t]+$/, "", s)
+        ls = tolower(s)
+        if (ls ~ /^#/ || ls ~ /^[0-9a-f]+$/ && (length(ls) == 3 || length(ls) == 6)) {
+            if (!hexparse(s)) die("неверный hex-цвет: " s)
+            show_all(HR, HG, HB)
+            exit 0
+        }
+        if (ls ~ /^hsl/) {
+            if (!parse3(s)) die("неверный hsl: " a1)
+            hsl2rgb(P1, P2, P3)
+            show_all(RR, RG, RB)
+            exit 0
+        }
+        if (ls ~ /^rgb/ || ls ~ /^[0-9]+[ ,]+[0-9]+[ ,]+[0-9]+$/) {
+            if (!parse3(s)) die("неверный rgb: " a1)
+            show_all(cr(P1), cr(P2), cr(P3))
+            exit 0
+        }
+        die("не распознан цвет: " a1 " (примеры: #e0a97a, rgb(224,169,122), hsl(27,65%,70%))")
+    }
+    if (mode == "palette") {
+        if (fallback) {
+            add_color("BG", "#0d0906")
+            add_color("PANEL", "#1a110b")
+            add_color("BORDER", "#3a2819")
+            add_color("ACCENT", "#e0a97a")
+            add_color("TEXT", "#eadccb")
+            add_color("MUTED", "#a6927e")
+        }
+    }
+}
+mode == "palette" && !fallback {
+    line = $0
+    sub(/^[ \t]+/, "", line)
+    if (line ~ /^KOS_[A-Z0-9_]+=/) {
+        eq = index(line, "=")
+        key = substr(line, 1, eq - 1)
+        val = substr(line, eq + 1)
+        gsub(/"/, "", val)
+        gsub(/[ \t\r]+$/, "", val)
+        if (val ~ /^#/) {
+            name = substr(key, 5)
+            if (name !~ /_RGB$/) add_color(name, val)
+        }
+    }
+}
+END {
+    if (mode == "palette") print_palette()
+}
+'
+
+run_awk() {
+    awk -v mode="$1" -v a1="${2:-}" -v a2="${3:-}" -v a3="${4:-}" -v ansi="${ANSI:-0}" -v fallback="${FALLBACK:-0}" "$COLOR_AWK"
+}
+
+# --- разбор аргументов --------------------------------------------------------
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+cmd=$1; shift
+case "$cmd" in
+    -h|--help|help) usage; exit 0 ;;
+esac
+
+if [ -t 1 ] || [ "${KOS_COLOR_ANSI:-}" = "1" ]; then ANSI=1; else ANSI=0; fi
+if [ "${KOS_COLOR_ANSI:-}" = "0" ]; then ANSI=0; fi
+FALLBACK=0
+
+case "$cmd" in
+    hex2rgb)
+        [ $# -eq 1 ] || { printf '%s: hex2rgb требует один цвет (#rrggbb)\n' "$PROG" >&2; exit 2; }
+        run_awk hex2rgb "$1"
+        ;;
+    rgb2hex)
+        [ $# -eq 3 ] || { printf '%s: rgb2hex требует три числа: R G B\n' "$PROG" >&2; exit 2; }
+        run_awk rgb2hex "$1" "$2" "$3"
+        ;;
+    rgb2hsl)
+        [ $# -eq 3 ] || { printf '%s: rgb2hsl требует три числа: R G B\n' "$PROG" >&2; exit 2; }
+        run_awk rgb2hsl "$1" "$2" "$3"
+        ;;
+    hsl2rgb)
+        [ $# -eq 3 ] || { printf '%s: hsl2rgb требует три числа: H S L\n' "$PROG" >&2; exit 2; }
+        run_awk hsl2rgb "$1" "$2" "$3"
+        ;;
+    convert)
+        [ $# -ge 1 ] || { printf '%s: convert требует цвет\n' "$PROG" >&2; exit 2; }
+        run_awk convert "$*"
+        ;;
+    palette|pal)
+        if [ -r "$THEME_ENV" ]; then
+            ANSI="$ANSI" awk -v mode=palette -v ansi="$ANSI" -v fallback=0 "$COLOR_AWK" "$THEME_ENV"
+        else
+            printf '%s: файл темы не найден: %s — показываю встроенную дневную палитру\n' "$PROG" "$THEME_ENV" >&2
+            ANSI="$ANSI" awk -v mode=palette -v ansi="$ANSI" -v fallback=1 "$COLOR_AWK"
+        fi
+        ;;
+    *)
+        printf '%s: неизвестная команда: %s (см. --help)\n' "$PROG" "$cmd" >&2
+        exit 2
+        ;;
+esac

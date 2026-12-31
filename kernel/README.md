@@ -1,4 +1,4 @@
-# kOS kernel — экспериментальное ядро на Rust (milestone 10)
+# kOS kernel — экспериментальное ядро на Rust (milestone 11)
 
 Это отдельная экспериментальная ветка «своё ядро kOS на Rust». Она живёт в папке `kernel/`
 и никак не связана с альфой в `rootfs/`, `build/` и `kosb/` — те файлы не менялись.
@@ -48,6 +48,13 @@
   **`mprotect`** (`PROT_NONE`/`READ`/`WRITE`/`EXEC`, приватная копия расшаренных
   страниц при выдаче записи), syscall 33 `mprotect`, статистика пула в `mem`/`lsmem`;
   программы `cowdemo`, `protdemo`, `demanddemo`.
+- **Milestone 11** — пользовательские сокеты: syscall'ы 34–43 `socket`/`bind`/
+  `listen`/`accept`/`connect`/`send`/`recv`/`sendto`/`recvfrom`/`shutdown`
+  поверх e1000/IPv4 и loopback, TCP-сервер и несколько TCP-соединений
+  (`src/socket.rs`), UDP-сокеты, `read`/`write` на сокетах, блокирующие вызовы
+  с `EINTR`, loopback для `127.0.0.0/8` и собственного IP (работает и без NIC),
+  статистика сокетов и loopback в `netstat`; программы `tcpdemo`, `udpdemo`,
+  `tcpclient`.
 
 ## Что работает
 
@@ -79,7 +86,7 @@
   восстанавливается в plane 2 (линейный фреймбуфер использует ту же VRAM и затирает
   его). Кириллица: прописные в строках 2..9, строчные — 6 строк в строках 4..9.
 - **Рабочий стол**: вертикальный градиентный фон; верхняя панель (30 px) с надписями
-  `kOS 0.10`, `GRAPHICS`, `FOCUS: NONE|TERMINAL`, `LAYOUT: EN|RU`, `CAPS`, часами
+  `kOS 0.11`, `GRAPHICS`, `FOCUS: NONE|TERMINAL`, `LAYOUT: EN|RU`, `CAPS`, часами
   `HH:MM:SS` из CMOS RTC (обновляются в `gfx::poll_ui` раз в секунду) и кнопкой
   `TEXT`; окно-терминал `kOS Terminal - shell` (648x432) с рамкой, заголовком
   (`CLICK TO FOCUS` / `FOCUSED`), клиентской областью 80x25 (8x16) и подчёркнутым
@@ -222,9 +229,10 @@
   Короткое имя ищется в `/bin`, затем в каталогах `PATH` (`/bin:/`); shell также
   умеет запускать программы из PATH как обычные команды (`showargs direct1`).
 - **Файловые дескрипторы** (`src/fd.rs`): таблица 16 fd на процесс, объекты файлов
-  с refcount (console, ramfs/FAT32-файл, pipe-концы); `pipe`, `dup`, `dup2`,
+  с refcount (console, ramfs/FAT32-файл, pipe-концы, сокеты); `pipe`, `dup`, `dup2`,
   `fcntl(F_GETFD/F_SETFD/F_GETFL/F_SETFL)`, `FD_CLOEXEC` (закрывается при `exec`),
-  блокирующее чтение pipe (`BlockKind::Pipe`), наследование при `fork`.
+  блокирующее чтение pipe (`BlockKind::Pipe`), наследование при `fork`; сокет
+  получает refcount и закрывается при последней ссылке (FIN/RST).
 - **Системные вызовы `int 0x80`** (номер в `eax`, аргументы `ebx/ecx/edx/esi`,
   результат в `eax`):
   1 `write`, 2 `exit`, 3 `read` (консоль/файл/pipe), 4 `getpid`, 5 `yield`,
@@ -237,7 +245,15 @@
   25 `chdir`, 26 `getcwd`, 27 `time`, 28 `getppid`, 29 `sigaction`,
   30 `sigprocmask` (`SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`),
   31 `setpgid`, 32 `getpgid`, 33 `mprotect(addr, len, prot)`
-  (`PROT_NONE=0`, `PROT_READ=1`, `PROT_WRITE=2`, `PROT_EXEC=4`).
+  (`PROT_NONE=0`, `PROT_READ=1`, `PROT_WRITE=2`, `PROT_EXEC=4`),
+  34 `socket(domain, type, protocol)`, 35 `bind(fd, sockaddr, len)`,
+  36 `listen(fd, backlog)`, 37 `accept(fd, sockaddr, addrlen)`,
+  38 `connect(fd, sockaddr, len)`, 39 `send(fd, buf, len)`,
+  40 `recv(fd, buf, len)`, 41 `sendto(fd, {buf,len,addr})`,
+  42 `recvfrom(fd, {buf,len,addr})`, 43 `shutdown(fd, how)`.
+  `sockaddr_in` — 16 байт: family LE (`AF_INET=2`), port BE, IPv4 4 байта,
+  padding; `sendto`/`recvfrom` принимают указатель на структуру `AddrIoArgs`
+  из 4 u32 (fd, buf, len, addr), потому что `esi` занят LLVM в inline asm.
 - **Сигналы**: `SIGHUP=1`, `SIGINT=2`, `SIGQUIT=3`, `SIGKILL=9`, `SIGUSR1=10`,
   `SIGUSR2=12`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`, `SIGCHLD=17`,
   `SIGCONT=18`, `SIGSTOP=19`, `SIGTSTP=20`. Очередь на 16 сигналов, маска
@@ -281,6 +297,37 @@
   - `demanddemo` — `mmap` 64 страницы без выделения физических страниц; трогает
     только 0/32/63, проверяет нули в нетронутой странице, `fork` + CoW страницы 0
     + demand-страницы 40/41 в ребёнке и родителе, ленивый `brk` (3 страницы).
+  - `tcpdemo` — TCP-сервер и клиент через loopback `127.0.0.1:7000`: `socket`/
+    `bind`/`listen`/`accept`/`connect`, `send`/`recv`, `write`/`read` на сокете,
+    `shutdown(SHUT_WR)` → EOF, повторный `bind` → -1, `connect` на закрытый порт → -1.
+  - `udpdemo` — UDP через loopback `127.0.0.1:7001`: `bind`/`recvfrom`/`sendto`
+    на сервере и `connect`/`send`/`recv` + `sendto`/`recvfrom` на клиенте.
+  - `tcpclient` — пользовательский TCP-клиент к произвольному адресу:
+    `run tcpclient <ip> <port> [text]` (проверен с host echo `10.0.2.2:7777`).
+
+### Пользовательские сокеты (milestone 11)
+- `src/socket.rs`: таблица из 16 сокетов с refcount; TCP-состояния `Closed`/
+  `Listen`/`SynSent`/`SynRecv`/`Established`/`FinWait1`/`FinWait2`/`CloseWait`/
+  `LastAck`/`TimeWait`, очередь `accept` на 4 соединения, буфер приёма 4 КиБ,
+  отправка чанками до 1400 байт с ожиданием ACK и повтором (1.5 с), SYN с
+  повтором каждые 300 мс и таймаутом 3 с, эфемерные порты с 49152, закрытие
+  FIN/RST и уборка осиротевших сокетов по таймауту 2 с. Один порт — один
+  слушатель (`bind` занятого порта возвращает -1), одновременно можно держать
+  несколько TCP-соединений и слушателей.
+- UDP-сокеты: `bind`/`connect`/`send`/`recv`/`sendto`/`recvfrom`, очередь из
+  2 датаграмм по 1024 байта, порты UDP отдельные от TCP; порты 68 (DHCP) и
+  53 (DNS) по-прежнему обслуживаются ядром, остальные идут в сокеты, затем в
+  старую команду `udp` (порт 4444).
+- **Loopback** (`src/net.rs`): адреса `127.0.0.0/8` и собственный IP не уходят
+  в e1000/ARP, а кладутся в очередь из 8 пакетов и разбираются в `net::poll()`;
+  поэтому TCP/UDP-демо работают даже с `--no-net` (без NIC). SYN на закрытый
+  локальный порт получает RST; `shutdown(SHUT_WR)` и закрытие шлют FIN.
+- Блокирующие `connect`/`accept`/`send`/`recv`/`sendto`/`recvfrom` крутят
+  `net::poll()`, спят по тику PIT и возвращают `-4` (`EINTR`) при отложенном
+  сигнале; `read`/`write` на fd сокета работают как `recv`/`send`.
+- `netstat` показывает строки `Sockets: tcp active/listeners, rx/tx bytes, udp,
+  rx/tx dgrams` и `Loopback: rx/tx packets`; счётчики TCP-сегментов идут через
+  совместимый фасад `src/tcp.rs` (команда `tcp` использует его же).
 
 ### Сеть (milestone 8)
 - Драйвер **Intel e1000** (`src/e1000.rs`): PCI 0, MMIO на `0xE0000000`, кольца
@@ -298,10 +345,12 @@
 - **DNS-клиент** (`src/dns.rs`): A-запрос (UDP 53, ID, RD), разбор ответа с
   compression pointers, CNAME пропускаются, проверка rcode/ID, 2 попытки;
   команды `dns <name>`, `nslookup <name>`, `dns server <ip>`.
-- **TCP-клиент** (`src/tcp.rs`): активное открытие SYN → SYN-ACK → ACK с checksum
-  и ARP/маршрутом, seq/ack, передача чанками по 1400 байт с ожиданием ACK и
-  повтором, приём в буфер 4096 байт, ACK на входящие сегменты, FIN/ACK при закрытии,
-  RST → `connection refused`. Одно активное соединение (для shell-команды `tcp`).
+- **TCP** (`src/socket.rs`, фасад `src/tcp.rs`): активное открытие SYN → SYN-ACK →
+  ACK с checksum и ARP/маршрутом, пассивное открытие (listen/accept), seq/ack,
+  передача чанками по 1400 байт с ожиданием ACK и повтором, приём в буфер 4096
+  байт, ACK на входящие сегменты, FIN/ACK при закрытии, RST → `connection refused`.
+  Несколько TCP-соединений и слушателей; shell-команда `tcp` использует одно
+  соединение через `tcp::connect/send/recv/close`.
 - **Команды**: `ifconfig [ip [mask] [gw] | dhcp]`, `ip [addr|link|route|set ...]`,
   `arp [-c]`, `ping [-c N] <ip>`, `netstat` (кадры, ARP, IPv4, ICMP, UDP, TCP,
   DHCP/DNS-конфиг), `dhcp [status]`, `dns`/`nslookup`, `tcp <ip> <port> [text...]`,
@@ -412,8 +461,8 @@
 - `ip [addr|link|route|set <ip> [mask] [gw]]` — адреса, маршруты, настройка.
 - `arp [-c]` — таблица ARP; `-c`/`-d` очищает.
 - `ping [-c count] <ip>` — ICMP echo (до 20 пакетов, таймаут 1 с).
-- `netstat` — кадры RX/TX, ARP, IPv4, ICMP, UDP, TCP, конфигурация DHCP/DNS,
-  таблица ARP.
+- `netstat` — кадры RX/TX, ARP, IPv4, ICMP, UDP, TCP, статистика сокетов и
+  loopback, конфигурация DHCP/DNS, таблица ARP.
 - `dhcp [status]` — запустить DHCP-клиент (DISCOVER/OFFER/REQUEST/ACK) или показать статус.
 - `dns <name>` / `nslookup <name>` — резолв A-записи через DNS.
 - `dns server <ip>` — задать DNS-сервер.
@@ -452,8 +501,9 @@
   `waitid`, `waitpid(-pgid)`, лимитов ресурсов.
 - `fd` на процесс — 16; pipe-буфер ограничен; нет `select`/`poll`/`epoll`,
   неблокирующего ввода-вывода, `O_APPEND` для пользовательских открытий
-  (shell `>>` работает), `socket`/`bind`/`listen`/`accept` для пользовательских программ
-  (сеть пока на уровне ядра и shell-команд).
+  (shell `>>` работает). Сокеты есть (см. milestone 11), но их не больше 16,
+  нет `getsockname`/`getpeername`/`setsockopt`, `O_NONBLOCK` и таймаутов
+  ожидания на уровне сокета (только `EINTR` по сигналу).
 
 ### Загрузчик и syscall'ы
 - ELF32 `ET_EXEC` i386; нет PIE, релокаций, динамических библиотек, ELF64.
@@ -511,12 +561,15 @@
   базовых; при загрузке таймаут 3 с (QEMU SLIRP отвечает ~1 с).
 - DNS — только A-запросы по UDP 53 (CNAME пропускаются, AAAA/SRV/MX нет);
   DNS-сервер фиксированный порт 53.
-- TCP — один активный клиент в ядре для команды `tcp`: без серверного сокета,
-  нескольких соединений, скользящего окна (размер 8192, отправка с ожиданием ACK),
-  SACK/оконного масштабирования, TIME_WAIT и повторной сборки вне очереди.
-- UDP-команда использует фиксированный локальный порт 4444 и один буфер ответа.
-- Нет пользовательских socket-syscall'ов и входящих соединений извне (QEMU
-  user-mode NAT); hostfwd не настраивается.
+- TCP: до 16 сокетов, несколько соединений и сервер (bind/listen/accept), но
+  нет скользящего окна (объявляется 4096, отправка с ожиданием ACK), SACK и
+  оконного масштабирования, полноценного TIME_WAIT (закрытые сокеты убираются
+  по таймауту 2 с), повторной сборки вне очереди и приёма данных в SYN-ACK.
+  Слушатель на порт один, очередь accept — 4, буфер приёма — 4 КиБ.
+- UDP-сокеты: очередь из 2 датаграмм по 1024 байта, `sendto`/`recvfrom` без
+  флагов; UDP-команда shell по-прежнему использует порт 4444 и один буфер.
+- Нет входящих соединений извне (QEMU user-mode NAT): hostfwd не настраивается,
+  сервер доступен только изнутри гостя через loopback/собственный IP.
 
 ### ACPI
 - Разбираются RSDP/RSDT/FACP/DSDT и `_S5`/reset; AML-интерпретатора нет,
@@ -616,6 +669,11 @@ python qmp_session.py --cmds "acpi|reboot|@wait 3.0|acpi|shutdown" --no-shot
 # milestone 10: память — demand paging, CoW fork, mprotect
 python qmp_session.py --no-net --cmds "mem|run demanddemo|mem|run cowdemo|mem|run protdemo|mem" --shot out\mem.png
 
+# milestone 11: пользовательские сокеты, TCP-сервер и loopback (работает без NIC)
+python qmp_session.py --no-net --cmds "run tcpdemo|run udpdemo|run tcpdemo|ps|mem" --shot out\sock.png
+# сеть + пользовательский tcpclient и loopback-демо, локальные echo-серверы на 127.0.0.1:7777/9999
+python qmp_session.py --cmds "dhcp|ifconfig|ping -c 2 10.0.2.2|dns example.com|tcp 10.0.2.2 7777 hello-tcp|run tcpclient 10.0.2.2 7777 user-tcp|udp 10.0.2.2 9999 hello-udp|run tcpdemo|run udpdemo|netstat" --shot out\net.png
+
 # milestone 9: графический рабочий стол, мышь, переключение в VGA-текст
 python qmp_session.py --no-net --cmds "version|gfx status" --shot out\gfx.png
 python qmp_session.py --no-net --cmds "@mouse -162 -194|@wait 0.3|@click|@wait 0.4|gfx status" --shot out\mouse.png
@@ -631,7 +689,8 @@ python qmp_session.py --vga cirrus --no-net --cmds "version|gfx status" --shot o
 serial-лог (`--serial`, по умолчанию `out\serial.log`) и скриншот (`--shot`),
 затем закрывает QEMU. Флаги: `--no-net` (`-nic none`), `--disk <образ>`,
 `--vga <std|cirrus|...>` (по умолчанию `std`), `--no-shot`, `--boot-wait N`,
-`--wait N`, `--sep`. В `--cmds`: `@ctrl-c` (`sendkey ctrl-c`), `@wait N`,
+`--wait N`, `--sep`, `--tb-size N` (буфер трансляции TCG в МиБ, по умолчанию 64 —
+меньше памяти на машинах с малым файлом подкачки). В `--cmds`: `@ctrl-c` (`sendkey ctrl-c`), `@wait N`,
 `@key <qcode>` (например `f5`, `left`, `caps_lock`, `ret`), `@type <текст>`
 (пробелы сохраняются), `@mouse dx dy` (относительное движение PS/2-мыши через
 QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отпускание
@@ -640,6 +699,51 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 ## Доказательства, что оно работает
 
 Все логи и скриншоты лежат в `docs/`.
+
+### Milestone 11 (пользовательские сокеты, TCP-сервер, loopback)
+- `docs/screen-m11-tcp.png`, `docs/serial-m11-tcp.log` — loopback без NIC
+  (`--no-net`): `version`/`uname -a` → 0.11 (milestone 11); `run tcpdemo`:
+  `listen socket=3`, `bind=0 listen=0`, `duplicate bind=-1`,
+  `child connect=0 fd=3`, `child send=16`, `parent accept=4 peer_port=49152`,
+  `parent recv=16 data=hello-tcp-socket`, `parent send reply=21`,
+  `child recv=21 data=ECHO:hello-tcp-socket`, `child write=9`/`parent read=9
+  data=via-write`, `parent write=7`/`child read=7 data=READ-OK`,
+  `parent shutdown=0`, `child eof=0`, `child refused=-1`, `child ok=1`,
+  `waitpid=4 status=0x00000000`, `done ok=1`, `run: tcpdemo exited with code 0`.
+  `run udpdemo`: `bind=0`, `child connect=0`, `server recvfrom=8 data=ping-udp`,
+  `child recv=17 data=UDP-ECHO:ping-udp`, `server recvfrom=9 data=ping-udp2`,
+  `child sendto=9 recvfrom=18 from_port=7001 data=UDP-ECHO:ping-udp2`,
+  `done ok=1`, `run: udpdemo exited with code 0`. Повторный `run tcpdemo`:
+  `pid=7`, `parent accept=4 peer_port=49155`, `done ok=1`, exit 0 (порты и
+  сокеты освобождаются). `mem`: `user pool: 0/1024 pages ... peak 14 pages,
+  cow faults 6 (copies 3, reuse 3), fork shared 20`.
+- `docs/screen-m11-net.png`, `docs/serial-m11-net.log` — сеть + локальные
+  echo-серверы на `127.0.0.1:7777/9999`: DHCP `10.0.2.15/24`, `ping -c 2
+  10.0.2.2` (2/2), `dns example.com` → `172.66.147.243`, `tcp 10.0.2.2 7777
+  hello-tcp` → `ECHO:hello-tcp` (14 байт), `run tcpclient 10.0.2.2 7777
+  user-tcp` → `connect=0 fd=3`, `sent=8`, `recv=13 data=ECHO:user-tcp`,
+  `done ok=1`, exit 0; `udp 10.0.2.2 9999 hello-udp` → `UDP-ECHO:hello-udp`;
+  затем loopback `tcpdemo`/`udpdemo` (оба `done ok=1`); `netstat`:
+  `UDP rx=10 tx=10`, `TCP rx segments=27 tx segments=29`, `Sockets: tcp
+  active=0 listeners=0 rx/tx bytes=80/70, udp=0 rx/tx dgrams=4/4`,
+  `Loopback: rx/tx packets=21/21`, ARP-таблица `10.0.2.2`/`10.0.2.3`.
+- `docs/screen-m11-regress.png`, `docs/serial-m11-regress.log` — регрессия
+  milestone 1–10 с `--no-net` и FAT32-диском `out/disk.img`: `version`/`uname -a`
+  (0.11/milestone 11), `gfx status` (VBE 1024x768x32 active), `layout`, `ls /`,
+  `df`, `cd /disk` (`pwd` → `/disk`, `ls`, `cat readme.txt`), `cd /`,
+  `run hello`, `run forkdemo` (статус `0x00002a00`), `run execdemo`,
+  `run heapdemo`, `run pipedemo` (147 байт), `run sigchld` (вложенные сигналы,
+  `WUNTRACED` `0x0000137f`, `SIGCONT` → 5), `run script.ksh alpha beta`,
+  `run bad` (код 142), `run -b spin` → `jobs` → `kill -STOP 3` → `bg 1` →
+  `fg 1` + `Ctrl+C` (`killed by signal 2`), `ps`, `run demanddemo`,
+  `run cowdemo`, `run protdemo` (все exit 0), `run tcpdemo`/`run udpdemo`
+  (оба `done ok=1`, exit 0), `mem` (`peak 25 pages, cow faults 32 (copies 20,
+  reuse 15), fork shared 69, demand faults 21`). На скриншоте — рабочий стол
+  `kOS 0.11` с результатами `udpdemo`/`mem`.
+- `docs/screen-m11-fallback.png`, `docs/serial-m11-fallback.log` — fallback
+  `--vga cirrus`: `gfx: VBE unavailable, staying in VGA text mode`,
+  `gfx status` → `VBE unavailable (VGA text mode only)`, `version` → 0.11,
+  `run tcpdemo` → `done ok=1`, exit 0 (loopback-сокеты работают без графики).
 
 ### Milestone 10 (CoW fork, demand paging, mprotect)
 - `docs/screen-m10-demand.png`, `docs/serial-m10-demand.log` — demand-zero:
@@ -838,12 +942,17 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 - `src/acpi.rs` — RSDP/RSDT/FACP/DSDT, `_S5`, reset, `poweroff`/`reboot`.
 - `src/pci.rs`, `src/e1000.rs` — PCI-конфигурация и драйвер e1000 (опрос RX/TX).
 - `src/net.rs` — Ethernet/ARP/IPv4/ICMP, динамический IP-конфиг, UDP, диспетчер
-  DHCP/DNS/UDP-ответа, `ping`, `poll`, статистика.
+  DHCP/DNS/UDP-ответа и пользовательских сокетов, loopback-очередь
+  (`127.0.0.0/8` и свой IP), `ping`, `poll`, статистика.
+- `src/socket.rs` — пользовательские сокеты: TCP (connect/bind/listen/accept,
+  несколько соединений, send/recv, FIN/RST, retransmit, статистика), UDP
+  (bind/connect/sendto/recvfrom, очередь датаграмм), refcount, loopback-вызовы.
 - `src/dhcp.rs` — DHCP-клиент (DISCOVER/OFFER/REQUEST/ACK, Lease, `run`, `on_udp`).
 - `src/dns.rs` — DNS A-клиент (UDP 53, compression pointers, `resolve`, `on_udp`).
-- `src/tcp.rs` — TCP-клиент (SYN/SYN-ACK/ACK, send/recv/close, checksum, статистика).
-- `src/fd.rs` — таблица 16 fd, объекты файлов, pipe, dup/dup2/fcntl, FD_CLOEXEC,
-  блокировка Pipe.
+- `src/tcp.rs` — совместимый фасад TCP для shell-команды `tcp` и `netstat`
+  поверх `socket.rs` (connect/send/recv/close/stats).
+- `src/fd.rs` — таблица 16 fd, объекты файлов, pipe, сокеты (`FdKind::Socket`),
+  dup/dup2/fcntl, FD_CLOEXEC, блокировка Pipe.
 - `src/job.rs` — таблица заданий (8), `add/get/remove/update/default_job/print_jobs`.
 - `src/sched.rs` — задачи, состояния, `BlockKind`, `on_tick` (сон + вытеснение всех),
   `sleep_ticks`, `block_current`, `wake`, `wake_kind`, `wait_pid`, `spawn_forked`,
@@ -852,9 +961,9 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
   CoW-fork (`clone_user_space_cow`/`mark_parent_cow`/`break_cow_page`),
   demand-zero (`map_user_page_lazy`), обработчик `#PF` (`handle_user_page_fault`),
   `mprotect` (`sys_mprotect`/`mprotect_make_writable`), fork/exec/shebang/PATH,
-  brk/mmap/munmap, CWD, syscall'ы 1–33, сигналы (очередь, маски, `sigaction`,
-  вложенные кадры, SIGCHLD/STOP/CONT), `on_ctrl_c`/`on_ctrl_z`, `run`/`wait`,
-  статистика пула для `mem`/`lsmem`.
+  brk/mmap/munmap, CWD, syscall'ы 1–43 (включая сокеты), сигналы (очередь,
+  маски, `sigaction`, вложенные кадры, SIGCHLD/STOP/CONT),
+  `on_ctrl_c`/`on_ctrl_z`, `run`/`wait`, статистика пула для `mem`/`lsmem`.
 - `src/state.rs` — переменные/алиасы, PATH `/bin:/`, `envp`.
 - `src/shell.rs` — редактор строки (UTF-8, стрелки, история, F-клавиши, Tab),
   разбор (пайпы, редиректы, `;`/`&&`/`||`, `&`), задания, запуск программ.
@@ -869,24 +978,26 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
   `tcp`, `udp`.
 - `src/rtc.rs`, `src/cpuid.rs`, `src/out.rs` — RTC, CPUID, вывод команд (пайпы/редиректы).
 - `user/` — `Cargo.toml`, `.cargo/config.toml`, `user.ld`, `build.ps1`, `src/lib.rs`
-  (обёртки syscall'ов, `Stat`, `SigAction`, `pipe`/`dup`/`fcntl`, `brk`/`mmap`/`munmap`/
-  `mprotect`, `sigaction`/`sigprocmask`, `wait`-макросы, `print_hex`),
-  `src/bin/{hello,echo,counter,bad,spin,forkdemo,sigtest,execdemo,showargs,heapdemo,pipedemo,sigchld,groupdemo,cowdemo,protdemo,demanddemo}.rs`.
+  (обёртки syscall'ов, `Stat`, `SigAction`, `SockAddrIn`, `socket`/`bind`/`listen`/
+  `accept`/`connect`/`send`/`recv`/`sendto`/`recvfrom`/`shutdown`, `pipe`/`dup`/`fcntl`,
+  `brk`/`mmap`/`munmap`/`mprotect`, `sigaction`/`sigprocmask`, `wait`-макросы, `print_hex`),
+  `src/bin/{hello,echo,counter,bad,spin,forkdemo,sigtest,execdemo,showargs,heapdemo,pipedemo,sigchld,groupdemo,cowdemo,protdemo,demanddemo,tcpdemo,udpdemo,tcpclient}.rs`.
 - `build.ps1`, `run.ps1`, `qmp_shot.py`, `qmp_session.py` (`@ctrl-c`, `@wait`, `@key`,
   `@type`, `@mouse`, `@click`, `--no-net`, `--disk`, `--vga`), `mkdisk.py` — сборка,
   запуск, скриншоты, FAT32-образ.
 - `docs/` — скриншоты и serial-логи доказательств.
 
-## Что дальше
+## Направления развития
 
 - Отображение всей RAM, buddy/slab-аллокатор, swap/OOM, read-only/exec-only
   сегменты ELF (`p_flags`), файловый `mmap`, `munmap` части региона, `mremap`,
   `PROT_EXEC` через PAE/NX или программную защиту, VMA-регионы с правами и
   разбиением, COW для `exec` больших процессов.
-- Пользовательские socket-syscall'ы (`socket`/`connect`/`send`/`recv`), серверный TCP
-  (`bind`/`listen`/`accept`), несколько соединений, скользящее окно, TIME_WAIT,
-  UDP-сокеты, IPv6, фрагментация IP, ICMP-ошибки, DNS AAAA/MX/SRV, DHCP renew,
-  прерывания e1000, virtio-net.
+- Сокеты: `select`/`poll`/`epoll`, неблокирующий ввод-вывод (`O_NONBLOCK`),
+  `getsockname`/`getpeername`/`setsockopt`, скользящее окно/SACK/оконное
+  масштабирование, полноценный TIME_WAIT, входящие соединения извне через
+  hostfwd, очереди UDP-датаграмм больше 2, IPv6, фрагментация IP, ICMP-ошибки,
+  DNS AAAA/MX/SRV, DHCP renew, прерывания e1000, virtio-net.
 - Диск: DMA/прерывания ATA, LBA48, кэш, несколько томов, `cp -r` с FAT32,
   `tree`/`find`/`du` на `/disk`, ext2 и fsck.
 - Сигналы: `alarm`/`setitimer`, `sigwait`/`sigsuspend`, `SA_RESTART`, `WCONTINUED`,

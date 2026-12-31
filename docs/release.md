@@ -4,6 +4,23 @@
 суммы, метаданные версии и создание GitHub-релиза. Сборка не запускает QEMU и
 не выполняет коммиты или пуш.
 
+В бета-образ входят те же `rootfs/` и `rootfs-gfx/`, что и в alpha, включая
+новые слои 0.2.0-beta: ярлыки рабочего стола (`kos-desktop --band`), защиту
+(`kos-security`, `kos-firewall`, `kos-lock`, sysctl-харденинг), анонимность
+(`kos-anon`, `kos-vault`, `kos-wipe`, `kos-passgen`), пентест и форензику
+(`kos-pentest`, `kos-recon`, `kos-lab`, `kos-hash`, `kos-forensics` и др.),
+приложения и терминальные игры (`kos-notes`, `kos-calc`, `kos-todo`,
+`kos-timer`, `kos-screenshot`, `kos-mines`, `kos-2048`, `kos-sudoku`),
+справки `/usr/share/kos/{apps-help,games,tools,pentest}/`, пакеты
+пентеста из `build/apkfetch.py`, собственный APK-репозиторий
+`/usr/share/kos/repo` (собирает `build/kos_repo.py`), утилиты
+`kos-store`, `kos-update`, `kos-backup`, `kos-recover`, `kos-welcome`,
+`kos-files-gui`, `kos-installer-gui`, `kos-screenlock`, `kos-users`,
+`kos-accessibility`, а также лицензии (`LICENSE`, `THIRD_PARTY_NOTICES.md`,
+`SOURCE_OFFER.md`, `licenses/` в `/usr/share/doc/kos/`). Ядро на Rust
+(`kernel/`) в образ не входит и собирается отдельно (`kernel/build.ps1`,
+версия `0.11`, milestone 11).
+
 ## Версия и метка сборки
 
 - Версия хранится в файле `VERSION` в корне репозитория (`0.2.0-beta`).
@@ -32,8 +49,11 @@ powershell -ExecutionPolicy Bypass -File build\build-beta.ps1
 Что делает `build-beta.ps1`:
 
 1. Вызывает `build/build-alpha.ps1 -Beta -Version <версия>`: базовый слой,
-   пакеты Alpine, генераторы, `kOS-beta-initramfs.cpio.gz`, запись версии и
-   метаданных в образ (`/etc/kos/version`, `/etc/kos/build`).
+   пакеты Alpine, генераторы (`gen_third_party.py` обновляет
+   `THIRD_PARTY_NOTICES.md`, копирует лицензии и `licenses/` в
+   `/usr/share/doc/kos/`), сборку APK-репозитория (`kos_repo.py`),
+   `kOS-beta-initramfs.cpio.gz`, запись версии и метаданных в образ
+   (`/etc/kos/version`, `/etc/kos/build`).
 2. Собирает `build/out/kOS-beta.iso` через `mkiso.py` (BIOS + UEFI, метка
    тома из версии и метки).
 3. Копирует ядро в `build/out/kOS-beta-vmlinuz`.
@@ -83,6 +103,44 @@ cd build/out
 sha256sum -c SHA256SUMS
 ```
 
+## Подпись и проверка GPG
+
+Релизные файлы подписываются отдельным GPG-ключом kOS:
+
+- Публичный ключ: `keys/kos-release.asc`.
+- Отпечаток: `3843 B7A5 57B5 ED15 BF67  2545 B984 A975 5517 343C`
+  (`kOS Release Signing Key <release@kos.local>`, RSA 4096, только подпись,
+  срок 5 лет).
+- Приватный ключ в репозиторий не входит: локально он лежит только в
+  `build/out/kos-release-secret.asc` (каталог `build/out` исключён из git).
+  Домашний каталог GnuPG для подписи — `build/out/gnupg-home`; если ключ
+  защищён паролем, он передаётся через `KOS_GPG_PASSPHRASE` и не попадает
+  в логи и командную строку.
+
+Подписать текущие артефакты (`SHA256SUMS`, а также `kOS-beta.iso`,
+`kOS-beta-initramfs.cpio.gz`, `kOS-beta-vmlinuz`, `kOS-beta.sha256`, если они
+есть) и проверить подписи:
+
+```bash
+python build/sign-release.py
+python build/sign-release.py --verify-only
+```
+
+Скрипт создаёт detached-подписи `.asc` в ASCII-armor. Публичный ключ
+`keys/kos-release.asc` копируется в `build/out/kos-release.asc` и
+прикладывается к релизу.
+
+Проверка на другой машине (Linux):
+
+```bash
+gpg --import keys/kos-release.asc
+gpg --fingerprint release@kos.local
+gpg --verify build/out/SHA256SUMS.asc build/out/SHA256SUMS
+gpg --verify build/out/kOS-beta.iso.asc build/out/kOS-beta.iso
+cd build/out
+sha256sum -c SHA256SUMS
+```
+
 ## Создание GitHub-релиза
 
 Порядок действий (сейчас ничего из этого не запускается):
@@ -115,7 +173,9 @@ sha256sum -c SHA256SUMS
 поэтому тег нужно создать и отправить заранее. Вложения берутся из
 `SHA256SUMS`: `kOS-beta.iso`, `kOS-beta-initramfs.cpio.gz`,
 `kOS-beta-vmlinuz`, `kOS-beta.sha256`, `kOS-beta.version`,
-`kOS-beta-build.txt`.
+`kOS-beta-build.txt`, а также подписи `SHA256SUMS.asc`, `kOS-beta.iso.asc`,
+`kOS-beta-initramfs.cpio.gz.asc`, `kOS-beta-vmlinuz.asc`,
+`kOS-beta.sha256.asc` и публичный ключ `kos-release.asc`.
 
 Вручную через веб-интерфейс GitHub: Releases → Draft a new release → выбрать
 тег `v0.2.0-beta` → отметить «This is a pre-release» → прикрепить файлы из
@@ -134,11 +194,24 @@ python build\mkrelease.py check docs\release.md
 `kos-fetch`) и генераторы обоев (плавный фон с пиксельными солнцем, луной и
 свечением), иконок и шаблонов Waybar — часть самой системы, их не трогаем.
 
+## Лицензии и собственный репозиторий
+
+`build/gen_third_party.py` пересобирает `THIRD_PARTY_NOTICES.md` по
+`.PKGINFO` пакетов из `build/pkgs/*.apk`; `build-alpha.ps1` запускает его и
+кладёт `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SOURCE_OFFER.md` и тексты из
+`licenses/` в `/usr/share/doc/kos/` образа. `build/kos_repo.py` собирает
+`.apk` (`kos-tools`, `kos-games`, `kos-docs`, `kos-meta`), `APKINDEX` и
+подписывает его RSA-ключом (приватный ключ — `build/out/kos-repo.rsa`,
+открытый — `rootfs-gfx/etc/apk/keys/kos@kipyatochek.rsa.pub`), результат
+лежит в `rootfs-gfx/usr/share/kos/repo/` и подключён в
+`rootfs-gfx/etc/apk/repositories`.
+
 ## Проверка бета-релиза
 
-- Прогнать лёгкие автотесты: `sh tests/run-tests.sh` (скрипты, старые
+- Прогнать лёгкие автотесты: `sh tests/run-tests.sh` (76 тестов: скрипты,
   шаблоны Waybar, генератор обоев с пиксельным светилом, реестр приложений,
-  `kos-shortcuts` и гигиена репозитория).
+  `kos-shortcuts`, kOSb и гигиена репозитория), а также
+  `python rust/test_build_scripts.py` и `python kosb/test_extension.py`.
 - Собрать образ и ISO: `powershell -ExecutionPolicy Bypass -File build\build-beta.ps1`.
 - Загрузить ISO в QEMU (BIOS и UEFI):
   `powershell -ExecutionPolicy Bypass -File build\iso-test.ps1 -Iso build\out\kOS-beta.iso`
@@ -146,6 +219,8 @@ python build\mkrelease.py check docs\release.md
 - Проверить установку на диск:
   `python build\install-test.py --iso build\out\kOS-beta.iso --stage all`.
 - Проверить контрольные суммы: `python build\mkrelease.py verify --dir build\out`.
+- Подписать и проверить подписи: `python build\sign-release.py` и
+  `python build\sign-release.py --verify-only`.
 - Проверить отсутствие ASCII-арта и служебных подписей:
   `python build\mkrelease.py check build\build-beta.ps1 build\release-github.ps1 build\mkrelease.py VERSION docs\release.md`.
 - Создать тег `v<версия>`, отправить его в `origin` и опубликовать релиз

@@ -41,6 +41,6 @@
   "custom/power": {
     "format": "<span foreground='@ACCENT@'>●</span>",
     "tooltip": "Выход",
-    "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
+    "on-click": "foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power"
   }
 }

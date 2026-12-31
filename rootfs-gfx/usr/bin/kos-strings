@@ -1,0 +1,304 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — извлечение печатных строк из двоичных файлов (аналог strings).
+# ==============================================================================
+# Поддерживает ASCII и UTF-8 (проверка корректности многобайтовых
+# последовательностей), минимальную длину, фильтр по регулярному выражению
+# (ERE), вывод смещения и имени файла. Работает на sh + busybox (od + awk).
+# Если od с нужными опциями недоступен, пробует busybox od/hexdump.
+#
+# Коды возврата:
+#   0 — успех;
+#   1 — ошибка чтения/обработки или отсутствие инструментов;
+#   2 — неверные аргументы.
+# ==============================================================================
+
+set -f
+
+usage() {
+    cat <<'EOF'
+kos-strings — извлечение печатных строк из файлов (ASCII / UTF-8)
+
+Использование:
+  kos-strings [-n ДЛИНА] [-e ascii|utf8|both] [-r РЕГЕКСП] [-o] [-f] [--] [ФАЙЛ...]
+
+Опции:
+  -n ДЛИНА       минимальная длина строки в символах (по умолчанию 4)
+  -e РЕЖИМ       ascii — только ASCII 0x20..0x7e;
+                 utf8 (или both) — ASCII + корректные UTF-8 последовательности
+                 (по умолчанию utf8)
+  -r РЕГЕКСП     выводить только строки, подходящие под ERE-регулярное выражение
+  -o             показывать смещение начала строки в файле (hex)
+  -f             показывать имя файла перед строкой
+  -h, --help     показать эту справку
+
+Если ФАЙЛ не указан или указан «-», читается стандартный ввод.
+
+Примеры:
+  kos-strings /usr/bin/kos-fetch | head
+  kos-strings -n 8 -r 'https?://' -f /usr/bin/kos-fetch
+  kos-strings -o -n 6 ./file.bin
+
+Зависимости: od (busybox/coreutils) и awk; запасной вариант — busybox hexdump.
+EOF
+}
+
+err() { printf 'kos-strings: %s\n' "$*" >&2; }
+
+minlen=4
+enc=utf8
+regex=""
+show_off=0
+show_file=0
+HEX_MODE=none
+errors=0
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+while getopts ":n:e:r:ofh" opt; do
+    case "$opt" in
+        n)
+            n=$OPTARG
+            case "$n" in
+                ''|*[!0-9]*)
+                    err "длина -n должна быть целым числом (1 и больше)"
+                    exit 2
+                    ;;
+            esac
+            while [ "${n#0}" != "$n" ]; do
+                n=${n#0}
+            done
+            [ -n "$n" ] || n=0
+            if [ "$n" -lt 1 ]; then
+                err "длина -n должна быть не меньше 1"
+                exit 2
+            fi
+            minlen=$n
+            ;;
+        e)
+            case "$OPTARG" in
+                ascii) enc=ascii ;;
+                utf8|both) enc=utf8 ;;
+                *)
+                    err "неизвестная кодировка: $OPTARG (допустимы ascii, utf8, both)"
+                    exit 2
+                    ;;
+            esac
+            ;;
+        r) regex=$OPTARG ;;
+        o) show_off=1 ;;
+        f) show_file=1 ;;
+        h) usage; exit 0 ;;
+        :)
+            err "опция -$OPTARG требует аргумент (см. --help)"
+            exit 2
+            ;;
+        \?)
+            err "неизвестная опция: -$OPTARG (см. --help)"
+            exit 2
+            ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+detect_hex() {
+    HEX_MODE=none
+    if command -v od >/dev/null 2>&1; then
+        case "$(printf 'A' | od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=od; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox od -An -v -tx1 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-od; return 0 ;;
+        esac
+    fi
+    if command -v hexdump >/dev/null 2>&1; then
+        case "$(printf 'A' | hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=hexdump; return 0 ;;
+        esac
+    fi
+    if command -v busybox >/dev/null 2>&1; then
+        case "$(printf 'A' | busybox hexdump -v -e '1/1 "%02x "' 2>/dev/null)" in
+            *41*) HEX_MODE=busybox-hexdump; return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+hex_stream() {
+    case "$HEX_MODE" in
+        od) od -An -v -tx1 ;;
+        busybox-od) busybox od -An -v -tx1 ;;
+        hexdump) hexdump -v -e '1/1 "%02x "' ;;
+        busybox-hexdump) busybox hexdump -v -e '1/1 "%02x "' ;;
+        *) return 1 ;;
+    esac
+}
+
+run_awk() {
+    LC_ALL=C \
+    KOS_STR_MIN="$minlen" \
+    KOS_STR_ENC="$enc" \
+    KOS_STR_RE="$regex" \
+    KOS_STR_LABEL="$1" \
+    KOS_STR_OFF="$show_off" \
+    KOS_STR_FILE="$show_file" \
+    awk '
+    BEGIN {
+        minlen = ENVIRON["KOS_STR_MIN"] + 0
+        enc = ENVIRON["KOS_STR_ENC"]
+        re = ENVIRON["KOS_STR_RE"]
+        label = ENVIRON["KOS_STR_LABEL"]
+        show_off = ENVIRON["KOS_STR_OFF"] + 0
+        show_file = ENVIRON["KOS_STR_FILE"] + 0
+        pos = 0
+        cur = ""
+        curlen = 0
+        start = 0
+        pend_n = 0
+        need = 0
+        pstart = 0
+        p0 = 0
+        p1 = 0
+        p2 = 0
+        HEXD = "0123456789abcdef"
+    }
+    function hval(s,   i, v) {
+        v = 0
+        for (i = 1; i <= length(s); i++) {
+            v = v * 16 + index(HEXD, substr(s, i, 1)) - 1
+        }
+        return v
+    }
+    function reset_pending() {
+        pend_n = 0
+        need = 0
+    }
+    function emit(   line) {
+        if (curlen >= minlen && curlen > 0) {
+            if (re == "" || cur ~ re) {
+                line = cur
+                if (show_off) line = sprintf("%08x ", start) line
+                if (show_file) line = label ": " line
+                print line
+            }
+        }
+        cur = ""
+        curlen = 0
+    }
+    function process_byte(b, bpos,   ok) {
+        if (b >= 32 && b <= 126) {
+            if (pend_n > 0) {
+                emit()
+                reset_pending()
+            }
+            if (curlen == 0) start = bpos
+            cur = cur sprintf("%c", b)
+            curlen++
+            return
+        }
+        if (enc != "ascii" && b >= 0xC2 && b <= 0xF4) {
+            if (pend_n > 0) {
+                emit()
+                reset_pending()
+            }
+            p0 = b
+            p1 = 0
+            p2 = 0
+            pend_n = 1
+            need = (b <= 0xDF) ? 2 : ((b <= 0xEF) ? 3 : 4)
+            pstart = bpos
+            return
+        }
+        if (enc != "ascii" && pend_n > 0 && b >= 0x80 && b <= 0xBF) {
+            ok = 1
+            if (pend_n == 1) {
+                if (p0 == 0xE0 && b < 0xA0) ok = 0
+                else if (p0 == 0xED && b > 0x9F) ok = 0
+                else if (p0 == 0xF0 && b < 0x90) ok = 0
+                else if (p0 == 0xF4 && b > 0x8F) ok = 0
+            }
+            if (!ok) {
+                emit()
+                reset_pending()
+                return
+            }
+            if (pend_n == 1) p1 = b
+            else if (pend_n == 2) p2 = b
+            pend_n++
+            if (pend_n == need) {
+                if (curlen == 0) start = pstart
+                cur = cur sprintf("%c", p0)
+                cur = cur sprintf("%c", p1)
+                if (need >= 3) cur = cur sprintf("%c", p2)
+                if (need >= 4) cur = cur sprintf("%c", b)
+                curlen++
+                reset_pending()
+            }
+            return
+        }
+        emit()
+        reset_pending()
+    }
+    {
+        for (i = 1; i <= NF; i++) {
+            h = tolower($i)
+            for (k = 1; k + 1 <= length(h); k += 2) {
+                b = hval(substr(h, k, 2))
+                process_byte(b, pos)
+                pos++
+            }
+        }
+    }
+    END {
+        emit()
+    }'
+}
+
+if ! detect_hex; then
+    err "не найдены od или hexdump с поддержкой hex-вывода (нужен busybox)"
+    exit 1
+fi
+
+if [ "$#" -eq 0 ]; then
+    set -- -
+fi
+
+for f in "$@"; do
+    if [ "$f" = "-" ]; then
+        hex_stream | run_awk "(stdin)"
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            err "ошибка обработки потока (проверьте регулярное выражение)"
+            errors=$((errors + 1))
+        fi
+        continue
+    fi
+    if [ -d "$f" ]; then
+        err "$f: это каталог, а не файл"
+        errors=$((errors + 1))
+        continue
+    fi
+    if [ ! -r "$f" ]; then
+        err "$f: файл не найден или недоступен для чтения"
+        errors=$((errors + 1))
+        continue
+    fi
+    hex_stream < "$f" | run_awk "$f"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        err "$f: ошибка обработки (проверьте регулярное выражение)"
+        errors=$((errors + 1))
+    fi
+done
+
+if [ "$errors" -gt 0 ]; then
+    exit 1
+fi
+exit 0

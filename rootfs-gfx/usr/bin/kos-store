@@ -1,0 +1,879 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — магазин приложений (TUI + CLI)
+# ==============================================================================
+# Курируемый каталог популярных пакетов Alpine v3.24 по разделам: браузеры,
+# игры, утилиты, сеть, разработка, мультимедиа. Установка и удаление идут
+# через apk (kos-pkg), с подтверждением и понятными ошибками (нет сети, нет
+# прав, пакет не найден, apk недоступен).
+#
+# Использование:
+#   kos-store                       открыть магазин (TUI)
+#   kos-store --list [раздел]       каталог со статусом установки
+#   kos-store --search <запрос>     поиск по каталогу
+#   kos-store --install <пакет>     установить пакет
+#   kos-store --remove <пакет>      удалить пакет
+#   kos-store --update              обновить списки пакетов (apk update)
+#   kos-store --status              состояние магазина
+#   kos-store --help                эта справка
+#
+# Флаги --install/--remove: --yes — без подтверждения (для скриптов).
+# Каталог и размеры сверены с APKINDEX Alpine v3.24 (main/community).
+#
+# Переменные окружения (для тестов):
+#   KOS_APK         путь/имя apk (по умолчанию apk)
+#   KOS_PKG_BIN     путь к kos-pkg (по умолчанию /usr/bin/kos-pkg)
+# ==============================================================================
+
+APK="${KOS_APK:-apk}"
+PKG_BIN="${KOS_PKG_BIN:-/usr/bin/kos-pkg}"
+CATALOG_TITLE="Магазин приложений kOS"
+CATALOG_NOTE="Каталог kOS · Alpine v3.24 (main/community) · размеры установленных пакетов"
+
+CATALOG='firefox|Браузеры|Firefox|Веб-браузер Mozilla Firefox|277 МБ
+chromium|Браузеры|Chromium|Открытый браузер на движке Chromium|322 МБ
+epiphany|Браузеры|Epiphany (GNOME Web)|Простой браузер на GTK/WebKit|6.1 МБ
+netsurf|Браузеры|NetSurf|Лёгкий браузер со своим движком|5.7 МБ
+dillo|Браузеры|Dillo|Очень быстрый и маленький браузер|836 КБ
+lynx|Браузеры|Lynx|Текстовый браузер в терминале|1.5 МБ
+w3m|Браузеры|w3m|Текстовый браузер и пейджер|1.4 МБ
+qutebrowser|Браузеры|qutebrowser|Браузер с управлением как в vim|5.1 МБ
+falkon|Браузеры|Falkon|Браузер на Qt WebEngine|8.7 МБ
+nethack|Игры|NetHack|Классическая roguelike-игра|4.0 МБ
+supertux|Игры|SuperTux|2D-платформер про пингвина Tux|3.4 МБ
+supertuxkart|Игры|SuperTuxKart|Гоночная аркада про Tux|9.0 МБ
+lbreakout2|Игры|LBreakout2|Арканоид с кирпичиками|4.1 МБ
+xboard|Игры|XBoard|Шахматная доска для X11|1.9 МБ
+gnome-mines|Игры|GNOME Mines|Сапёр для рабочего стола|364 КБ
+gnome-sudoku|Игры|GNOME Sudoku|Судоку для рабочего стола|338 КБ
+asciiquarium|Игры|ASCII Aquarium|Аквариум с рыбками в терминале|27 КБ
+sl|Игры|sl|Паровозик, если опечатались с ls|26 КБ
+htop|Утилиты|htop|Интерактивный монитор процессов|307 КБ
+btop|Утилиты|btop|Красивый монитор ресурсов|1.8 МБ
+fastfetch|Утилиты|fastfetch|Информация о системе в терминале|2.2 МБ
+tmux|Утилиты|tmux|Мультиплексор терминалов|865 КБ
+mc|Утилиты|Midnight Commander|Двухпанельный файловый менеджер|2.3 МБ
+ranger|Утилиты|ranger|Файловый менеджер в стиле vim|667 КБ
+nano|Утилиты|GNU nano|Простой текстовый редактор|309 КБ
+vim|Утилиты|Vim|Улучшенный vi|3.3 МБ
+neovim|Утилиты|Neovim|Современный форк Vim|20 МБ
+tree|Утилиты|tree|Дерево каталогов|72 КБ
+jq|Утилиты|jq|Обработка JSON из командной строки|344 КБ
+7zip|Утилиты|7-Zip|Архиватор с высокой степенью сжатия|1.7 МБ
+unzip|Утилиты|unzip|Распаковка архивов ZIP|245 КБ
+zip|Утилиты|zip|Создание архивов ZIP|373 КБ
+rsync|Утилиты|rsync|Синхронизация файлов и каталогов|444 КБ
+fzf|Утилиты|fzf|Нечёткий поиск в командной строке|5.1 МБ
+ripgrep|Утилиты|ripgrep|Быстрый grep на Rust|3.1 МБ
+fd|Утилиты|fd|Простая и быстрая замена find|2.0 МБ
+ncdu|Утилиты|ncdu|Анализ занятого места на диске|70 КБ
+bat|Утилиты|bat|cat с подсветкой синтаксиса|3.8 МБ
+eza|Утилиты|eza|Современная замена ls|1.1 МБ
+zoxide|Утилиты|zoxide|Умный переход по каталогам|738 КБ
+curl|Сеть|curl|Загрузка файлов и HTTP-запросы|279 КБ
+wget|Сеть|GNU Wget|Загрузка файлов из сети|408 КБ
+nmap|Сеть|Nmap|Сканер сети и портов|13 МБ
+openssh|Сеть|OpenSSH|SSH-клиент и сервер|214 КБ
+tcpdump|Сеть|tcpdump|Анализатор сетевого трафика|868 КБ
+tshark|Сеть|tshark|Консольный Wireshark|344 КБ
+iperf3|Сеть|iperf3|Измерение пропускной способности|194 КБ
+bind-tools|Сеть|BIND tools|dig, nslookup, host|594 КБ
+whois|Сеть|whois|Информация о доменах и IP|80 КБ
+traceroute|Сеть|traceroute|Трассировка маршрута|59 КБ
+mtr|Сеть|mtr|Трассировка в реальном времени|116 КБ
+filezilla|Сеть|FileZilla|FTP-клиент с графическим интерфейсом|5.5 МБ
+remmina|Сеть|Remmina|Клиент удалённого рабочего стола|1.5 МБ
+syncthing|Сеть|Syncthing|Синхронизация файлов между устройствами|27 МБ
+tailscale|Сеть|Tailscale|VPN на базе WireGuard|39 МБ
+netcat-openbsd|Сеть|netcat|TCP/IP швейцарский нож|38 КБ
+git|Разработка|Git|Система контроля версий|6.7 МБ
+python3|Разработка|Python 3|Интерпретатор Python 3|23 МБ
+nodejs|Разработка|Node.js|Среда выполнения JavaScript (V8)|50 МБ
+npm|Разработка|npm|Менеджер пакетов JavaScript|7.5 МБ
+gcc|Разработка|GCC|Компилятор C|160 МБ
+g++|Разработка|G++|Компилятор C++|45 МБ
+make|Разработка|GNU make|Сборка проектов|223 КБ
+cmake|Разработка|CMake|Система сборки|58 МБ
+rust|Разработка|Rust|Компилятор Rust|202 МБ
+cargo|Разработка|Cargo|Менеджер пакетов Rust|22 МБ
+go|Разработка|Go|Компилятор Go|178 МБ
+lua5.4|Разработка|Lua 5.4|Лёгкий язык программирования|160 КБ
+php83|Разработка|PHP 8.3|Язык программирования PHP|8.0 МБ
+perl|Разработка|Perl|Практический язык извлечения данных|38 МБ
+sqlite|Разработка|SQLite|Встраиваемая база данных|2.0 МБ
+gdb|Разработка|GDB|Отладчик GNU|12 МБ
+nasm|Разработка|NASM|Ассемблер x86|2.7 МБ
+clang20|Разработка|Clang 20|Компилятор C/C++ на LLVM|1.5 МБ
+mpv|Мультимедиа|mpv|Видеоплеер|2.7 МБ
+ffmpeg|Мультимедиа|FFmpeg|Конвертация аудио и видео|625 КБ
+vlc|Мультимедиа|VLC|Медиаплеер|14 МБ
+cmus|Мультимедиа|cmus|Аудиоплеер в терминале|563 КБ
+mpd|Мультимедиа|MPD|Демон музыкального плеера|1.4 МБ
+ncmpcpp|Мультимедиа|ncmpcpp|Клиент MPD в терминале|1.4 МБ
+mpg123|Мультимедиа|mpg123|MP3-плеер для консоли|253 КБ
+imagemagick|Мультимедиа|ImageMagick|Обработка изображений|3.7 МБ
+gimp|Мультимедиа|GIMP|Редактор изображений|62 МБ
+inkscape|Мультимедиа|Inkscape|Векторный редактор|19 МБ
+audacity|Мультимедиа|Audacity|Редактор аудио|24 МБ
+kdenlive|Мультимедиа|Kdenlive|Видеомонтаж|70 МБ
+feh|Мультимедиа|feh|Просмотр изображений|218 КБ
+zathura|Мультимедиа|Zathura|Просмотр PDF и документов|702 КБ
+evince|Мультимедиа|Evince|Просмотр документов GNOME|738 КБ'
+
+usage() {
+    cat <<'EOF'
+kos-store — магазин приложений kOS
+
+Управление (TUI откроется, если запустить без аргументов):
+  kos-store                       открыть магазин
+  kos-store --list [раздел]       показать каталог (можно указать раздел)
+  kos-store --search <запрос>     поиск по каталогу
+  kos-store --install <пакет>     установить пакет (apk add)
+  kos-store --remove <пакет>      удалить пакет (apk del)
+  kos-store --update              обновить список пакетов (apk update)
+  kos-store --status              состояние магазина и apk
+  kos-store --help                эта справка
+
+Разделы: Браузеры, Игры, Утилиты, Сеть, Разработка, Мультимедиа.
+Для скриптов: kos-store --install пакет --yes (без подтверждения).
+
+Внимание: пакеты устанавливаются в образ (в live-режиме — до перезагрузки).
+EOF
+}
+
+apk_available() {
+    command -v "$APK" >/dev/null 2>&1
+}
+
+need_apk() {
+    if ! apk_available; then
+        echo "apk недоступен в этой сборке — магазин не может устанавливать пакеты."
+        echo "Проверьте, что установлен apk-tools."
+        return 1
+    fi
+    return 0
+}
+
+valid_name() {
+    case "$1" in
+        ''|.*|-*|*[!a-z0-9._+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+classify_error() {
+    case "$1" in
+        *"network error"*|*"temporary error"*|*"Could not resolve"*|*"could not resolve"*|*"Network is unreachable"*|*"No such host"*|*"Connection refused"*|*"failed to fetch"*|*"timed out"*|*"Timeout"*|*"TLS"*|*"SSL"*)
+            echo "нет связи с репозиторием — проверьте сеть (kos-netcheck)" ;;
+        *"UNTRUSTED"*|*"BAD signature"*|*"bad signature"*|*"signature"*|*"verify"*)
+            echo "ошибка проверки подписи/ключей репозитория" ;;
+        *"permission denied"*|*"Permission denied"*|*"must be root"*|*"Access denied"*|*"Read-only file system"*)
+            echo "недостаточно прав или файловая система только для чтения (нужен root)" ;;
+        *"unable to select"*|*"not found"*|*"Not found"*|*"No such package"*|*"not installed"*|*"Unable to locate"*)
+            echo "пакет не найден (проверьте имя: kos-pkg search <запрос>)" ;;
+        *)
+            echo "apk завершился с ошибкой" ;;
+    esac
+}
+
+# Кэш установленных пакетов: TMPD/installed (по одному имени в строке).
+load_installed() {
+    : > "$INSTALLED_FILE" 2>/dev/null || return 0
+    if [ -r /lib/apk/db/installed ]; then
+        grep '^P:' /lib/apk/db/installed 2>/dev/null | sed 's/^P://' > "$INSTALLED_FILE"
+    elif apk_available; then
+        "$APK" list -I 2>/dev/null | sed 's/^\([^ ]*\)-[0-9].*/\1/' > "$INSTALLED_FILE"
+    fi
+}
+
+is_installed() {
+    grep -qx "$1" "$INSTALLED_FILE" 2>/dev/null
+}
+
+installed_version() {
+    _iv=""
+    if apk_available; then
+        _iv=$("$APK" info -e "$1" 2>/dev/null | head -n 1)
+    fi
+    [ -n "$_iv" ] || _iv="установлен"
+    printf '%s' "$_iv"
+}
+
+count_installed_catalog() {
+    _ci=0
+    while IFS='|' read -r _p _c _t _d _s; do
+        [ -n "$_p" ] || continue
+        if is_installed "$_p"; then _ci=$((_ci + 1)); fi
+    done <<EOF
+$CATALOG
+EOF
+    printf '%s' "$_ci"
+}
+
+count_catalog() {
+    printf '%s\n' "$CATALOG" | grep -c '|'
+}
+
+# ------------------------------------------------------------------------------
+# Операции
+# ------------------------------------------------------------------------------
+run_install() {
+    _ri="$1"
+    if ! valid_name "$_ri"; then
+        echo "Недопустимое имя пакета '$_ri' (разрешены a-z, 0-9, . _ + -)."
+        return 1
+    fi
+    need_apk || return 1
+    load_installed
+    if is_installed "$_ri"; then
+        echo "Пакет $_ri уже установлен."
+        return 0
+    fi
+    if [ -x "$PKG_BIN" ]; then
+        "$PKG_BIN" install "$_ri"
+        _rc=$?
+    else
+        _ro=$("$APK" add "$_ri" 2>&1)
+        _rc=$?
+        [ -n "$_ro" ] && printf '%s\n' "$_ro"
+        if [ "$_rc" -ne 0 ]; then
+            echo "Ошибка: $(classify_error "$_ro") (код $_rc)."
+        fi
+    fi
+    load_installed
+    return "$_rc"
+}
+
+run_remove() {
+    _rr="$1"
+    if ! valid_name "$_rr"; then
+        echo "Недопустимое имя пакета '$_rr' (разрешены a-z, 0-9, . _ + -)."
+        return 1
+    fi
+    need_apk || return 1
+    load_installed
+    if ! is_installed "$_rr"; then
+        echo "Пакет $_rr не установлен."
+        return 1
+    fi
+    if [ -x "$PKG_BIN" ]; then
+        "$PKG_BIN" remove "$_rr"
+        _rc=$?
+    else
+        _ro=$("$APK" del "$_rr" 2>&1)
+        _rc=$?
+        [ -n "$_ro" ] && printf '%s\n' "$_ro"
+        if [ "$_rc" -ne 0 ]; then
+            echo "Ошибка: $(classify_error "$_ro") (код $_rc)."
+        fi
+    fi
+    load_installed
+    return "$_rc"
+}
+
+do_update_index() {
+    need_apk || return 1
+    echo "Обновление списка пакетов (apk update)…"
+    if [ -x "$PKG_BIN" ]; then
+        "$PKG_BIN" update
+        return $?
+    fi
+    _uo=$("$APK" update 2>&1)
+    _rc=$?
+    [ -n "$_uo" ] && printf '%s\n' "$_uo"
+    if [ "$_rc" -ne 0 ]; then
+        echo "Ошибка: $(classify_error "$_uo") (код $_rc)."
+    fi
+    return "$_rc"
+}
+
+do_status() {
+    load_installed
+    _total=$(count_catalog)
+    _inst=$(count_installed_catalog)
+    echo "$CATALOG_TITLE"
+    echo "Каталог:           $_total приложений, установлено из каталога: $_inst"
+    if apk_available; then
+        echo "apk:               доступен ($(command -v "$APK" 2>/dev/null))"
+    else
+        echo "apk:               НЕДОСТУПЕН — установка невозможна"
+    fi
+    if [ -r /etc/apk/repositories ]; then
+        _repos=$(grep -c '[^[:space:]]' /etc/apk/repositories 2>/dev/null)
+        echo "Репозитории:       /etc/apk/repositories (строк: ${_repos:-0})"
+    else
+        echo "Репозитории:       /etc/apk/repositories не найден"
+    fi
+    _idx=""
+    for _f in /var/cache/apk/APKINDEX.*.tar.gz /var/cache/apk/APKINDEX.tar.gz; do
+        [ -e "$_f" ] || continue
+        _idx=$(date -r "$_f" '+%Y-%m-%d %H:%M' 2>/dev/null)
+        break
+    done
+    echo "Индекс пакетов:    ${_idx:-нет локального кэша (kos-store --update)}"
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# CLI-вывод
+# ------------------------------------------------------------------------------
+mark_for() {
+    if is_installed "$1"; then
+        printf '● установлен'
+    else
+        printf '○ доступен  '
+    fi
+}
+
+do_list_cli() {
+    _filter="${1:-}"
+    if [ -n "$_filter" ]; then
+        case "$_filter" in
+            Браузеры|Игры|Утилиты|Сеть|Разработка|Мультимедиа) ;;
+            *)
+                echo "kos-store: неизвестный раздел '$_filter'." >&2
+                echo "Разделы: Браузеры, Игры, Утилиты, Сеть, Разработка, Мультимедиа." >&2
+                exit 2
+                ;;
+        esac
+    fi
+    load_installed
+    _shown=0
+    while IFS='|' read -r _p _c _t _d _s; do
+        [ -n "$_p" ] || continue
+        if [ -n "$_filter" ] && [ "$_c" != "$_filter" ]; then continue; fi
+        if [ "$_shown" -eq 0 ] && [ -z "$_filter" ]; then
+            printf '%-16s %-24s %-18s %-8s %s\n' "РАЗДЕЛ" "ПАКЕТ" "НАЗВАНИЕ" "РАЗМЕР" "СТАТУС"
+        fi
+        printf '%-16s %-24s %-18s %-8s %s\n' "$_c" "$_p" "$_t" "$_s" "$(mark_for "$_p")"
+        _shown=$((_shown + 1))
+    done <<EOF
+$CATALOG
+EOF
+    if [ -z "$_filter" ]; then
+        printf '\nКаталог: %s\n' "$CATALOG_NOTE"
+    fi
+    return 0
+}
+
+do_search_cli() {
+    _term="$1"
+    load_installed
+    _shown=0
+    _tmp="${TMPD:-${TMPDIR:-/tmp}}/search.$$"
+    printf '%s\n' "$CATALOG" | grep -iF -- "$_term" > "$_tmp" 2>/dev/null
+    while IFS='|' read -r _p _c _t _d _s; do
+        [ -n "$_p" ] || continue
+        if [ "$_shown" -eq 0 ]; then
+            printf '%-16s %-24s %-18s %-8s %s\n' "РАЗДЕЛ" "ПАКЕТ" "НАЗВАНИЕ" "РАЗМЕР" "СТАТУС"
+        fi
+        printf '%-16s %-24s %-18s %-8s %s\n' "$_c" "$_p" "$_t" "$_s" "$(mark_for "$_p")"
+        _shown=$((_shown + 1))
+    done < "$_tmp"
+    rm -f "$_tmp" 2>/dev/null
+    if [ "$_shown" -eq 0 ]; then
+        echo "По запросу '$_term' в каталоге ничего не найдено."
+        echo "Попробуйте поиск по репозиториям: kos-pkg search $_term"
+        return 1
+    fi
+    return 0
+}
+
+confirm_cli() {
+    _cy="$1"
+    if [ "$ASSUME_YES" = "1" ]; then
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        echo "Нужно подтверждение: добавьте --yes."
+        return 1
+    fi
+    printf '%s [y/N] ' "$_cy"
+    IFS= read -r _ca || _ca=""
+    case "$_ca" in
+        y|Y|yes|yes|д|Д|да|Да) return 0 ;;
+    esac
+    return 1
+}
+
+cli_install() {
+    _pkg="$1"
+    if ! valid_name "$_pkg"; then
+        echo "kos-store: недопустимое имя пакета '$_pkg'." >&2
+        exit 2
+    fi
+    need_apk || exit 1
+    load_installed
+    if is_installed "$_pkg"; then
+        echo "Пакет $_pkg уже установлен."
+        return 0
+    fi
+    if ! printf '%s\n' "$CATALOG" | grep -q "^${_pkg}|"; then
+        echo "Примечание: пакета '$_pkg' нет в курируемом каталоге — пробую установить из репозиториев."
+    fi
+    confirm_cli "Установить пакет $_pkg?" || { echo "Отменено."; return 1; }
+    run_install "$_pkg"
+}
+
+cli_remove() {
+    _pkg="$1"
+    if ! valid_name "$_pkg"; then
+        echo "kos-store: недопустимое имя пакета '$_pkg'." >&2
+        exit 2
+    fi
+    need_apk || exit 1
+    load_installed
+    if ! is_installed "$_pkg"; then
+        echo "Пакет $_pkg не установлен."
+        return 1
+    fi
+    confirm_cli "Удалить пакет $_pkg?" || { echo "Отменено."; return 1; }
+    run_remove "$_pkg"
+}
+
+# ------------------------------------------------------------------------------
+# TUI
+# ------------------------------------------------------------------------------
+setup_colors() {
+    if [ -r /usr/bin/kos-theme-env ]; then
+        . /usr/bin/kos-theme-env 2>/dev/null
+    fi
+    : "${KOS_BG_RGB:=13;9;6}"
+    : "${KOS_TEXT_RGB:=234;220;203}"
+    : "${KOS_ACCENT2_RGB:=231;188;151}"
+    : "${KOS_ACCENT_RGB:=224;169;122}"
+    : "${KOS_MUTED_RGB:=166;146;126}"
+    : "${KOS_DIM_RGB:=106;88;72}"
+    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
+    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
+    TXT=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
+    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
+    OK=$(printf '\033[38;2;150;200;140m')
+    WARN=$(printf '\033[38;2;220;170;100m')
+    ERR=$(printf '\033[38;2;220;120;100m')
+    RST=$(printf '\033[0m\033[38;2;%sm\033[48;2;%sm' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+    CLEAR=$(printf '\033[38;2;%sm\033[48;2;%sm\033[2J\033[H' "$KOS_TEXT_RGB" "$KOS_BG_RGB")
+}
+
+TTY_STATE=""
+TUI_ACTIVE=0
+tui_enter() {
+    TUI_ACTIVE=1
+    printf '\033[?25l\033[?7l\033[2J\033[H'
+    if [ -t 0 ] && TTY_STATE=$(stty -g 2>/dev/null); then
+        stty -echo 2>/dev/null
+    else
+        TTY_STATE=""
+    fi
+}
+
+tui_leave() {
+    [ "$TUI_ACTIVE" = "1" ] || return 0
+    TUI_ACTIVE=0
+    printf '\033[0m\033[?7h\033[?25h'
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+}
+
+cleanup() {
+    tui_leave
+    [ -n "${INSTALLED_FILE:-}" ] && rm -f "$INSTALLED_FILE" 2>/dev/null
+    if [ -n "${TMPD:-}" ] && [ -d "$TMPD" ]; then
+        rm -rf "$TMPD"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+term_rows() {
+    _r=$(stty size 2>/dev/null | cut -d' ' -f1)
+    case "$_r" in ''|*[!0-9]*) _r=24 ;; esac
+    [ "$_r" -lt 8 ] && _r=8
+    printf '%s' "$_r"
+}
+
+read_key() {
+    if [ -n "$TTY_STATE" ]; then
+        stty raw -echo min 1 time 0 2>/dev/null
+    fi
+    rk_c=$(dd bs=1 count=1 2>/dev/null)
+    rk_cr=$(printf '\r')
+    rk_nl='
+'
+    case "$rk_c" in
+        '') printf 'EOF'; return ;;
+        "$(printf '\033')")
+            if [ -n "$TTY_STATE" ]; then
+                stty -icanon min 0 time 1 2>/dev/null
+            fi
+            rk_s=$(dd bs=2 count=1 2>/dev/null)
+            case "$rk_s" in
+                '[A'|'OA') printf 'UP' ;;
+                '[B'|'OB') printf 'DOWN' ;;
+                *) printf 'ESC' ;;
+            esac
+            ;;
+        "$rk_cr"|"$rk_nl") printf 'ENTER' ;;
+        q|Q) printf 'q' ;;
+        *) printf '%s' "$rk_c" ;;
+    esac
+}
+
+select_from_list() {
+    sl_file="$1"
+    sl_header="$2"
+    sl_sel="${3:-1}"
+    sl_hint="${4:-↑↓ выбор · Enter открыть · q назад}"
+    sl_count=$(grep -c '' "$sl_file" 2>/dev/null)
+    case "$sl_count" in ''|*[!0-9]*) sl_count=0 ;; esac
+    [ "$sl_count" -lt 1 ] && return 1
+    [ "$sl_sel" -gt "$sl_count" ] && sl_sel=$sl_count
+    [ "$sl_sel" -lt 1 ] && sl_sel=1
+    while :; do
+        sl_rows=$(term_rows)
+        sl_vis=$((sl_rows - 5))
+        [ "$sl_vis" -lt 3 ] && sl_vis=3
+        sl_top=1
+        if [ "$sl_sel" -gt "$sl_vis" ]; then
+            sl_top=$((sl_sel - sl_vis + 1))
+        fi
+        sl_end=$((sl_top + sl_vis - 1))
+        [ "$sl_end" -gt "$sl_count" ] && sl_end=$sl_count
+        printf '%s' "$CLEAR"
+        printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
+        printf '  %s%s%s\n\n' "$DIM" "$sl_hint" "$RST"
+        sl_i=$sl_top
+        while [ "$sl_i" -le "$sl_end" ]; do
+            sl_line=$(sed -n "${sl_i}p" "$sl_file")
+            sl_rest=${sl_line#*|}
+            if [ "$sl_i" -eq "$sl_sel" ]; then
+                printf '  %s▸ %s%s\n' "$ACC" "$sl_rest" "$RST"
+            else
+                printf '    %s%s%s\n' "$TXT" "$sl_rest" "$RST"
+            fi
+            sl_i=$((sl_i + 1))
+        done
+        if [ "$sl_count" -gt "$sl_vis" ]; then
+            printf '\n  %sстроки %s–%s из %s%s\n' "$DIM" "$sl_top" "$sl_end" "$sl_count" "$RST"
+        fi
+        sl_k=$(read_key)
+        case "$sl_k" in
+            UP|k) [ "$sl_sel" -gt 1 ] && sl_sel=$((sl_sel - 1)) ;;
+            DOWN|j) [ "$sl_sel" -lt "$sl_count" ] && sl_sel=$((sl_sel + 1)) ;;
+            ENTER)
+                SEL_LINE=$(sed -n "${sl_sel}p" "$sl_file")
+                SEL_KEY=${SEL_LINE%%|*}
+                SEL_REST=${SEL_LINE#*|}
+                return 0
+                ;;
+            q|ESC|EOF) return 1 ;;
+        esac
+    done
+}
+
+press_enter() {
+    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    if [ -t 0 ]; then
+        IFS= read -r _pe || true
+    else
+        printf '\n'
+    fi
+}
+
+tui_run_op() {
+    tui_leave
+    printf '\n'
+    "$@"
+    press_enter
+    tui_enter
+}
+
+confirm_key() {
+    printf '\n  %s%s [y/N]%s ' "$TXT" "$1" "$RST"
+    _ck=$(read_key)
+    printf '\n'
+    case "$_ck" in
+        y|Y) return 0 ;;
+    esac
+    return 1
+}
+
+show_detail() {
+    _dp="$1"
+    CAT_LINE=""
+    while IFS='|' read -r _p _c _t _d _s; do
+        if [ "$_p" = "$_dp" ]; then
+            CAT_LINE="$_p|$_c|$_t|$_d|$_s"
+            break
+        fi
+    done <<EOF
+$CATALOG
+EOF
+    if [ -z "$CAT_LINE" ]; then
+        return 1
+    fi
+    IFS='|' read -r _p _c _t _d _s <<EOF
+$CAT_LINE
+EOF
+    while :; do
+        load_installed
+        printf '%s' "$CLEAR"
+        printf '  %s%s%s\n' "$ACC" "$_t  ($_p)" "$RST"
+        printf '  %s%s%s\n\n' "$DIM" "Раздел: $_c · Размер: $_s" "$RST"
+        printf '  %s%s%s\n\n' "$TXT" "$_d" "$RST"
+        if is_installed "$_p"; then
+            printf '  %s● Установлен%s %s(%s)%s\n\n' "$OK" "$RST" "$DIM" "$(installed_version "$_p")" "$RST"
+            _action="Удалить"
+            _hint="[1] Удалить · [q] Назад"
+        else
+            printf '  %s○ Не установлен%s\n\n' "$WARN" "$RST"
+            _action="Установить"
+            _hint="[1] Установить · [q] Назад"
+        fi
+        printf '  %s%s%s\n' "$DIM" "$_hint" "$RST"
+        _k=$(read_key)
+        case "$_k" in
+            1)
+                if is_installed "$_p"; then
+                    if confirm_key "Удалить пакет $_p?"; then
+                        tui_run_op run_remove "$_p"
+                    fi
+                else
+                    if confirm_key "Установить пакет $_p ($_s)?"; then
+                        tui_run_op run_install "$_p"
+                    fi
+                fi
+                load_installed
+                ;;
+            q|ESC|EOF)
+                return 0
+                ;;
+        esac
+    done
+}
+
+build_pkg_list() {
+    # build_pkg_list <файл> <категория|installed|все>
+    _bl_file="$1"
+    _bl_mode="$2"
+    : > "$_bl_file"
+    while IFS='|' read -r _p _c _t _d _s; do
+        [ -n "$_p" ] || continue
+        case "$_bl_mode" in
+            installed) is_installed "$_p" || continue ;;
+            все) ;;
+            *) [ "$_c" = "$_bl_mode" ] || continue ;;
+        esac
+        if is_installed "$_p"; then
+            _mk="● установлен"
+        else
+            _mk="○ доступен"
+        fi
+        printf '%s|%-22s %-26s %-8s %s\n' "$_p" "$_p" "$_t" "$_s" "$_mk" >> "$_bl_file"
+    done <<EOF
+$CATALOG
+EOF
+}
+
+browse_category() {
+    _bc_cat="$1"
+    _bc_file="$TMPD/plist"
+    _bc_sel=1
+    while :; do
+        load_installed
+        build_pkg_list "$_bc_file" "$_bc_cat"
+        if [ ! -s "$_bc_file" ]; then
+            tui_leave
+            echo "В разделе «$_bc_cat» пока нет приложений."
+            press_enter
+            tui_enter
+            return 0
+        fi
+        select_from_list "$_bc_file" "Раздел: $_bc_cat" "$_bc_sel" "↑↓ выбор · Enter подробнее · q назад" || return 0
+        _bc_sel=$(grep -n "^${SEL_KEY}|" "$_bc_file" | cut -d: -f1)
+        [ -n "$_bc_sel" ] || _bc_sel=1
+        show_detail "$SEL_KEY"
+    done
+}
+
+browse_installed() {
+    _bi_file="$TMPD/installed-list"
+    _bi_sel=1
+    while :; do
+        load_installed
+        build_pkg_list "$_bi_file" installed
+        if [ ! -s "$_bi_file" ]; then
+            tui_leave
+            echo "Из каталога пока ничего не установлено."
+            press_enter
+            tui_enter
+            return 0
+        fi
+        select_from_list "$_bi_file" "Установленные из каталога" "$_bi_sel" "↑↓ выбор · Enter подробнее · q назад" || return 0
+        _bi_sel=$(grep -n "^${SEL_KEY}|" "$_bi_file" | cut -d: -f1)
+        [ -n "$_bi_sel" ] || _bi_sel=1
+        show_detail "$SEL_KEY"
+    done
+}
+
+search_flow() {
+    tui_leave
+    printf '\nПоиск по каталогу (пакет, название, описание): '
+    IFS= read -r _q || _q=""
+    if [ -z "$_q" ]; then
+        tui_enter
+        return 0
+    fi
+    _sf="$TMPD/search-list"
+    printf '%s\n' "$CATALOG" | grep -iF -- "$_q" > "$TMPD/search-raw" 2>/dev/null
+    : > "$_sf"
+    while IFS='|' read -r _p _c _t _d _s; do
+        [ -n "$_p" ] || continue
+        if is_installed "$_p"; then _mk="● установлен"; else _mk="○ доступен"; fi
+        printf '%s|%-22s %-26s %-8s %s\n' "$_p" "$_p" "$_t" "$_s" "$_mk" >> "$_sf"
+    done < "$TMPD/search-raw"
+    if [ ! -s "$_sf" ]; then
+        tui_enter
+        tui_leave
+        echo "По запросу '$_q' в каталоге ничего не найдено."
+        echo "Попробуйте поиск по репозиториям: kos-pkg search $_q"
+        press_enter
+        tui_enter
+        return 0
+    fi
+    tui_enter
+    _sf_sel=1
+    while :; do
+        select_from_list "$_sf" "Поиск: $_q" "$_sf_sel" "↑↓ выбор · Enter подробнее · q назад" || return 0
+        _sf_sel=$(grep -n "^${SEL_KEY}|" "$_sf" | cut -d: -f1)
+        [ -n "$_sf_sel" ] || _sf_sel=1
+        show_detail "$SEL_KEY"
+        load_installed
+        # обновим маркеры после установки/удаления
+        printf '%s\n' "$CATALOG" | grep -iF -- "$_q" > "$TMPD/search-raw" 2>/dev/null
+        : > "$_sf"
+        while IFS='|' read -r _p _c _t _d _s; do
+            [ -n "$_p" ] || continue
+            if is_installed "$_p"; then _mk="● установлен"; else _mk="○ доступен"; fi
+            printf '%s|%-22s %-26s %-8s %s\n' "$_p" "$_p" "$_t" "$_s" "$_mk" >> "$_sf"
+        done < "$TMPD/search-raw"
+    done
+}
+
+run_tui() {
+    if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+        echo "kos-store: для меню нужен терминал (запустите в kos-term или foot)." >&2
+        usage >&2
+        exit 2
+    fi
+    setup_colors
+    TMPD="${TMPDIR:-/tmp}/kos-store.$$"
+    mkdir -p "$TMPD" 2>/dev/null || TMPD=""
+    INSTALLED_FILE="$TMPD/installed"
+    : > "$INSTALLED_FILE" 2>/dev/null || INSTALLED_FILE="${TMPDIR:-/tmp}/kos-store-installed.$$"
+    load_installed
+    _menu="$TMPD/menu"
+    tui_enter
+    while :; do
+        load_installed
+        _inst=$(count_installed_catalog)
+        _total=$(count_catalog)
+        if apk_available; then _apk_s="apk: есть"; else _apk_s="apk: НЕТ"; fi
+        _hint="$_apk_s · установлено из каталога: $_inst из $_total"
+        {
+            for _cat in "Браузеры" "Игры" "Утилиты" "Сеть" "Разработка" "Мультимедиа"; do
+                _cnt=$(printf '%s\n' "$CATALOG" | grep -c "^[^|]*|${_cat}|")
+                printf 'cat:%s|%-14s %s приложений\n' "$_cat" "$_cat" "$_cnt"
+            done
+            printf 'search|Поиск по каталогу…\n'
+            printf 'installed|Установленные из каталога (%s)\n' "$_inst"
+            printf 'update|Обновить список пакетов (apk update)\n'
+            printf 'status|Статус магазина\n'
+            printf 'quit|Выход\n'
+        } > "$_menu"
+        if ! select_from_list "$_menu" "$CATALOG_TITLE" 1 "$_hint"; then
+            break
+        fi
+        case "$SEL_KEY" in
+            cat:*)
+                browse_category "${SEL_KEY#cat:}" ;;
+            search)
+                search_flow ;;
+            installed)
+                browse_installed ;;
+            update)
+                tui_run_op do_update_index ;;
+            status)
+                tui_run_op do_status ;;
+            quit|q)
+                break ;;
+        esac
+    done
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Разбор аргументов
+# ------------------------------------------------------------------------------
+ASSUME_YES=0
+TMPD=""
+INSTALLED_FILE="${TMPDIR:-/tmp}/kos-store-installed.$$"
+
+case "${1:-}" in
+    "")
+        run_tui
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    --list|list)
+        shift
+        do_list_cli "${1:-}"
+        ;;
+    --search|search)
+        shift
+        [ -n "${1:-}" ] || { echo "kos-store: укажите запрос: kos-store --search <запрос>" >&2; exit 2; }
+        do_search_cli "$1"
+        ;;
+    --install|install)
+        shift
+        _pkg=""
+        for _a in "$@"; do
+            case "$_a" in
+                --yes|-y) ASSUME_YES=1 ;;
+                -*) echo "kos-store: неизвестный флаг '$_a'" >&2; exit 2 ;;
+                *) _pkg="$_a" ;;
+            esac
+        done
+        [ -n "$_pkg" ] || { echo "kos-store: укажите пакет: kos-store --install <пакет>" >&2; exit 2; }
+        cli_install "$_pkg"
+        ;;
+    --remove|remove)
+        shift
+        _pkg=""
+        for _a in "$@"; do
+            case "$_a" in
+                --yes|-y) ASSUME_YES=1 ;;
+                -*) echo "kos-store: неизвестный флаг '$_a'" >&2; exit 2 ;;
+                *) _pkg="$_a" ;;
+            esac
+        done
+        [ -n "$_pkg" ] || { echo "kos-store: укажите пакет: kos-store --remove <пакет>" >&2; exit 2; }
+        cli_remove "$_pkg"
+        ;;
+    --update|update)
+        do_update_index
+        ;;
+    --status|status)
+        do_status
+        ;;
+    *)
+        echo "kos-store: неизвестная команда '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

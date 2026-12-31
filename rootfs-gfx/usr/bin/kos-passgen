@@ -1,0 +1,314 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-passgen: генератор паролей и парольных фраз
+# ==============================================================================
+# Источник случайности: /dev/urandom (od) или openssl rand. Равномерное
+# распределение (rejection sampling), без сохранения и логирования паролей.
+# Пароли печатаются в stdout, оценка энтропии — в stderr.
+# ==============================================================================
+
+LENGTH=20
+COUNT=1
+SYMBOLS=0
+NO_AMBIG=0
+PHRASE=0
+WORDS=8
+DELIM="-"
+ADD_NUMBER=0
+SHOW_ENTROPY=0
+
+# 256 слов (8 бит на слово). Список проверяется на уникальность тестом.
+WORDS_LIST="арбуз берег ветер вечер город голос гора гроза дверь дерево дорога дождь дом друг жаба жара звезда зима знамя зонт игра искра камень капля карта книга ковер колесо кольцо компас корабль корень кофе краска круг кухня лампа лес лето лиса лодка ложка луна лыжи магазин малина маска машина море мороз мост музей мыло небо нож ножницы ночь облако огонь озеро окно орех осень остров очки пакет пальма парк паром перо печь пирог письмо пламя планета плечо поле полка поезд порт посуда поток почта пруд пчела птица пустыня радуга ракета река ремень робот роза ручей рыба сад сахар свеча север село сеть скала скатерть снег собака сова солнце соль сосна спорт стол стул сумка суп сыр танец тарелка тень терем тетрадь тигр ткань торт трава трамвай труба туман туча тыква улица утро ухо фиалка фонарь фонтан форель хлеб холм холод храм цветок цирк чайка часы чашка человек чаща шапка шар шкаф школа шмель штора щука экран эскимо юбка яблоко ягода якорь язык яма ящик бабочка башня белка билет блин бочка бревно булка буран ваза вата вилка вишня вода вокзал волна ворона ворота вышка газета галка гвоздь глина гнездо голубь горло горсть грядка гусь дача диван дым дыня ель ерш желудь жемчуг жираф журнал забор замок заяц зерно змея игла игрушка изба индюк кактус калач канал канат карандаш каша кедр кисть кит клей клен клумба ключ князь коза колодец колос комар конверт конь копье корзина корова костер кошка кран кресло крот крыло крыша кубик кувшин кукла курица курс ладонь ласточка лебедь лед лейка лента лестница липа лист лопата"
+
+usage() {
+    cat <<'EOF'
+kos-passgen — генератор паролей и парольных фраз (kOS)
+
+Использование:
+  kos-passgen [параметры]
+
+Пароль (по умолчанию):
+  -l, --length N     длина пароля (по умолчанию 20, от 4 до 256)
+  -s, --symbols      добавить спецсимволы !@#$%^&*()-_=+[]{}:,.?
+  --no-symbols       только буквы и цифры (по умолчанию)
+  --no-ambiguous     исключить похожие символы 0 O o 1 l I
+  -n, --count N      вывести N паролей (по умолчанию 1, до 100)
+
+Парольная фраза:
+  -p, --phrase       сгенерировать парольную фразу из слов
+  -w, --words N      число слов (по умолчанию 8, от 3 до 16)
+  -d, --delimiter S  разделитель слов (по умолчанию "-")
+  --number           добавить случайное число 0000..9999 в конец
+
+Прочее:
+  -e, --entropy      показать оценку энтропии (в stderr)
+  -h, --help         эта справка
+
+Примеры:
+  kos-passgen                     # пароль из 20 символов
+  kos-passgen -l 32 -s -e         # 32 символа со спецсимволами + энтропия
+  kos-passgen -n 5 -l 16          # 5 паролей по 16 символов
+  kos-passgen -p -w 8 -e          # фраза из 8 слов (~64 бита)
+
+Пароль нигде не сохраняется. Для важных аккаунтов используйте энтропию
+от 80 бит и менеджер паролей (kos-vault).
+EOF
+}
+
+err() {
+    printf 'kos-passgen: %s\n' "$*" >&2
+}
+
+rng_fail() {
+    err "нет источника случайности (/dev/urandom и openssl недоступны)"
+    exit 1
+}
+
+RAND_HEX=""
+rand_refill() {
+    RAND_HEX=""
+    if [ -r /dev/urandom ]; then
+        RAND_HEX=$(od -An -tx1 -N 128 /dev/urandom 2>/dev/null | tr -d ' \t\r\n')
+    fi
+    if [ -z "$RAND_HEX" ] && command -v openssl >/dev/null 2>&1; then
+        RAND_HEX=$(openssl rand -hex 128 2>/dev/null | tr -d ' \t\r\n')
+    fi
+    [ -n "$RAND_HEX" ] || rng_fail
+}
+
+# PAIR = два шестнадцатеричных символа (один случайный байт).
+rand_pair() {
+    while [ "${#RAND_HEX}" -lt 2 ]; do
+        rand_refill
+    done
+    _rp_rest=${RAND_HEX#??}
+    PAIR=${RAND_HEX%"$_rp_rest"}
+    RAND_HEX=$_rp_rest
+}
+
+# REPLY = равномерное целое 0..N-1 (rejection sampling).
+rand_below() {
+    _rb_n=$1
+    if [ "$_rb_n" -le 1 ]; then
+        REPLY=0
+        return 0
+    fi
+    if [ "$_rb_n" -le 256 ]; then
+        _rb_limit=$((256 / _rb_n * _rb_n))
+        while :; do
+            rand_pair
+            _rb_v=$((0x$PAIR))
+            if [ "$_rb_v" -lt "$_rb_limit" ]; then
+                REPLY=$((_rb_v % _rb_n))
+                return 0
+            fi
+        done
+    fi
+    if [ "$_rb_n" -gt 65536 ]; then
+        err "слишком большой диапазон случайного числа"
+        exit 1
+    fi
+    _rb_limit=$((65536 / _rb_n * _rb_n))
+    while :; do
+        rand_pair
+        _rb_a=$((0x$PAIR))
+        rand_pair
+        _rb_b=$((0x$PAIR))
+        _rb_v=$((_rb_a * 256 + _rb_b))
+        if [ "$_rb_v" -lt "$_rb_limit" ]; then
+            REPLY=$((_rb_v % _rb_n))
+            return 0
+        fi
+    done
+}
+
+# CH = символ строки $1 с индексом $2 (с нуля). Чистый sh, без внешних команд.
+char_at() {
+    _ca_s=$1
+    _ca_i=$2
+    while [ "$_ca_i" -gt 0 ]; do
+        _ca_s=${_ca_s#?}
+        _ca_i=$((_ca_i - 1))
+    done
+    _ca_rest=${_ca_s#?}
+    CH=${_ca_s%"$_ca_rest"}
+}
+
+pick_word() {
+    _pw_n=$1
+    set -- $WORDS_LIST
+    if [ "$_pw_n" -gt 1 ]; then
+        shift $((_pw_n - 1))
+    fi
+    printf '%s\n' "$1"
+}
+
+CS_LOWER="abcdefghijklmnopqrstuvwxyz"
+CS_UPPER="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CS_DIGIT="0123456789"
+CS_SYMBOL='!@#$%^&*()-_=+[]{}:,.?'
+
+gen_password() {
+    _gp_cset="$CS_LOWER$CS_UPPER$CS_DIGIT"
+    if [ "$SYMBOLS" = 1 ]; then
+        _gp_cset="$_gp_cset$CS_SYMBOL"
+    fi
+    _gp_clen=${#_gp_cset}
+    _gp_try=0
+    while :; do
+        _gp_pw=""
+        _gp_i=0
+        while [ "$_gp_i" -lt "$LENGTH" ]; do
+            rand_below "$_gp_clen"
+            char_at "$_gp_cset" "$REPLY"
+            _gp_pw="$_gp_pw$CH"
+            _gp_i=$((_gp_i + 1))
+        done
+        _gp_ok=1
+        case "$_gp_pw" in *[a-z]*) ;; *) _gp_ok=0 ;; esac
+        case "$_gp_pw" in *[A-Z]*) ;; *) _gp_ok=0 ;; esac
+        case "$_gp_pw" in *[0-9]*) ;; *) _gp_ok=0 ;; esac
+        if [ "$SYMBOLS" = 1 ]; then
+            case "$_gp_pw" in *[!A-Za-z0-9]*) ;; *) _gp_ok=0 ;; esac
+        fi
+        _gp_try=$((_gp_try + 1))
+        if [ "$_gp_ok" = 1 ] || [ "$_gp_try" -ge 500 ]; then
+            PASSWORD=$_gp_pw
+            return 0
+        fi
+    done
+}
+
+gen_phrase() {
+    _ph=""
+    _ph_i=0
+    while [ "$_ph_i" -lt "$WORDS" ]; do
+        rand_below 256
+        _ph_w=$(pick_word $((REPLY + 1)))
+        if [ -z "$_ph" ]; then
+            _ph="$_ph_w"
+        else
+            _ph="$_ph$DELIM$_ph_w"
+        fi
+        _ph_i=$((_ph_i + 1))
+    done
+    if [ "$ADD_NUMBER" = 1 ]; then
+        rand_below 10000
+        _ph_num=$(printf '%04d' "$REPLY")
+        _ph="$_ph$DELIM$_ph_num"
+    fi
+    PASSWORD=$_ph
+}
+
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -l|--length)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            LENGTH=$2
+            shift 2
+            ;;
+        --length=*) LENGTH=${1#*=}; shift ;;
+        -n|--count)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            COUNT=$2
+            shift 2
+            ;;
+        --count=*) COUNT=${1#*=}; shift ;;
+        -s|--symbols) SYMBOLS=1; shift ;;
+        --no-symbols) SYMBOLS=0; shift ;;
+        --no-ambiguous) NO_AMBIG=1; shift ;;
+        -p|--phrase) PHRASE=1; shift ;;
+        -w|--words)
+            [ $# -ge 2 ] || { err "для $1 нужно число"; exit 2; }
+            WORDS=$2
+            shift 2
+            ;;
+        --words=*) WORDS=${1#*=}; shift ;;
+        -d|--delimiter)
+            [ $# -ge 2 ] || { err "для $1 нужен разделитель"; exit 2; }
+            DELIM=$2
+            shift 2
+            ;;
+        --delimiter=*) DELIM=${1#*=}; shift ;;
+        --number) ADD_NUMBER=1; shift ;;
+        -e|--entropy) SHOW_ENTROPY=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*)
+            err "неизвестный параметр: $1"
+            usage >&2
+            exit 2
+            ;;
+        *)
+            err "лишний аргумент: $1"
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ $# -gt 0 ]; then
+    err "лишний аргумент: $1"
+    exit 2
+fi
+
+is_uint "$LENGTH" || { err "длина должна быть числом"; exit 2; }
+is_uint "$COUNT" || { err "количество должно быть числом"; exit 2; }
+is_uint "$WORDS" || { err "число слов должно быть числом"; exit 2; }
+[ "$LENGTH" -ge 4 ] && [ "$LENGTH" -le 256 ] || { err "длина должна быть от 4 до 256"; exit 2; }
+[ "$COUNT" -ge 1 ] && [ "$COUNT" -le 100 ] || { err "количество должно быть от 1 до 100"; exit 2; }
+[ "$WORDS" -ge 3 ] && [ "$WORDS" -le 16 ] || { err "число слов должно быть от 3 до 16"; exit 2; }
+
+if [ "$NO_AMBIG" = 1 ]; then
+    CS_LOWER=$(printf '%s' "$CS_LOWER" | tr -d 'lo')
+    CS_UPPER=$(printf '%s' "$CS_UPPER" | tr -d 'OI')
+    CS_DIGIT=$(printf '%s' "$CS_DIGIT" | tr -d '01')
+    CS_SYMBOL=$(printf '%s' "$CS_SYMBOL" | tr -d '|`')
+fi
+
+if [ "$SHOW_ENTROPY" = 1 ]; then
+    if [ "$PHRASE" = 1 ]; then
+        if command -v awk >/dev/null 2>&1; then
+            _ent=$(awk -v w="$WORDS" -v n="$ADD_NUMBER" 'BEGIN { b = w * 8; if (n == 1) b += log(10000) / log(2); printf "%.1f", b }')
+        else
+            _ent="?"
+        fi
+        _desc="$WORDS слов из списка 256"
+    else
+        _ent_cset="$CS_LOWER$CS_UPPER$CS_DIGIT"
+        if [ "$SYMBOLS" = 1 ]; then
+            _ent_cset="$_ent_cset$CS_SYMBOL"
+        fi
+        if command -v awk >/dev/null 2>&1; then
+            _ent=$(awk -v l="$LENGTH" -v c="${#_ent_cset}" 'BEGIN { printf "%.1f", l * log(c) / log(2) }')
+        else
+            _ent="?"
+        fi
+        _desc="$LENGTH символов, алфавит ${#_ent_cset}"
+    fi
+    printf 'энтропия: ~%s бит (%s)\n' "$_ent" "$_desc" >&2
+    if command -v awk >/dev/null 2>&1; then
+        awk -v b="$_ent" 'BEGIN { if (b < 60) print "kos-passgen: предупреждение: меньше 60 бит — мало для важных аккаунтов" }' >&2
+    fi
+fi
+
+_i=1
+while [ "$_i" -le "$COUNT" ]; do
+    if [ "$PHRASE" = 1 ]; then
+        gen_phrase
+    else
+        gen_password
+    fi
+    printf '%s\n' "$PASSWORD"
+    _i=$((_i + 1))
+done
+
+PASSWORD=""
+exit 0

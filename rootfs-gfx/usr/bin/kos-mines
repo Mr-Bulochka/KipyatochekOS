@@ -1,0 +1,660 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — «Сапёр» для терминала
+# ==============================================================================
+# Поле 9x9 / 12x12 / 16x16, управление стрелками/WASD, Enter — открыть,
+# Пробел/F — флаг, R — заново, D — сложность, Q/Esc — выход.
+# Рекорд времени хранится в /persist/kos-mines.best (fallback /run/kos).
+# Только POSIX sh, busybox awk/stty/dd, без внешних зависимостей.
+# ==============================================================================
+
+APP="kos-mines"
+PERSIST_BEST="/persist/kos-mines.best"
+RUN_BEST="/run/kos/kos-mines.best"
+TMP_BEST="${TMPDIR:-/tmp}/kos-mines.best"
+
+ESC=$(printf '\033')
+NL='
+'
+CR=$(printf '\r')
+CTRL_C=$(printf '\003')
+
+TTY_STATE=""
+CLEANED=0
+KEY=""
+
+N=9
+MINES=10
+DIFF_NAME="Новичок"
+MIN_COLS=58
+MIN_ROWS=16
+
+mines=""
+revealed=""
+flags=""
+status=""
+cursor=40
+start_time=0
+elapsed=0
+best=0
+msg=""
+seed_counter=0
+SEED=0
+rows=24
+cols=80
+
+usage() {
+    cat <<'EOF'
+kos-mines — «Сапёр» для терминала kOS
+
+Использование:
+  kos-mines [--easy|--medium|--hard] [--selftest] [--help]
+
+Сложности:
+  --easy (1)     поле  9×9,  10 мин — Новичок
+  --medium (2)   поле 12×12, 22 мины — Любитель
+  --hard (3)     поле 16×16, 40 мин — Профи
+
+Управление:
+  Стрелки / WASD      перемещение курсора
+  Enter               открыть клетку
+  Пробел или F        поставить/снять флаг
+  R                   начать заново (та же сложность)
+  M                   выбрать другую сложность
+  Q или Esc           выход
+
+Первый ход всегда безопасен: мины расставляются после него, а клетка
+и её соседи остаются пустыми. Цифра показывает число мин вокруг.
+Рекорд времени хранится в /persist/kos-mines.best (или /run/kos).
+
+  --selftest          проверить логику без терминала
+  --help              эта справка
+EOF
+}
+
+cleanup() {
+    [ "$CLEANED" = "1" ] && return 0
+    CLEANED=1
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+    printf '\033[0m\033[?25h\033[?1049l'
+}
+
+enter_terminal() {
+    if [ ! -t 0 ]; then
+        printf '%s\n' "Ошибка: $APP нужно запускать в терминале (tty)." >&2
+        exit 1
+    fi
+    TTY_STATE=$(stty -g 2>/dev/null) || {
+        printf '%s\n' "Ошибка: не удалось сохранить состояние терминала." >&2
+        exit 1
+    }
+    CLEANED=0
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    trap 'cleanup; exit 129' HUP
+    printf '\033[?1049h\033[?25l\033[2J\033[H'
+    stty -icanon -echo -isig -ixon min 0 time 1 2>/dev/null || true
+}
+
+size_update() {
+    _sz=$(stty size 2>/dev/null)
+    rows=${_sz%% *}
+    cols=${_sz##* }
+    case "$rows" in ''|*[!0-9]*) rows=24 ;; esac
+    case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+    [ "$rows" -lt 1 ] && rows=24
+    [ "$cols" -lt 1 ] && cols=80
+}
+
+read_key() {
+    KEY=""
+    _b=$(dd bs=1 count=1 2>/dev/null; printf X)
+    _b=${_b%X}
+    [ -z "$_b" ] && return 1
+    case "$_b" in
+        "$NL"|"$CR") KEY=ENTER; return 0 ;;
+        "$CTRL_C") KEY=CTRLC; return 0 ;;
+        ' ') KEY=SPACE; return 0 ;;
+        "$ESC")
+            _b2=$(dd bs=1 count=1 2>/dev/null; printf X)
+            _b2=${_b2%X}
+            if [ -z "$_b2" ]; then
+                KEY=ESC
+                return 0
+            fi
+            if [ "$_b2" = "[" ] || [ "$_b2" = "O" ]; then
+                _b3=$(dd bs=1 count=1 2>/dev/null; printf X)
+                _b3=${_b3%X}
+                case "$_b3" in
+                    A) KEY=UP ;;
+                    B) KEY=DOWN ;;
+                    C) KEY=RIGHT ;;
+                    D) KEY=LEFT ;;
+                    H) KEY=HOME ;;
+                    F) KEY=END ;;
+                    *) KEY=IGNORE ;;
+                esac
+                return 0
+            fi
+            KEY=ESC
+            return 0
+            ;;
+        *) KEY=$_b; return 0 ;;
+    esac
+}
+
+set_difficulty() {
+    case "$1" in
+        1|easy|--easy)   N=9;  MINES=10; DIFF_NAME="Новичок" ;;
+        2|medium|--medium) N=12; MINES=22; DIFF_NAME="Любитель" ;;
+        3|hard|--hard)   N=16; MINES=40; DIFF_NAME="Профи" ;;
+        *) return 1 ;;
+    esac
+    MIN_COLS=58
+    MIN_ROWS=$((N + 7))
+    return 0
+}
+
+load_best() {
+    best=0
+    for _f in "$PERSIST_BEST" "$RUN_BEST" "$TMP_BEST"; do
+        [ -r "$_f" ] || continue
+        _v=$(head -n 1 "$_f" 2>/dev/null | tr -d ' \r\n\t')
+        case "$_v" in ''|*[!0-9]*) continue ;; esac
+        [ "$_v" -le 0 ] && continue
+        if [ "$best" -eq 0 ] || [ "$_v" -lt "$best" ]; then
+            best=$_v
+        fi
+    done
+}
+
+save_best() {
+    _v=$1
+    [ "$_v" -gt 0 ] || return 0
+    if [ "$best" -ne 0 ] && [ "$_v" -ge "$best" ]; then
+        return 0
+    fi
+    best=$_v
+    if ( : >> "$PERSIST_BEST" ) 2>/dev/null; then
+        _t=$PERSIST_BEST
+    elif ( mkdir -p /run/kos 2>/dev/null; : >> "$RUN_BEST" ) 2>/dev/null; then
+        _t=$RUN_BEST
+    else
+        _t=$TMP_BEST
+    fi
+    printf '%s\n' "$_v" > "$_t" 2>/dev/null || true
+}
+
+fmt_time() {
+    _t=$1
+    [ "$_t" -lt 0 ] && _t=0
+    printf '%02d:%02d' $((_t / 60)) $((_t % 60))
+}
+
+make_seed() {
+    seed_counter=$((seed_counter + 1))
+    SEED=$(( $(date +%s) % 100000 + seed_counter * 7919 + $$ ))
+}
+
+parse_state() {
+    _s=$1
+    mines=${_s%%|*}
+    _s=${_s#*|}
+    revealed=${_s%%|*}
+    _s=${_s#*|}
+    flags=${_s%%|*}
+    status=${_s#*|}
+}
+
+# ------------------------------------------------------------------------------
+# Движок игры на awk: состояние передаётся строками из n*n символов 0/1.
+# Вывод: mines|revealed|flags|status, где status — пусто, win или lose.
+# ------------------------------------------------------------------------------
+engine() {
+    _action=$1
+    _cell=$2
+    _seed=$3
+    _gen=${4:-1}
+    awk -v n="$N" -v m="$MINES" -v ms="$mines" -v rs="$revealed" -v fs="$flags" \
+        -v action="$_action" -v cell="$_cell" -v seed="$_seed" -v gen="$_gen" '
+    BEGIN {
+        n2 = n * n
+        for (i = 1; i <= n2; i++) {
+            M[i] = substr(ms, i, 1) + 0
+            R[i] = substr(rs, i, 1) + 0
+            F[i] = substr(fs, i, 1) + 0
+        }
+        st = ""
+        if (action == "flag") {
+            if (R[cell + 1] == 0) F[cell + 1] = 1 - F[cell + 1]
+        } else if (action == "reveal") {
+            cnt = 0
+            for (i = 1; i <= n2; i++) if (R[i]) cnt++
+            if (cnt == 0 && F[cell + 1] == 0 && gen == 1) {
+                srand(seed)
+                er = int(cell / n); ec = cell % n
+                ac = 0
+                for (r = 0; r < n; r++)
+                    for (c = 0; c < n; c++) {
+                        if (r >= er - 1 && r <= er + 1 && c >= ec - 1 && c <= ec + 1) continue
+                        ac++; allowed[ac] = r * n + c + 1
+                    }
+                for (i = ac; i > 1; i--) {
+                    j = int(rand() * i) + 1
+                    t = allowed[i]; allowed[i] = allowed[j]; allowed[j] = t
+                }
+                for (i = 1; i <= n2; i++) M[i] = 0
+                for (i = 1; i <= m && i <= ac; i++) M[allowed[i]] = 1
+            }
+            if (F[cell + 1] == 0 && R[cell + 1] == 0) {
+                if (M[cell + 1] == 1) {
+                    st = "lose"
+                    for (i = 1; i <= n2; i++) if (M[i]) R[i] = 1
+                } else {
+                    qh = 1; qt = 0
+                    R[cell + 1] = 1; q[++qt] = cell + 1
+                    while (qh <= qt) {
+                        cur = q[qh]; qh++
+                        cr = int((cur - 1) / n); cc = (cur - 1) % n
+                        adj = 0
+                        for (dr = -1; dr <= 1; dr++)
+                            for (dc = -1; dc <= 1; dc++) {
+                                if (dr == 0 && dc == 0) continue
+                                nr = cr + dr; nc = cc + dc
+                                if (nr >= 0 && nr < n && nc >= 0 && nc < n) {
+                                    ni = nr * n + nc + 1
+                                    if (M[ni]) adj++
+                                }
+                            }
+                        if (adj == 0) {
+                            for (dr = -1; dr <= 1; dr++)
+                                for (dc = -1; dc <= 1; dc++) {
+                                    if (dr == 0 && dc == 0) continue
+                                    nr = cr + dr; nc = cc + dc
+                                    if (nr >= 0 && nr < n && nc >= 0 && nc < n) {
+                                        ni = nr * n + nc + 1
+                                        if (!M[ni] && !R[ni] && !F[ni]) {
+                                            R[ni] = 1
+                                            q[++qt] = ni
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        if (st == "") {
+            cnt = 0
+            for (i = 1; i <= n2; i++) if (R[i]) cnt++
+            if (cnt == n2 - m) {
+                st = "win"
+                for (i = 1; i <= n2; i++) if (M[i]) F[i] = 1
+            }
+        }
+        om = ""; ov = ""; of = ""
+        for (i = 1; i <= n2; i++) {
+            om = om M[i]
+            ov = ov R[i]
+            of = of F[i]
+        }
+        print om "|" ov "|" of "|" st
+    }'
+}
+
+reset_game() {
+    _zeros=$(awk -v n=$((N * N)) 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "0"; print s }')
+    mines=$_zeros
+    revealed=$_zeros
+    flags=$_zeros
+    status=""
+    msg=""
+    cursor=$(( (N / 2) * N + N / 2 ))
+    start_time=$(date +%s)
+    elapsed=0
+    refresh=1
+}
+
+do_reveal() {
+    [ -z "$status" ] || return 0
+    make_seed
+    _out=$(engine reveal "$cursor" "$SEED" 1)
+    parse_state "$_out"
+    if [ "$status" = "win" ] || [ "$status" = "lose" ]; then
+        elapsed=$(( $(date +%s) - start_time ))
+        [ "$elapsed" -lt 0 ] && elapsed=0
+        if [ "$status" = "win" ]; then
+            if [ "$best" -eq 0 ] || [ "$elapsed" -lt "$best" ]; then
+                msg="Новый рекорд!"
+            else
+                msg=""
+            fi
+            save_best "$elapsed"
+        else
+            msg=""
+        fi
+    fi
+}
+
+do_flag() {
+    [ -z "$status" ] || return 0
+    _out=$(engine flag "$cursor" 0 1)
+    parse_state "$_out"
+}
+
+show_small_terminal() {
+    printf '\033[H\033[2J\033[1;1H\n'
+    printf '  Терминал слишком мал для поля %s×%s.\n' "$N" "$N"
+    printf '  Нужно минимум %s×%s, сейчас %s×%s.\n' "$MIN_COLS" "$MIN_ROWS" "$cols" "$rows"
+    printf '  Увеличьте окно терминала или нажмите Q для выхода.\n'
+}
+
+render() {
+    size_update
+    if [ "$rows" -lt "$MIN_ROWS" ] || [ "$cols" -lt "$MIN_COLS" ]; then
+        show_small_terminal
+        return 0
+    fi
+    awk -v n="$N" -v m="$MINES" -v ms="$mines" -v rs="$revealed" -v fs="$flags" \
+        -v cur="$cursor" -v st="$status" -v diff="$DIFF_NAME" \
+        -v elapsed="$elapsed" -v best="$best" -v msg="$msg" '
+    function fmt(t) {
+        if (t < 0) t = 0
+        return sprintf("%02d:%02d", int(t / 60), t % 60)
+    }
+    function count1(s,    k, c) {
+        c = 0
+        for (k = 1; k <= length(s); k++) if (substr(s, k, 1) == "1") c++
+        return c
+    }
+    BEGIN {
+        E = "\033"; RST = E "[0m"; B = E "[1m"
+        ACC = E "[38;5;216m"; TXT = E "[38;5;223m"; MUTE = E "[38;5;180m"
+        DIM = E "[38;5;240m"; BRD = E "[38;5;95m"
+        CURBG = E "[48;5;95m"; CELLBG = E "[48;5;236m"
+        URG = E "[38;5;203m"; OKC = E "[38;5;150m"; FLG = E "[38;5;222m"
+        dcol[1] = E "[38;5;110m"; dcol[2] = E "[38;5;108m"
+        dcol[3] = E "[38;5;203m"; dcol[4] = E "[38;5;141m"
+        dcol[5] = E "[38;5;167m"; dcol[6] = E "[38;5;73m"
+        dcol[7] = E "[38;5;230m"; dcol[8] = E "[38;5;245m"
+
+        n2 = n * n
+        for (i = 1; i <= n2; i++) {
+            M[i] = substr(ms, i, 1) + 0
+            R[i] = substr(rs, i, 1) + 0
+            F[i] = substr(fs, i, 1) + 0
+        }
+        fc = count1(fs)
+        ft = (best > 0) ? fmt(best) : "—"
+
+        out = E "[H"
+        out = out "  " ACC B "САПЁР" RST "  " MUTE diff RST "  " DIM "·  kOS" RST "\n"
+        out = out "  " TXT "Флаги: " fc "/" m RST "   " TXT "Время: " fmt(elapsed) RST "   " MUTE "Рекорд: " ft RST "\n"
+
+        out = out "  " BRD "╔"
+        for (i = 0; i < n; i++) out = out "══"
+        out = out "╗" RST "\n"
+
+        for (r = 0; r < n; r++) {
+            out = out "  " BRD "║" RST
+            for (c = 0; c < n; c++) {
+                idx = r * n + c + 1
+                bg = (idx - 1 == cur) ? CURBG : CELLBG
+                glyph = "·"; fg = DIM
+                adj = 0
+                for (dr = -1; dr <= 1; dr++)
+                    for (dc = -1; dc <= 1; dc++) {
+                        if (dr == 0 && dc == 0) continue
+                        nr = r + dr; nc = c + dc
+                        if (nr >= 0 && nr < n && nc >= 0 && nc < n) {
+                            ni = nr * n + nc + 1
+                            if (M[ni]) adj++
+                        }
+                    }
+                if (st == "lose") {
+                    if (M[idx]) {
+                        if (F[idx]) { glyph = "Ф"; fg = FLG } else { glyph = "✱"; fg = URG }
+                    } else if (F[idx]) {
+                        glyph = "✗"; fg = URG
+                    } else if (R[idx]) {
+                        if (adj == 0) { glyph = " "; fg = TXT }
+                        else { glyph = adj ""; fg = dcol[adj] }
+                    }
+                } else if (R[idx]) {
+                    if (adj == 0) { glyph = " "; fg = TXT }
+                    else { glyph = adj ""; fg = dcol[adj] }
+                } else if (F[idx]) {
+                    glyph = "Ф"; fg = FLG
+                }
+                out = out bg fg glyph RST
+            }
+            out = out BRD "║" RST "\n"
+        }
+
+        out = out "  " BRD "╚"
+        for (i = 0; i < n; i++) out = out "══"
+        out = out "╝" RST "\n\n"
+
+        if (st == "win") {
+            out = out "  " OKC B "★ Победа!" RST " " TXT "Время: " fmt(elapsed) RST "  " MUTE msg RST "\n"
+            out = out "  " MUTE "R — заново · M — сложность · Q/Esc — выход" RST
+        } else if (st == "lose") {
+            out = out "  " URG B "✹ Взрыв!" RST " " TXT "Время: " fmt(elapsed) RST "  " MUTE "Попробуйте ещё раз" RST "\n"
+            out = out "  " MUTE "R — заново · M — сложность · Q/Esc — выход" RST
+        } else {
+            out = out "  " TXT "Enter — открыть" RST MUTE " · " RST TXT "F/Пробел — флаг" RST "  " MUTE "Стрелки/WASD — курсор" RST "\n"
+            out = out "  " MUTE "R — заново · M — сложность · Q/Esc — выход" RST
+        }
+        out = out E "[J"
+        printf "%s", out
+    }'
+}
+
+show_menu() {
+    size_update
+    printf '\033[H\033[2J'
+    printf '\n'
+    printf '  \033[38;5;216m\033[1mСАПЁР\033[0m  \033[38;5;180m· kOS\033[0m\n\n'
+    if [ "$rows" -lt 12 ] || [ "$cols" -lt 44 ]; then
+        printf '  Терминал слишком мал: нужно минимум 44×12, сейчас %s×%s.\n\n' "$cols" "$rows"
+    fi
+    printf '  \033[38;5;223mВыберите сложность:\033[0m\n\n'
+    printf '   \033[38;5;216m1\033[0m  Новичок    \033[38;5;180m9×9, 10 мин\033[0m\n'
+    printf '   \033[38;5;216m2\033[0m  Любитель   \033[38;5;180m12×12, 22 мины\033[0m\n'
+    printf '   \033[38;5;216m3\033[0m  Профи      \033[38;5;180m16×16, 40 мин\033[0m\n\n'
+    printf '  \033[38;5;180mQ/Esc — выход\033[0m\n'
+}
+
+choose_difficulty() {
+    while :; do
+        show_menu
+        if read_key; then
+            case "$KEY" in
+                1) set_difficulty 1; return 0 ;;
+                2) set_difficulty 2; return 0 ;;
+                3) set_difficulty 3; return 0 ;;
+                q|Q|ESC|CTRLC) return 1 ;;
+            esac
+        fi
+    done
+}
+
+# ------------------------------------------------------------------------------
+# Самопроверка логики без терминала
+# ------------------------------------------------------------------------------
+selftest() {
+    _pass=0
+    _fail=0
+    ok() {
+        if [ "$2" = "$3" ]; then
+            _pass=$((_pass + 1))
+            printf 'ok - %s\n' "$1"
+        else
+            _fail=$((_fail + 1))
+            printf 'FAIL - %s: получили [%s], ожидали [%s]\n' "$1" "$2" "$3"
+        fi
+    }
+    zero() {
+        awk -v n="$1" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "0"; print s }'
+    }
+    cnt1() {
+        awk -v s="$1" 'BEGIN { c = 0; for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == "1") c++; print c }'
+    }
+
+    N=9; MINES=10
+    _z=$(zero 81)
+    mines=$_z; revealed=$_z; flags=$_z
+    _out=$(engine reveal 40 12345 1)
+    parse_state "$_out"
+    ok "первый ход не проигрывает" "$status" ""
+    ok "первый ход открывает клетки" "$(awk -v c="$(cnt1 "$revealed")" 'BEGIN{print (c>1)?"yes":"no"}')" "yes"
+    ok "расставлено ровно 10 мин" "$(cnt1 "$mines")" "10"
+    _bad=$(awk -v ms="$mines" -v n=9 -v cell=40 'BEGIN {
+        er = int(cell / n); ec = cell % n; bad = 0
+        for (r = 0; r < n; r++)
+            for (c = 0; c < n; c++)
+                if (r >= er - 1 && r <= er + 1 && c >= ec - 1 && c <= ec + 1 && substr(ms, r * n + c + 1, 1) == "1") bad++
+        print bad
+    }')
+    ok "первый ход: в 3×3 вокруг нет мин" "$_bad" "0"
+
+    # Детерминированность генерации по seed
+    _z=$(zero 81)
+    mines=$_z; revealed=$_z; flags=$_z
+    _out=$(engine reveal 12 777 1); parse_state "$_out"; _m1=$mines
+    mines=$_z; revealed=$_z; flags=$_z
+    _out=$(engine reveal 12 777 1); parse_state "$_out"; _m2=$mines
+    ok "генерация детерминирована по seed" "$(awk -v a="$_m1" -v b="$_m2" 'BEGIN{print (a==b)?"yes":"no"}')" "yes"
+
+    # Флаг защищает клетку
+    mines=$_z; revealed=$_z; flags=$_z
+    _out=$(engine flag 5 0 1); parse_state "$_out"
+    ok "флаг ставится" "$(awk -v s="$flags" 'BEGIN{print substr(s,6,1)}')" "1"
+    _out=$(engine reveal 5 999 1); parse_state "$_out"
+    ok "по флагу нельзя открыть клетку" "$(awk -v s="$revealed" 'BEGIN{print substr(s,6,1)}')" "0"
+    ok "флаг на клетке сохраняется" "$(awk -v s="$flags" 'BEGIN{print substr(s,6,1)}')" "1"
+    _out=$(engine flag 5 0 1); parse_state "$_out"
+    ok "флаг снимается" "$(awk -v s="$flags" 'BEGIN{print substr(s,6,1)}')" "0"
+
+    # Проигрыш при открытии мины (готовая раскладка, без генерации)
+    N=2; MINES=1
+    mines="1000"; revealed="0000"; flags="0000"
+    _out=$(engine reveal 0 1 0); parse_state "$_out"
+    ok "открытие мины — поражение" "$status" "lose"
+
+    # Победа: открыты все клетки без мин
+    mines="1000"; revealed="0000"; flags="0000"
+    _out=$(engine reveal 1 1 0); parse_state "$_out"
+    _out=$(engine reveal 2 1 0); parse_state "$_out"
+    ok "до последней клетки игра идёт" "$status" ""
+    _out=$(engine reveal 3 1 0); parse_state "$_out"
+    ok "все безопасные клетки открыты — победа" "$status" "win"
+    ok "при победе мины помечены флагами" "$(awk -v s="$flags" 'BEGIN{print substr(s,1,1)}')" "1"
+
+    # Флаг на мине не даёт открыть и не приводит к поражению
+    mines="1000"; revealed="0000"; flags="0000"
+    _out=$(engine flag 0 0 1); parse_state "$_out"
+    _out=$(engine reveal 0 1 0); parse_state "$_out"
+    ok "флаг на мине защищает от взрыва" "$status" ""
+
+    printf '\nПройдено: %s, провалено: %s\n' "$_pass" "$_fail"
+    [ "$_fail" -eq 0 ]
+}
+
+main() {
+    START_MENU=0
+    case "${1:-}" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --selftest)
+            selftest
+            exit $?
+            ;;
+        --easy|--medium|--hard)
+            set_difficulty "$1"
+            ;;
+        "")
+            set_difficulty 1
+            START_MENU=1
+            ;;
+        *)
+            printf 'kos-mines: неизвестный аргумент: %s\n\n' "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+
+    enter_terminal
+    load_best
+
+    if [ "$START_MENU" = "1" ]; then
+        if ! choose_difficulty; then
+            cleanup
+            exit 0
+        fi
+    fi
+
+    reset_game
+    render
+
+    while :; do
+        if read_key; then
+            case "$KEY" in
+                q|Q|ESC|CTRLC)
+                    break
+                    ;;
+                r|R)
+                    reset_game
+                    render
+                    ;;
+                m|M)
+                    if ! choose_difficulty; then
+                        break
+                    fi
+                    reset_game
+                    render
+                    ;;
+                UP|w|W)
+                    if [ "$cursor" -ge "$N" ]; then cursor=$((cursor - N)); render; fi
+                    ;;
+                DOWN|s|S)
+                    if [ "$cursor" -lt $((N * N - N)) ]; then cursor=$((cursor + N)); render; fi
+                    ;;
+                LEFT|a|A)
+                    if [ $((cursor % N)) -gt 0 ]; then cursor=$((cursor - 1)); render; fi
+                    ;;
+                RIGHT|d|D)
+                    if [ $((cursor % N)) -lt $((N - 1)) ]; then cursor=$((cursor + 1)); render; fi
+                    ;;
+                ENTER)
+                    do_reveal
+                    render
+                    ;;
+                SPACE|f|F)
+                    do_flag
+                    render
+                    ;;
+            esac
+        else
+            if [ -z "$status" ]; then
+                _now=$(date +%s)
+                _el=$((_now - start_time))
+                if [ "$_el" -ne "$elapsed" ]; then
+                    elapsed=$_el
+                    render
+                fi
+            fi
+        fi
+    done
+
+    cleanup
+    exit 0
+}
+
+main "$@"

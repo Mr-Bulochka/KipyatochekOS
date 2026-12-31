@@ -1,0 +1,473 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — kos-timer: таймер, секундомер и будильник в терминале
+# ==============================================================================
+# Обратный отсчёт: kos-timer 5m, kos-timer 1h30m, kos-timer 1:30.
+# Секундомер: kos-timer --stopwatch. Будильник: kos-timer --alarm 07:30.
+# Управление в терминале: пробел — пауза/продолжить, r — сброс,
+# q или Ctrl+C — выход. При завершении — уведомление notify-send (если есть),
+# иначе звонок терминала и вывод сообщения.
+# Терминал восстанавливается на EXIT/INT/TERM/HUP.
+# ==============================================================================
+
+APP=kos-timer
+TTY_STATE=""
+TTY=0
+CLEANED=0
+NEED_NL=0
+CURSOR_HIDDEN=0
+CTRLC=$(printf '\003')
+QUIET=0
+
+usage() {
+    cat <<'EOF'
+kos-timer — таймер, секундомер и будильник (kOS)
+
+Использование:
+  kos-timer [опции] <время>        обратный отсчёт
+  kos-timer --stopwatch            секундомер
+  kos-timer --alarm ЧЧ:ММ          будильник на ближайшее время
+
+Время:
+  90 или 90s     секунды
+  5m             минуты
+  1h30m          часы и минуты
+  1:30           мм:сс
+  1:02:03        чч:мм:сс
+
+Опции:
+  -d, --duration ВРЕМЯ    длительность обратного отсчёта
+  -a, --alarm ЧЧ:ММ       будильник (сегодня или завтра, если время прошло)
+  -s, --stopwatch         секундомер
+  -t, --title ТЕКСТ       заголовок таймера/уведомления
+  -q, --quiet             без уведомлений и звука (только вывод)
+  -h, --help              эта справка
+
+Управление в интерактивном режиме:
+  пробел                  пауза / продолжить
+  r                       сброс
+  q или Ctrl+C            выход (терминал восстанавливается)
+
+Уведомление: notify-send (mako), иначе звонок терминала и сообщение.
+
+Примеры:
+  kos-timer 5m                     отсчёт пяти минут
+  kos-timer 1:30 --title "Чай"     отсчёт 90 секунд
+  kos-timer --stopwatch            секундомер
+  kos-timer --alarm 07:30          будильник на 07:30
+  kos-timer 10s --quiet            без звука
+
+Коды возврата: 0 — успех, 1 — ошибка, 2 — неверные аргументы,
+130 — прервано Ctrl+C.
+EOF
+}
+
+err() {
+    printf '%s: %s\n' "$APP" "$*" >&2
+}
+
+cleanup() {
+    [ "$CLEANED" = "1" ] && return 0
+    CLEANED=1
+    if [ -n "$TTY_STATE" ]; then
+        stty "$TTY_STATE" 2>/dev/null
+        TTY_STATE=""
+    fi
+    if [ "$NEED_NL" = "1" ]; then
+        printf '\n'
+        NEED_NL=0
+    fi
+    if [ "$CURSOR_HIDDEN" = "1" ]; then
+        printf '\033[0m\033[?25h'
+        CURSOR_HIDDEN=0
+    fi
+    TTY=0
+}
+
+setup_terminal() {
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    trap 'cleanup; exit 129' HUP
+    if [ -t 0 ]; then
+        if TTY_STATE=$(stty -g 2>/dev/null); then
+            if stty -icanon -echo -isig -ixon min 0 time 1 2>/dev/null; then
+                TTY=1
+            else
+                TTY=0
+            fi
+        fi
+    fi
+    if [ "$TTY" -eq 1 ] && [ -t 1 ]; then
+        printf '\033[?25l'
+        CURSOR_HIDDEN=1
+    fi
+}
+
+read_key() {
+    KEY=""
+    _b=$(dd bs=1 count=1 2>/dev/null; printf X)
+    _b=${_b%X}
+    [ -z "$_b" ] && return 1
+    KEY=$_b
+    return 0
+}
+
+pause_tick() {
+    if [ "$TTY" -eq 1 ]; then
+        read_key || return 0
+        return 0
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+    return 0
+}
+
+fmt_time() {
+    _s=$1
+    case "$_s" in ''|*[!0-9]*) _s=0 ;; esac
+    [ "$_s" -lt 0 ] && _s=0
+    _h=$((_s / 3600))
+    _m=$(((_s % 3600) / 60))
+    _sec=$((_s % 60))
+    if [ "$_h" -gt 0 ]; then
+        printf '%02d:%02d:%02d' "$_h" "$_m" "$_sec"
+    else
+        printf '%02d:%02d' "$_m" "$_sec"
+    fi
+}
+
+# Убирает ведущие нули, чтобы sh не принял число за восьмеричное (08, 09).
+dec_num() {
+    _dn=$1
+    while [ -n "$_dn" ] && [ "${_dn#0}" != "$_dn" ]; do
+        _dn=${_dn#0}
+    done
+    [ -n "$_dn" ] || _dn=0
+    printf '%s' "$_dn"
+}
+
+parse_duration() {
+    _d=$1
+    case "$_d" in
+        ''|*[!0-9hms:]*) return 1 ;;
+    esac
+    case "$_d" in
+        *:*)
+            _p1=${_d%%:*}
+            _rest=${_d#*:}
+            case "$_rest" in
+                *:*)
+                    _p2=${_rest%%:*}
+                    _p3=${_rest#*:}
+                    case "$_p3" in *:*) return 1 ;; esac
+                    case "$_p1$_p2$_p3" in
+                        ''|*[!0-9]*) return 1 ;;
+                    esac
+                    _p1=$(dec_num "$_p1")
+                    _p2=$(dec_num "$_p2")
+                    _p3=$(dec_num "$_p3")
+                    _total=$((_p1 * 3600 + _p2 * 60 + _p3))
+                    ;;
+                *)
+                    case "$_p1$_rest" in
+                        ''|*[!0-9]*) return 1 ;;
+                    esac
+                    _p1=$(dec_num "$_p1")
+                    _rest=$(dec_num "$_rest")
+                    _total=$((_p1 * 60 + _rest))
+                    ;;
+            esac
+            ;;
+        *)
+            _total=0
+            _cur=$_d
+            while [ -n "$_cur" ]; do
+                _num=""
+                while [ -n "$_cur" ]; do
+                    _ch=${_cur%"${_cur#?}"}
+                    case "$_ch" in
+                        [0-9]) _num=$_num$_ch; _cur=${_cur#?} ;;
+                        *) break ;;
+                    esac
+                done
+                [ -n "$_num" ] || return 1
+                if [ -z "$_cur" ]; then
+                    _mult=1
+                else
+                    _ch=${_cur%"${_cur#?}"}
+                    case "$_ch" in
+                        h) _mult=3600; _cur=${_cur#?} ;;
+                        m) _mult=60; _cur=${_cur#?} ;;
+                        s) _mult=1; _cur=${_cur#?} ;;
+                        *) return 1 ;;
+                    esac
+                fi
+                _num=$(dec_num "$_num")
+                _total=$((_total + _num * _mult))
+            done
+            ;;
+    esac
+    [ "$_total" -gt 0 ] || return 1
+    printf '%s' "$_total"
+    return 0
+}
+
+announce() {
+    _title=$1
+    _msg=$2
+    printf '\n%s\n' "$_msg"
+    if [ "$QUIET" -eq 1 ]; then
+        return 0
+    fi
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "$APP" -u critical "$_title" "$_msg" >/dev/null 2>&1 || true
+    fi
+    _i=0
+    while [ "$_i" -lt 3 ]; do
+        printf '\a'
+        _i=$((_i + 1))
+        sleep 0.3 2>/dev/null || sleep 1
+    done
+    printf '\n'
+    return 0
+}
+
+run_countdown() {
+    _secs=$1
+    _label=$2
+    _done_msg=$3
+    _orig=$_secs
+    _remaining=$_secs
+    _running=1
+    _last=$(date +%s)
+    _last_shown=""
+    _last_run=""
+
+    if [ "$TTY" -eq 0 ]; then
+        while [ "$_remaining" -gt 0 ]; do
+            pause_tick
+            _now=$(date +%s)
+            _diff=$((_now - _last))
+            if [ "$_diff" -gt 0 ]; then
+                _last=$_now
+                _remaining=$((_remaining - _diff))
+            fi
+        done
+        announce "$_label" "$_done_msg"
+        return 0
+    fi
+
+    while [ "$_remaining" -gt 0 ]; do
+        if read_key; then
+            case "$KEY" in
+                ' ')
+                    if [ "$_running" -eq 1 ]; then
+                        _running=0
+                    else
+                        _running=1
+                    fi
+                    _last=$(date +%s)
+                    ;;
+                r|R)
+                    _remaining=$_orig
+                    _last=$(date +%s)
+                    ;;
+                q|Q|"$CTRLC")
+                    cleanup
+                    if [ "$KEY" = "$CTRLC" ]; then
+                        exit 130
+                    fi
+                    exit 0
+                    ;;
+            esac
+        fi
+        _now=$(date +%s)
+        if [ "$_running" -eq 1 ]; then
+            _diff=$((_now - _last))
+            if [ "$_diff" -gt 0 ]; then
+                _last=$_now
+                _remaining=$((_remaining - _diff))
+                [ "$_remaining" -lt 0 ] && _remaining=0
+            fi
+        else
+            _last=$_now
+        fi
+        _shown=$(fmt_time "$_remaining")
+        if [ "$_shown" != "$_last_shown" ] || [ "$_running" != "$_last_run" ]; then
+            _last_shown=$_shown
+            _last_run=$_running
+            if [ "$_running" -eq 1 ]; then
+                _state="осталось"
+            else
+                _state="пауза"
+            fi
+            printf '\r\033[2K%s  %s  %s  [пробел — пауза, r — сброс, q — выход]' \
+                "$_label" "$_state" "$_shown"
+            NEED_NL=1
+        fi
+    done
+    cleanup
+    announce "$_label" "$_done_msg"
+    return 0
+}
+
+run_stopwatch() {
+    if [ "$TTY" -eq 0 ]; then
+        err "секундомер требует терминала (tty)"
+        return 1
+    fi
+    _elapsed=0
+    _running=1
+    _last=$(date +%s)
+    _last_shown=""
+    _last_run=""
+    while :; do
+        if read_key; then
+            case "$KEY" in
+                ' ')
+                    if [ "$_running" -eq 1 ]; then
+                        _running=0
+                    else
+                        _running=1
+                    fi
+                    _last=$(date +%s)
+                    ;;
+                r|R)
+                    _elapsed=0
+                    _last=$(date +%s)
+                    ;;
+                q|Q|"$CTRLC")
+                    cleanup
+                    printf 'Секундомер остановлен: %s\n' "$(fmt_time "$_elapsed")"
+                    if [ "$KEY" = "$CTRLC" ]; then
+                        exit 130
+                    fi
+                    exit 0
+                    ;;
+            esac
+        fi
+        _now=$(date +%s)
+        if [ "$_running" -eq 1 ]; then
+            _diff=$((_now - _last))
+            if [ "$_diff" -gt 0 ]; then
+                _last=$_now
+                _elapsed=$((_elapsed + _diff))
+            fi
+        else
+            _last=$_now
+        fi
+        _shown=$(fmt_time "$_elapsed")
+        if [ "$_shown" != "$_last_shown" ] || [ "$_running" != "$_last_run" ]; then
+            _last_shown=$_shown
+            _last_run=$_running
+            if [ "$_running" -eq 1 ]; then
+                _state="идёт"
+            else
+                _state="пауза"
+            fi
+            printf '\r\033[2KСекундомер  %s  %s  [пробел — пауза, r — сброс, q — выход]' \
+                "$_state" "$_shown"
+            NEED_NL=1
+        fi
+    done
+}
+
+MODE=countdown
+DURATION=""
+ALARM=""
+TITLE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        -s|--stopwatch) MODE=stopwatch; shift ;;
+        -q|--quiet) QUIET=1; shift ;;
+        -t|--title)
+            [ $# -ge 2 ] || { err "после $1 нужен текст заголовка"; exit 2; }
+            TITLE=$2
+            shift 2
+            ;;
+        --title=*) TITLE=${1#*=}; shift ;;
+        -d|--duration)
+            [ $# -ge 2 ] || { err "после $1 нужна длительность"; exit 2; }
+            DURATION=$2
+            MODE=countdown
+            shift 2
+            ;;
+        --duration=*) DURATION=${1#*=}; MODE=countdown; shift ;;
+        -a|--alarm)
+            [ $# -ge 2 ] || { err "после $1 нужно время ЧЧ:ММ"; exit 2; }
+            ALARM=$2
+            MODE=alarm
+            shift 2
+            ;;
+        --alarm=*) ALARM=${1#*=}; MODE=alarm; shift ;;
+        --) shift; break ;;
+        -*) err "неизвестная опция: $1 (см. kos-timer --help)"; exit 2 ;;
+        *)
+            if [ -z "$DURATION" ] && [ "$MODE" = "countdown" ]; then
+                DURATION=$1
+                shift
+            else
+                err "лишний аргумент: $1"
+                exit 2
+            fi
+            ;;
+    esac
+done
+
+if [ $# -gt 0 ]; then
+    if [ -z "$DURATION" ] && [ "$MODE" = "countdown" ]; then
+        DURATION=$*
+    else
+        err "лишние аргументы: $*"
+        exit 2
+    fi
+fi
+
+[ -n "$TITLE" ] || TITLE="Таймер"
+setup_terminal
+
+case "$MODE" in
+    stopwatch)
+        run_stopwatch
+        exit $?
+        ;;
+    alarm)
+        case "$ALARM" in
+            [0-9]:[0-9][0-9]|[0-9][0-9]:[0-9][0-9]) ;;
+            *) err "формат будильника: ЧЧ:ММ (например, 07:30)"; exit 2 ;;
+        esac
+        _hh=${ALARM%%:*}
+        _mm=${ALARM#*:}
+        if [ "$_hh" -gt 23 ] || [ "$_mm" -gt 59 ]; then
+            err "недопустимое время будильника: $ALARM"
+            exit 2
+        fi
+        _hh=$(dec_num "$_hh")
+        _mm=$(dec_num "$_mm")
+        _now_h=$(dec_num "$(date +%H)")
+        _now_m=$(dec_num "$(date +%M)")
+        _now_s=$(dec_num "$(date +%S)")
+        _now_sec=$((_now_h * 3600 + _now_m * 60 + _now_s))
+        _target_sec=$((_hh * 3600 + _mm * 60))
+        _wait=$((_target_sec - _now_sec))
+        [ "$_wait" -gt 0 ] || _wait=$((_wait + 86400))
+        [ -n "$TITLE" ] && [ "$TITLE" != "Таймер" ] || TITLE="Будильник $ALARM"
+        run_countdown "$_wait" "Будильник $ALARM" "Будильник $ALARM: время вышло"
+        exit $?
+        ;;
+    countdown)
+        if [ -z "$DURATION" ]; then
+            err "укажите время: kos-timer 5m (см. kos-timer --help)"
+            exit 2
+        fi
+        _secs=$(parse_duration "$DURATION")
+        if [ $? -ne 0 ] || [ -z "$_secs" ]; then
+            err "неверная длительность: $DURATION"
+            exit 2
+        fi
+        run_countdown "$_secs" "$TITLE" "$TITLE: время вышло"
+        exit $?
+        ;;
+esac

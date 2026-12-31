@@ -1,0 +1,166 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — яркость экрана: status / up / down / set
+# ==============================================================================
+# Использует brightnessctl, если он есть, иначе пишет напрямую в
+# /sys/class/backlight/*/brightness. Если подсветки нет (QEMU, виртуальный
+# дисплей) — честно сообщает «нет поддержки» и завершается с кодом 3.
+# ==============================================================================
+set -u
+
+PROG=${0##*/}
+SYS_BACKLIGHT=${KOS_BACKLIGHT_SYS:-/sys/class/backlight}
+
+usage() {
+    cat <<'EOF'
+Использование: kos-brightness КОМАНДА [ЗНАЧЕНИЕ]
+
+Яркость экрана kOS (brightnessctl или sysfs /sys/class/backlight).
+
+Команды:
+  status            текущая яркость в процентах (по умолчанию)
+  up [N]            увеличить на N% (по умолчанию 5)
+  down [N]          уменьшить на N% (по умолчанию 5)
+  set N             установить яркость N% (0..100)
+  -h, --help        эта справка
+
+Переменная KOS_BACKLIGHT_SYS задаёт каталог sysfs (по умолчанию
+/sys/class/backlight) — полезно для проверки на стенде.
+
+Коды возврата: 0 — успех; 2 — ошибка аргументов; 3 — яркость не
+поддерживается; 1 — не удалось записать значение.
+EOF
+}
+
+die() { msg=$1; code=${2:-1}; printf '%s: %s\n' "$PROG" "$msg" >&2; exit "$code"; }
+
+need_num() {
+    case "$1" in
+        ''|*[!0-9]*) die "ожидается целое число 0..100, получено: $1" 2 ;;
+    esac
+    [ "$1" -le 100 ] || die "значение вне диапазона 0..100: $1" 2
+}
+
+dec_num() {
+    _dn=$1
+    while [ -n "$_dn" ] && [ "${_dn#0}" != "$_dn" ]; do
+        _dn=${_dn#0}
+    done
+    [ -n "$_dn" ] || _dn=0
+    printf '%s' "$_dn"
+}
+
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a kOS -t 1500 -h int:value:"$1" -h string:x-canonical-private-synchronous:kos-brightness "Яркость" "${1}%" >/dev/null 2>&1 || :
+    fi
+}
+
+sys_dev() {
+    for d in "$SYS_BACKLIGHT"/*; do
+        [ -d "$d" ] || continue
+        [ -r "$d/brightness" ] && [ -r "$d/max_brightness" ] && { printf '%s\n' "$d"; return 0; }
+    done
+    return 1
+}
+
+detect_backend() {
+    if command -v brightnessctl >/dev/null 2>&1 && brightnessctl -m >/dev/null 2>&1; then
+        printf 'brightnessctl\n'; return 0
+    fi
+    if sys_dev >/dev/null 2>&1; then
+        printf 'sysfs\n'; return 0
+    fi
+    return 1
+}
+
+read_percent() {
+    b=$1
+    case "$b" in
+        brightnessctl)
+            p=$(brightnessctl -m 2>/dev/null | awk -F, '{ gsub(/%/, "", $4); print $4; exit }')
+            case "$p" in ''|*[!0-9]*) return 1 ;; esac
+            printf '%s\n' "$p"
+            ;;
+        sysfs)
+            d=$(sys_dev) || return 1
+            cur=$(cat "$d/brightness" 2>/dev/null)
+            max=$(cat "$d/max_brightness" 2>/dev/null)
+            case "$cur" in ''|*[!0-9]*) return 1 ;; esac
+            case "$max" in ''|*[!0-9]*|0) return 1 ;; esac
+            printf '%s\n' "$(( (cur * 100 + max / 2) / max ))"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+write_percent() {
+    b=$1; p=$2
+    case "$b" in
+        brightnessctl)
+            brightnessctl -q set "${p}%" >/dev/null 2>&1
+            ;;
+        sysfs)
+            d=$(sys_dev) || return 1
+            max=$(cat "$d/max_brightness" 2>/dev/null)
+            case "$max" in ''|*[!0-9]*|0) return 1 ;; esac
+            val=$(( (p * max + 50) / 100 ))
+            [ "$val" -lt 0 ] && val=0
+            if [ "$p" -gt 0 ] && [ "$val" -eq 0 ]; then val=1; fi
+            if [ "$val" -gt "$max" ]; then val=$max; fi
+            [ -w "$d/brightness" ] || return 1
+            printf '%s' "$val" > "$d/brightness" 2>/dev/null
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+REQ=status
+A=0
+if [ $# -ge 1 ]; then
+    case "$1" in
+        -h|--help|help) usage; exit 0 ;;
+        status|info) REQ=status; A=${2:-} ;;
+        up|raise|+) REQ=up; A=${2:-5} ;;
+        down|lower|-) REQ=down; A=${2:-5} ;;
+        set) REQ=set; A=${2:-} ;;
+        *) die "неизвестная команда: $1 (см. --help)" 2 ;;
+    esac
+fi
+
+case "$REQ" in
+    up|down|set) need_num "$A"; A=$(dec_num "$A") ;;
+esac
+
+BACKEND=$(detect_backend) || {
+    if command -v brightnessctl >/dev/null 2>&1; then
+        die "яркость не поддерживается: brightnessctl не нашёл устройство подсветки (QEMU/виртуальный дисплей — норма)." 3
+    fi
+    die "яркость не поддерживается: нет /sys/class/backlight/* (QEMU/виртуальный дисплей — норма)." 3
+}
+
+case "$REQ" in
+    status)
+        p=$(read_percent "$BACKEND") || die "не удалось прочитать яркость ($BACKEND)" 3
+        printf '%s%%\n' "$p"
+        ;;
+    up|down|set)
+        cur=$(read_percent "$BACKEND") || die "не удалось прочитать текущую яркость ($BACKEND)" 3
+        case "$REQ" in
+            set) new=$A ;;
+            up) new=$((cur + A)) ;;
+            down) new=$((cur - A)) ;;
+        esac
+        [ "$new" -gt 100 ] && new=100
+        [ "$new" -lt 0 ] && new=0
+        write_percent "$BACKEND" "$new" || {
+            if [ "$BACKEND" = sysfs ]; then
+                die "не удалось записать яркость в $SYS_BACKLIGHT (нужны права root?)" 1
+            fi
+            die "не удалось установить яркость через $BACKEND" 1
+        }
+        p=$(read_percent "$BACKEND") || p=$new
+        printf '%s%%\n' "$p"
+        notify "$p"
+        ;;
+esac

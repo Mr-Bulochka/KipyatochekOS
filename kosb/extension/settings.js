@@ -30,7 +30,9 @@
   const dohProviderRow = $('doh-provider-row');
   const dohFlagsEl = $('doh-flags');
   const blockThirdPartyEl = $('block-third-party-cookies');
+  const blockPermissionsEl = $('block-permissions');
   const fingerprintEl = $('fingerprint-protection');
+  const siteOverridesEl = $('site-overrides');
   const blockReferrerEl = $('block-referrer');
   const clearOnExitEl = $('clear-on-exit');
   const clearNowBtn = $('clear-now');
@@ -125,6 +127,62 @@
     }
   }
 
+  async function renderSiteOverrides() {
+    if (!siteOverridesEl) return;
+    siteOverridesEl.textContent = '';
+    let entries = [];
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        const all = await kosbCall(chrome.storage.local, 'get', null);
+        entries = Object.entries(all || {}).filter(([key, value]) =>
+          (key.startsWith('kosb:shield:') || key.startsWith('kosb:fp:')) && value === false
+        );
+      }
+    } catch (_) {}
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Исключений нет — для всех сайтов действуют общие настройки';
+      siteOverridesEl.appendChild(empty);
+      return;
+    }
+    entries.sort((a, b) => a[0].localeCompare(b[0]));
+    for (const [key, ] of entries) {
+      const isShield = key.startsWith('kosb:shield:');
+      const host = key.slice(isShield ? 'kosb:shield:'.length : 'kosb:fp:'.length);
+      const row = document.createElement('div');
+      row.className = 'list-item';
+      const grow = document.createElement('div');
+      grow.className = 'grow';
+      const title = document.createElement('div');
+      title.className = 'title';
+      title.textContent = host;
+      const sub = document.createElement('div');
+      sub.className = 'hint';
+      sub.textContent = isShield ? 'Щит выключен для сайта' : 'Антифингерпринт выключен для сайта';
+      grow.appendChild(title);
+      grow.appendChild(sub);
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'icon';
+      reset.title = 'Вернуть общие настройки';
+      reset.setAttribute('aria-label', 'Вернуть общие настройки для ' + host);
+      reset.textContent = '×';
+      reset.addEventListener('click', async () => {
+        try {
+          if (chrome.storage && chrome.storage.local) {
+            await kosbCall(chrome.storage.local, 'remove', key);
+          }
+        } catch (_) {}
+        renderSiteOverrides();
+        toast('Сайт возвращён к общим настройкам: ' + host);
+      });
+      row.appendChild(grow);
+      row.appendChild(reset);
+      siteOverridesEl.appendChild(row);
+    }
+  }
+
   function render() {
     engineEl.value = settings.engine;
     adblockEl.checked = settings.adblock;
@@ -138,6 +196,7 @@
     dohProviderEl.value = settings.dohProvider;
     dohTemplateEl.value = settings.dohTemplate;
     blockThirdPartyEl.checked = settings.blockThirdPartyCookies;
+    if (blockPermissionsEl) blockPermissionsEl.checked = settings.blockDangerousPermissions;
     fingerprintEl.checked = settings.fingerprintProtection;
     blockReferrerEl.checked = settings.blockReferrer;
     clearOnExitEl.checked = settings.clearOnExit;
@@ -266,6 +325,13 @@
       blockThirdPartyEl.checked ? 'Сторонние cookie заблокированы' : 'Сторонние cookie разрешены');
   });
 
+  if (blockPermissionsEl) {
+    blockPermissionsEl.addEventListener('change', () => {
+      save({ blockDangerousPermissions: blockPermissionsEl.checked },
+        blockPermissionsEl.checked ? 'Опасные разрешения заблокированы' : 'Опасные разрешения разрешены по запросу');
+    });
+  }
+
   fingerprintEl.addEventListener('change', () => {
     save({ fingerprintProtection: fingerprintEl.checked },
       fingerprintEl.checked ? 'Защита от фингерпринтинга включена' : 'Защита от фингерпринтинга выключена');
@@ -346,13 +412,15 @@
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         const all = await kosbCall(chrome.storage.local, 'get', null);
         const keys = Object.keys(all || {}).filter((k) =>
-          k.startsWith('kosb:shield:') || k.startsWith('kosb:dark:') || k.startsWith('kosb:textonly:')
+          k.startsWith('kosb:shield:') || k.startsWith('kosb:fp:') ||
+          k.startsWith('kosb:dark:') || k.startsWith('kosb:textonly:')
         );
         if (keys.length) await kosbCall(chrome.storage.local, 'remove', keys);
       }
     } catch (_) {}
     await applyFontSize(settings.fontSize);
     render();
+    renderSiteOverrides();
     toast('Настройки сброшены');
   });
 
@@ -366,6 +434,8 @@
         });
       }
       if (changes['kosb:total']) loadStats();
+      const keys = Object.keys(changes || {});
+      if (keys.some((k) => k.startsWith('kosb:shield:') || k.startsWith('kosb:fp:'))) renderSiteOverrides();
     });
   }
 
@@ -377,6 +447,7 @@
     applyFontSize(settings.fontSize);
     loadRulesInfo();
     loadStats();
+    renderSiteOverrides();
   }
 
   init();

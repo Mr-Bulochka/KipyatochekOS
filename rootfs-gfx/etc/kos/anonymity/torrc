@@ -1,0 +1,37 @@
+# kOS kos-anon: конфиг Tor
+# Запуск через kos-anon: kos-anon tor start
+# Пакет tor НЕ входит в образ по умолчанию: apk add tor (см. README.md).
+# Файл читается Tor при запуске; не храните здесь секреты.
+
+# Локальный SOCKS5-прокси (только loopback).
+SocksPort 127.0.0.1:9050
+
+# ControlPort для управления (по желанию):
+# ControlPort 127.0.0.1:9051
+# CookieAuthentication 1
+
+# Каталог данных Tor. kos-anon создаёт его и при недоступности /persist
+# подставляет /run/kos/anonymity/tor-data.
+DataDirectory /persist/tor
+
+# Лог задаётся kos-anon при запуске (--Log "notice file /run/kos/tor.log").
+# Для ручного запуска раскомментируйте:
+# Log notice file /run/kos/tor.log
+
+# DNS и прозрачный прокси (по желанию):
+# DNSPort 127.0.0.1:5353
+# TransPort 127.0.0.1:9040
+
+# Ограничения выхода (по желанию):
+# ExitNodes {de},{nl}
+# StrictNodes 1
+
+# Мосты для обхода блокировок (укажите реальные параметры моста):
+# UseBridges 1
+# Bridge obfs4 127.0.0.1:1 CERT=... # замените на настоящий мост
+
+# Не использовать IPv6 для подключений к сети Tor (снижает риск утечки).
+ClientUseIPv6 0
+
+# Меньше записей на диск (полезно для live-системы).
+AvoidDiskWrites 1
