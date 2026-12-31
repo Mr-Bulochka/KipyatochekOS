@@ -36,9 +36,9 @@ bash tests/run-tests.sh
   (`rootfs*/usr/bin/kos-*`, `rootfs/init`, `*.sh`, `*.py` вне `tests/` и
   файлы с `#!`), а также `sh -n` для всех `rootfs*/usr/bin/kos-*` (ELF-
   бинарники пропускаются);
-- `test_repo_hygiene.py` — отсутствие `.agents` в дереве и истории и
-  отсутствие ИИ-трейлеров (`Co-authored-by: Capy/Claude…`, `Generated with…`
-  и т. п.) в сообщениях коммитов git.
+- `test_repo_hygiene.py` — отсутствие служебного каталога `.agents` в дереве
+  и истории и отсутствие служебных трейлеров и подписей инструментов в
+  сообщениях коммитов git.
 
 `run-tests.sh` вызывает `tests/run_tests.py`: он находит все `unittest`-тесты
 и запускает каждый тест-метод отдельным процессом (до 8 параллельно), поэтому
