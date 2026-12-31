@@ -5,6 +5,7 @@
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 
+mod acpi;
 mod allocator;
 mod ata;
 mod calc;
@@ -17,14 +18,20 @@ mod cmd_text;
 mod commands;
 mod console;
 mod cpuid;
+mod dhcp;
+mod dns;
 mod e1000;
 mod fat32;
+mod fd;
 mod gdt;
+mod gfx;
 mod hash;
 mod interrupts;
 mod io;
+mod job;
 mod keyboard;
 mod memory;
+mod mouse;
 mod net;
 mod out;
 mod pci;
@@ -37,6 +44,7 @@ mod sched;
 mod serial;
 mod shell;
 mod state;
+mod tcp;
 mod textutil;
 mod user;
 mod vfs;
@@ -174,6 +182,13 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         info
     );
     memory::init(magic, info);
+    let gfx_ok = gfx::init();
+    if gfx_ok {
+        kprintln!("gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)");
+    } else {
+        kprintln!("gfx: VBE unavailable, staying in VGA text mode");
+    }
+    acpi::init();
     gdt::init();
     allocator::init();
     state::init();
@@ -181,7 +196,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     user::init();
     interrupts::init();
     sched::init();
+    job::init();
+    vfs::init();
     interrupts::enable();
+    let mouse_ok = mouse::init();
+    kprintln!(
+        "mouse: PS/2 {}",
+        if mouse_ok { "initialized (IRQ12)" } else { "not detected" }
+    );
     let net_ok = net::init();
     ata::init();
     fat32::init();
@@ -195,15 +217,28 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     );
     if net_ok {
         let mac = net::mac();
+        let ip = net::our_ip();
+        let gw = net::gateway();
+        let mask = net::netmask();
+        let prefix = mask.iter().map(|b| b.count_ones()).sum::<u32>();
         kprintln!(
-            "net: e1000 {} MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, IP 10.0.2.15/24 gw 10.0.2.2",
+            "net: e1000 {} MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, IP {}.{}.{}.{}/{} gw {}.{}.{}.{}",
             if net::link_up() { "link up" } else { "link down" },
             mac[0],
             mac[1],
             mac[2],
             mac[3],
             mac[4],
-            mac[5]
+            mac[5],
+            ip[0],
+            ip[1],
+            ip[2],
+            ip[3],
+            prefix,
+            gw[0],
+            gw[1],
+            gw[2],
+            gw[3]
         );
     } else {
         kprintln!("net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)");

@@ -1,0 +1,97 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> run forkdemo
+forkdemo: parent pid=3, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=4
+forkdemo: child pid=4, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 4, POSIX status=0x00002a00, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> run sigchld
+sigchld: pid=5
+sigchld: blocked mask=0x00000000sigchld: while blocked handler count=0
+sigchld: SIGUSR1 handler ran
+sigchld: after unblock handler count=1
+sigchld: SIGUSR2 depth=1
+sigchld: SIGUSR2 depth=2
+sigchld: nested max depth=2
+sigchld: waitpid WNOHANG before exit=0
+sigchld: SIGCHLD handler count=1
+sigchld: waitpid=6 status=0x00000700 exited=1 code=7
+sigchld: waitpid WUNTRACED=7 stopped=1 stopsig=19 status=0x0000137f
+sigchld: child2 resumed by SIGCONT
+sigchld: after SIGCONT waitpid=7 exited=1 code=5
+sigchld: done
+run: sigchld exited with code 0
+> run pipedemo
+pipedemo: pipe rfd=3 wfd=4
+pipedemo: rfd FD_CLOEXEC=1 dup(wfd)=5 dup FD_CLOEXEC=0
+pipedemo: child pid=4 exited=1 code=0
+pipedemo: read 147 bytes from pipe:
+showargs: pid=4 ppid=3 argc=3
+showargs: argv[0]=showargs
+showargs: argv[1]=from-pipe
+showargs: argv[2]=child
+showargs: PATH=/bin:/
+showargs: cwd=/
+pipedemo: done
+run: pipedemo exited with code 0
+> run heapdemo
+heapdemo: pid=3 ppid=0
+heapdemo: brk start=0x40003000
+heapdemo: brk(+8192)=0x40005000heapdemo: brk memory rw=ok
+heapdemo: brk shrink=0x40003000
+heapdemo: mmap=0x60000000heapdemo: mmap rw=ok
+heapdemo: munmap=0
+heapdemo: stat(/hello.txt)=0 size=22 reg=1
+heapdemo: stat(/bin) dir=1
+heapdemo: lseek end=22 pos=6 read=16 text=from kOS ramfs!
+heapdemo: time=1798655642 t=1798655642
+heapdemo: cwd before=/
+heapdemo: chdir(/disk)=0 cwd=/disk
+heapdemo: stat(relative readme.txt)=0 size=150
+heapdemo: cwd after=/
+heapdemo: open O_CREAT=3
+heapdemo: unlink=0 stat after unlink=-1
+heapdemo: done
+run: heapdemo exited with code 0
+> run script.ksh alpha beta
+showargs: pid=3 ppid=0 argc=5
+showargs: argv[0]=/bin/showargs
+showargs: argv[1]=script-opt
+showargs: argv[2]=/bin/script.ksh
+showargs: argv[3]=alpha
+showargs: argv[4]=beta
+showargs: PATH=/bin:/
+showargs: cwd=/
+run: showargs exited with code 0
+> showargs direct1
+showargs: pid=3 ppid=0 argc=2
+showargs: argv[0]=showargs
+showargs: argv[1]=direct1
+showargs: PATH=/bin:/
+showargs: cwd=/
+run: showargs exited with code 0
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 3 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000041
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> shutdown
+Shutting down (ACPI)...

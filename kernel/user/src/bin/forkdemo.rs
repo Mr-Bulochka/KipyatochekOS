@@ -50,8 +50,10 @@ pub extern "C" fn user_main() -> ! {
     }
     print("forkdemo: waitpid returned ");
     print_i32(waited);
+    print(", POSIX status=");
+    print_hex(status as u32);
     print(", child exit code=");
-    print_i32(status);
+    print_i32(if wifexited(status) { wexitstatus(status) } else { -1 });
     print("\n");
     // У родителя свой дескриптор с offset = 0: читаем файл заново.
     let mut buf = [0u8; 64];

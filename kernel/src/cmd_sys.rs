@@ -6,7 +6,7 @@ use crate::ramfs;
 use crate::rng;
 use crate::textutil;
 use crate::{allocator, commands, console, cpuid, errln, memory, oprint, oprintln, out};
-use crate::{pit, rtc, sched, shell, state, user};
+use crate::{job, keyboard, pit, rtc, sched, shell, state, user};
 
 pub fn uptime(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
@@ -111,9 +111,19 @@ pub fn ps(_args: &[&str]) -> i32 {
 fn parse_signal(arg: &str) -> Option<u32> {
     let name = arg.strip_prefix('-')?;
     match name {
-        "9" | "KILL" | "kill" | "SIGKILL" => Some(user::SIGKILL),
-        "15" | "TERM" | "term" | "SIGTERM" => Some(user::SIGTERM),
+        "1" | "HUP" | "hup" | "SIGHUP" => Some(user::SIGHUP),
         "2" | "INT" | "int" | "SIGINT" => Some(user::SIGINT),
+        "3" | "QUIT" | "quit" | "SIGQUIT" => Some(user::SIGQUIT),
+        "9" | "KILL" | "kill" | "SIGKILL" => Some(user::SIGKILL),
+        "10" | "USR1" | "usr1" | "SIGUSR1" => Some(user::SIGUSR1),
+        "12" | "USR2" | "usr2" | "SIGUSR2" => Some(user::SIGUSR2),
+        "13" | "PIPE" | "pipe" | "SIGPIPE" => Some(user::SIGPIPE),
+        "14" | "ALRM" | "alrm" | "SIGALRM" => Some(user::SIGALRM),
+        "15" | "TERM" | "term" | "SIGTERM" => Some(user::SIGTERM),
+        "17" | "CHLD" | "chld" | "SIGCHLD" => Some(user::SIGCHLD),
+        "18" | "CONT" | "cont" | "SIGCONT" => Some(user::SIGCONT),
+        "19" | "STOP" | "stop" | "SIGSTOP" => Some(user::SIGSTOP),
+        "20" | "TSTP" | "tstp" | "SIGTSTP" => Some(user::SIGTSTP),
         _ => None,
     }
 }
@@ -124,12 +134,13 @@ pub fn kill(args: &[&str]) -> i32 {
     let mut i = 0usize;
     while i < args.len() {
         if args[i].starts_with('-') {
-            match parse_signal(args[i]) {
-                Some(s) => sig = s,
-                None => {
-                    errln!("kill: unknown signal '{}'", args[i]);
-                    return 2;
-                }
+            if let Some(s) = parse_signal(args[i]) {
+                sig = s;
+            } else if pid_arg.is_none() {
+                pid_arg = Some(args[i]);
+            } else {
+                errln!("kill: unknown signal '{}'", args[i]);
+                return 2;
             }
         } else if pid_arg.is_none() {
             pid_arg = Some(args[i]);
@@ -146,13 +157,24 @@ pub fn kill(args: &[&str]) -> i32 {
             return 2;
         }
     };
-    let pid = match textutil::parse_i64(pid_str) {
-        Some(v) if v >= 0 => v as usize,
-        _ => {
+    let pid_i = match textutil::parse_i64(pid_str) {
+        Some(v) => v,
+        None => {
             errln!("kill: bad pid '{}'", pid_str);
             return 2;
         }
     };
+    if pid_i < 0 {
+        let pgid = (-pid_i) as usize;
+        let n = user::send_signal_group(pgid, sig);
+        if n == 0 {
+            errln!("kill: {}: no such process group", pid_i);
+            return 1;
+        }
+        oprintln!("kill: sent {} to group {} ({} processes)", signal_name(sig), pgid, n);
+        return 0;
+    }
+    let pid = pid_i as usize;
     if pid == 2 {
         // demo — задача ядра, её просто останавливаем.
         return match sched::kill(pid) {
@@ -184,11 +206,131 @@ pub fn kill(args: &[&str]) -> i32 {
 
 fn signal_name(sig: u32) -> &'static str {
     match sig {
+        user::SIGHUP => "SIGHUP",
         user::SIGINT => "SIGINT",
+        user::SIGQUIT => "SIGQUIT",
         user::SIGKILL => "SIGKILL",
+        user::SIGUSR1 => "SIGUSR1",
+        user::SIGUSR2 => "SIGUSR2",
+        user::SIGPIPE => "SIGPIPE",
+        user::SIGALRM => "SIGALRM",
         user::SIGTERM => "SIGTERM",
+        user::SIGCHLD => "SIGCHLD",
+        user::SIGCONT => "SIGCONT",
+        user::SIGSTOP => "SIGSTOP",
+        user::SIGTSTP => "SIGTSTP",
         _ => "signal",
     }
+}
+
+fn parse_job_id(args: &[&str]) -> Result<Option<usize>, &'static str> {
+    if args.is_empty() {
+        return Ok(job::default_job());
+    }
+    if args.len() > 1 {
+        return Err("usage: fg [job] / bg [job]");
+    }
+    let s = args[0].strip_prefix('%').unwrap_or(args[0]);
+    match textutil::parse_i64(s) {
+        Some(v) if v > 0 => Ok(Some(v as usize)),
+        _ => Err("bad job id"),
+    }
+}
+
+pub fn jobs(_args: &[&str]) -> i32 {
+    job::print_jobs();
+    0
+}
+
+pub fn fg(args: &[&str]) -> i32 {
+    job::update();
+    let id = match parse_job_id(args) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            errln!("fg: no current job");
+            return 1;
+        }
+        Err(e) => {
+            errln!("fg: {}", e);
+            return 2;
+        }
+    };
+    let j = match job::get(id) {
+        Some(j) => *j,
+        None => {
+            errln!("fg: {}: no such job", id);
+            return 1;
+        }
+    };
+    if j.state == job::JobState::Done {
+        let code = sched::status_to_code(j.status);
+        oprintln!("[{}] Done (exit {})  {}", j.id, code, j.name_str());
+        job::remove(id);
+        return code;
+    }
+    sched::set_foreground_pgid(j.pgid);
+    if j.state == job::JobState::Stopped {
+        user::send_signal_group(j.pgid, user::SIGCONT);
+    }
+    let code = sched::wait_pid(j.leader);
+    sched::set_foreground(0);
+    job::update();
+    if sched::task_is_job_stopped(j.leader) {
+        let sig = sched::task_stop_sig(j.leader);
+        oprintln!("[{}] Stopped (signal {})  {}", id, sig, j.name_str());
+        return 128 + sig as i32;
+    }
+    let status = sched::task_exit_status(j.leader);
+    let code = if status & 0x7f != 0 && status & 0x7f != 0x7f {
+        oprintln!(
+            "fg: {} killed by signal {} (status 0x{:04x})",
+            j.name_str(),
+            status & 0x7f,
+            status
+        );
+        sched::status_to_code(status)
+    } else {
+        oprintln!(
+            "fg: {} exited with code {} (status 0x{:04x})",
+            j.name_str(),
+            code,
+            status
+        );
+        code
+    };
+    job::remove(id);
+    code
+}
+
+pub fn bg(args: &[&str]) -> i32 {
+    job::update();
+    let id = match parse_job_id(args) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            errln!("bg: no current job");
+            return 1;
+        }
+        Err(e) => {
+            errln!("bg: {}", e);
+            return 2;
+        }
+    };
+    let j = match job::get(id) {
+        Some(j) => *j,
+        None => {
+            errln!("bg: {}: no such job", id);
+            return 1;
+        }
+    };
+    if j.state == job::JobState::Done {
+        errln!("bg: {}: job has terminated", id);
+        return 1;
+    }
+    if j.state == job::JobState::Stopped {
+        user::send_signal_group(j.pgid, user::SIGCONT);
+    }
+    oprintln!("[{}] {} &", id, j.name_str());
+    0
 }
 
 fn parse_color(s: &str) -> Option<u8> {
@@ -276,15 +418,15 @@ pub fn uname(args: &[&str]) -> i32 {
     let mut first = true;
     for &a in args {
         if a == "-a" {
-            oprintln!("kOS {} 0.7 i686 (Rust no_std, milestone 7)", state::get("HOSTNAME").unwrap_or("kos"));
+            oprintln!("kOS {} 0.9 i686 (Rust no_std, milestone 9)", state::get("HOSTNAME").unwrap_or("kos"));
             return 0;
         }
         let part = match a {
             "-s" | "-o" => "kOS",
             "-n" => state::get("HOSTNAME").unwrap_or("kos"),
-            "-r" => "0.7",
+            "-r" => "0.9",
             "-m" => "i686",
-            "-v" => "milestone 7",
+            "-v" => "milestone 9",
             _ => {
                 errln!("uname: unknown option {}", a);
                 return 2;
@@ -436,7 +578,7 @@ pub fn unset(args: &[&str]) -> i32 {
 }
 
 pub fn about(_args: &[&str]) -> i32 {
-    oprintln!("kOS experimental kernel, milestone 7");
+    oprintln!("kOS experimental kernel, milestone 9");
     oprintln!("Rust no_std, x86 32-bit protected mode, multiboot1");
     oprintln!("PIC 8259, PIT 100 Hz, IRQ1 keyboard, paging (identity 64 MiB)");
     oprintln!("Heap allocator (2 MiB), ramfs (64 entries, dirs), scheduler with ring 3 tasks");
@@ -457,21 +599,37 @@ pub fn clear(_args: &[&str]) -> i32 {
 }
 
 pub fn reboot(_args: &[&str]) -> i32 {
-    oprintln!("Rebooting...");
-    unsafe {
-        outb(0xCF9, 0x06);
+    oprintln!("Rebooting (ACPI reset)...");
+    if crate::acpi::reboot() {
+        // Если ACPI reset не сработал, пробуем классический порт 0xCF9.
+        unsafe {
+            outb(0xCF9, 0x06);
+        }
     }
     crate::halt_loop();
 }
 
 pub fn shutdown(_args: &[&str]) -> i32 {
     oprintln!("Shutting down (ACPI)...");
-    unsafe {
-        outw(0x604, 0x2000); // QEMU PIIX4 ACPI
-        outw(0xB004, 0x2000); // Bochs
-        outw(0x4004, 0x3400); // VirtualBox
+    if !crate::acpi::poweroff() {
+        oprintln!("ACPI: PM1_CNT/_S5 not available, trying legacy ports");
+        unsafe {
+            outw(0x604, 0x2000); // QEMU PIIX4 ACPI
+            outw(0xB004, 0x2000); // Bochs
+            outw(0x4004, 0x3400); // VirtualBox
+        }
     }
     crate::halt_loop();
+}
+
+pub fn acpi(args: &[&str]) -> i32 {
+    if args.first() == Some(&"reboot") {
+        return reboot(&[]);
+    }
+    if args.first() == Some(&"poweroff") || args.first() == Some(&"shutdown") {
+        return shutdown(&[]);
+    }
+    crate::acpi::print_info()
 }
 
 pub fn beep(args: &[&str]) -> i32 {
@@ -515,7 +673,7 @@ pub fn panic_cmd(_args: &[&str]) -> i32 {
 }
 
 pub fn version(_args: &[&str]) -> i32 {
-    oprintln!("kOS kernel 0.7 (milestone 7)");
+    oprintln!("kOS kernel 0.9 (milestone 9)");
     0
 }
 
@@ -527,7 +685,7 @@ pub fn motd(_args: &[&str]) -> i32 {
                 oprintln!();
             }
         }
-        None => oprintln!("Welcome to kOS kernel milestone 7!"),
+        None => oprintln!("Welcome to kOS kernel milestone 9!"),
     }
     0
 }
@@ -576,7 +734,7 @@ pub fn tty(_args: &[&str]) -> i32 {
 
 pub fn sysinfo(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
-    oprintln!("kOS 0.7 (milestone 7)");
+    oprintln!("kOS 0.9 (milestone 9)");
     oprintln!("uptime: {}.{:02} s", ms / 1000, (ms % 1000) / 10);
     oprintln!(
         "RAM: {} MiB, heap: {} KiB used / {} KiB, ramfs: {} entries",
@@ -806,5 +964,79 @@ pub fn coffee(_args: &[&str]) -> i32 {
     oprintln!("    \\      /");
     oprintln!("     `----'");
     oprintln!("  kOS coffee: compiling...");
+    0
+}
+
+
+pub fn layout(args: &[&str]) -> i32 {
+    if args.is_empty() {
+        oprintln!(
+            "keyboard layout: {} (caps lock {})",
+            keyboard::layout_name(),
+            if keyboard::caps_on() { "on" } else { "off" }
+        );
+        return 0;
+    }
+    if args.len() > 1 {
+        errln!("usage: layout [en|ru|toggle]");
+        return 2;
+    }
+    match args[0] {
+        "en" => keyboard::set_layout_ru(false),
+        "ru" => keyboard::set_layout_ru(true),
+        "toggle" => {
+            keyboard::toggle_layout();
+        }
+        _ => {
+            errln!("layout: unknown '{}' (use en, ru, toggle)", args[0]);
+            return 2;
+        }
+    }
+    oprintln!("keyboard layout: {}", keyboard::layout_name());
+    0
+}
+
+pub fn gfx_cmd(args: &[&str]) -> i32 {
+    match args.first().copied() {
+        None | Some("on") | Some("desktop") => {
+            if crate::gfx::is_active() {
+                oprintln!("gfx: already in graphics mode (1024x768x32)");
+                0
+            } else if crate::gfx::switch_to_graphics() {
+                oprintln!("gfx: graphics mode 1024x768x32 (F1 or 'text' to return to VGA text)");
+                0
+            } else {
+                errln!("gfx: VBE linear framebuffer unavailable");
+                1
+            }
+        }
+        Some("off") | Some("text") => {
+            if crate::gfx::is_active() {
+                crate::gfx::switch_to_text();
+                oprintln!("gfx: switched to VGA text mode ('gfx' to return)");
+                0
+            } else {
+                oprintln!("gfx: already in VGA text mode");
+                0
+            }
+        }
+        Some("status") | Some("-i") => {
+            crate::gfx::print_status();
+            0
+        }
+        _ => {
+            errln!("usage: gfx [on|off|status]");
+            2
+        }
+    }
+}
+
+pub fn text_cmd(_args: &[&str]) -> i32 {
+    if crate::gfx::is_active() {
+        crate::gfx::switch_to_text();
+        oprintln!("text: switched to VGA text mode ('gfx' to return)");
+    } else {
+        oprintln!("text: already in VGA text mode");
+    }
     0
 }

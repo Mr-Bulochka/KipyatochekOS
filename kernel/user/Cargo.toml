@@ -42,6 +42,26 @@ path = "src/bin/sigtest.rs"
 name = "execdemo"
 path = "src/bin/execdemo.rs"
 
+[[bin]]
+name = "heapdemo"
+path = "src/bin/heapdemo.rs"
+
+[[bin]]
+name = "pipedemo"
+path = "src/bin/pipedemo.rs"
+
+[[bin]]
+name = "sigchld"
+path = "src/bin/sigchld.rs"
+
+[[bin]]
+name = "showargs"
+path = "src/bin/showargs.rs"
+
+[[bin]]
+name = "groupdemo"
+path = "src/bin/groupdemo.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

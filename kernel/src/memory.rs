@@ -27,6 +27,26 @@ struct MmioPageTable([u32; 1024]);
 
 static mut MMIO_PT: MmioPageTable = MmioPageTable([0; 1024]);
 
+// Окно для временного отображения физических страниц (ACPI-таблицы и т.п.).
+pub const PHYS_WINDOW_VIRT_BASE: u32 = 0xE100_0000;
+const PHYS_WINDOW_PDE_INDEX: usize = (PHYS_WINDOW_VIRT_BASE >> 22) as usize;
+const PHYS_WINDOW_MAX_PAGES: usize = 256; // до 1 МиБ
+
+#[repr(C, align(4096))]
+struct PhysWindowPt([u32; 1024]);
+
+static mut PHYS_WINDOW_PT: PhysWindowPt = PhysWindowPt([0; 1024]);
+
+// Линейный фреймбуфер VBE (до 4 МиБ: 1024x768x32 = 3 МиБ).
+pub const FB_VIRT_BASE: u32 = 0xE200_0000;
+const FB_PDE_INDEX: usize = (FB_VIRT_BASE >> 22) as usize;
+const FB_MAX_PAGES: usize = 1024;
+
+#[repr(C, align(4096))]
+struct FbPageTable([u32; 1024]);
+
+static mut FB_PT: FbPageTable = FbPageTable([0; 1024]);
+
 static mut TOTAL_KB: u32 = 0;
 static mut PAGING_ON: bool = false;
 
@@ -94,6 +114,60 @@ pub fn map_mmio(phys: u32, size: u32) -> u32 {
     MMIO_VIRT_BASE + (phys & 0xFFF)
 }
 
+/// Отображает физический диапазон в окно 0xE1000000 и возвращает виртуальный
+/// адрес, соответствующий началу диапазона (с сохранением смещения в странице).
+pub fn map_phys_window(phys: u32, size: u32) -> Option<u32> {
+    let pages = ((size as usize) + (phys as usize & 0xFFF) + PAGE_SIZE - 1) / PAGE_SIZE;
+    if pages == 0 || pages > PHYS_WINDOW_MAX_PAGES {
+        return None;
+    }
+    let phys_base = phys & !0xFFF;
+    unsafe {
+        let pt = &mut *core::ptr::addr_of_mut!(PHYS_WINDOW_PT);
+        for i in 0..pages {
+            let page_phys = phys_base.wrapping_add((i as u32) * PAGE_SIZE as u32);
+            pt.0[i] = page_phys | 0x03; // present + writable, supervisor
+        }
+        for i in pages..PHYS_WINDOW_MAX_PAGES.min(1024) {
+            pt.0[i] = 0;
+        }
+        let dir = &mut *core::ptr::addr_of_mut!(PAGE_DIR);
+        dir.0[PHYS_WINDOW_PDE_INDEX] = (pt.0.as_ptr() as u32) | 0x03;
+        for i in 0..pages {
+            let va = PHYS_WINDOW_VIRT_BASE + (i as u32) * PAGE_SIZE as u32;
+            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+        }
+    }
+    Some(PHYS_WINDOW_VIRT_BASE + (phys & 0xFFF))
+}
+
+/// Отображает линейный фреймбуфер (LFB) VBE в ядре по адресу 0xE2000000
+/// (uncached, supervisor-only). Возвращает виртуальный адрес начала LFB.
+pub fn map_framebuffer(phys: u32, size: u32) -> Option<u32> {
+    let pages = ((size as usize) + (phys as usize & 0xFFF) + PAGE_SIZE - 1) / PAGE_SIZE;
+    if pages == 0 || pages > FB_MAX_PAGES {
+        return None;
+    }
+    let phys_base = phys & !0xFFF;
+    unsafe {
+        let pt = &mut *core::ptr::addr_of_mut!(FB_PT);
+        for i in 0..pages {
+            let page_phys = phys_base.wrapping_add((i as u32) * PAGE_SIZE as u32);
+            pt.0[i] = page_phys | 0x1B; // present + writable + PWT + PCD
+        }
+        for i in pages..FB_MAX_PAGES {
+            pt.0[i] = 0;
+        }
+        let dir = &mut *core::ptr::addr_of_mut!(PAGE_DIR);
+        dir.0[FB_PDE_INDEX] = (pt.0.as_ptr() as u32) | 0x03;
+        for i in 0..pages {
+            let va = FB_VIRT_BASE + (i as u32) * PAGE_SIZE as u32;
+            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+        }
+    }
+    Some(FB_VIRT_BASE + (phys & 0xFFF))
+}
+
 pub fn paging_enabled() -> bool {
     unsafe { *core::ptr::addr_of!(PAGING_ON) }
 }
@@ -119,11 +193,15 @@ pub fn switch_page_dir(phys: u32) {
 pub fn copy_kernel_pdes(dst: &mut [u32; 1024]) {
     unsafe {
         let dir = &*core::ptr::addr_of!(PAGE_DIR);
-        for i in 0..PAGE_TABLES {
-            dst[i] = dir.0[i];
-        }
-        for i in PAGE_TABLES..1024 {
-            dst[i] = 0;
+        for i in 0..1024 {
+            // Копируем только supervisor-отображения ядра (identity map, MMIO,
+            // окно физических страниц). Пользовательские PDE создаются отдельно.
+            let pde = dir.0[i];
+            if pde & 1 != 0 && pde & 0x04 == 0 {
+                dst[i] = pde;
+            } else {
+                dst[i] = 0;
+            }
         }
     }
 }

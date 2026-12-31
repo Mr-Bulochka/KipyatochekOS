@@ -70,6 +70,42 @@ pub fn find_e1000() -> Option<PciDevice> {
     None
 }
 
+/// Ищет VGA-совместимое устройство с memory BAR0 (QEMU std VGA: 1234:1111).
+pub fn find_vga() -> Option<PciDevice> {
+    for dev in 0..32u8 {
+        for func in 0..8u8 {
+            let id = unsafe { read32(0, dev, func, 0x00) };
+            let vendor = (id & 0xFFFF) as u16;
+            let device = (id >> 16) as u16;
+            if vendor == 0xFFFF {
+                if func == 0 {
+                    break;
+                }
+                continue;
+            }
+            let class = unsafe { read32(0, dev, func, 0x08) };
+            let base_class = (class >> 24) & 0xFF;
+            if base_class == 0x03 {
+                let bar0 = unsafe { read32(0, dev, func, 0x10) };
+                if bar0 & 1 == 0 && bar0 & !0xF != 0 {
+                    unsafe {
+                        enable_bus_master(0, dev, func);
+                    }
+                    return Some(PciDevice {
+                        bus: 0,
+                        dev,
+                        func,
+                        vendor,
+                        device,
+                        bar0,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
 fn is_e1000(device: u16) -> bool {
     matches!(
         device,

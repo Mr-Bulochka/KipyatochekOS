@@ -1053,6 +1053,7 @@ fn write_new_dir_entry(
     lfn_units: &[u16],
     first_cluster: u32,
     size: u32,
+    attr: u8,
 ) -> Result<(), &'static str> {
     let lfn_count = if lfn_units.is_empty() {
         0usize
@@ -1099,7 +1100,7 @@ fn write_new_dir_entry(
     }
     let mut entry = [0u8; 32];
     entry[0..11].copy_from_slice(short_name);
-    entry[11] = ATTR_ARCHIVE;
+    entry[11] = attr;
     entry[12] = nt_flags;
     wr16(&mut entry, 20, (first_cluster >> 16) as u16);
     wr16(&mut entry, 26, (first_cluster & 0xFFFF) as u16);
@@ -1266,6 +1267,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
             &lfn_units[..lfn_len],
             new_first,
             data.len() as u32,
+            ATTR_ARCHIVE,
         )
     };
     if let Err(e) = dir_res {
@@ -1369,6 +1371,267 @@ pub fn delete_file(path: &str) -> Result<(), &'static str> {
     mark_deleted_entry(parent.first_cluster, e.entry_lba, e.entry_off)?;
     invalidate_free_cache();
     let _ = mark_fsinfo_unknown();
+    Ok(())
+}
+
+fn write_dot_entry(cluster: u32, slot: usize, name: &[u8; 11], first_cluster: u32) -> Result<(), &'static str> {
+    let mut entry = [0u8; 32];
+    entry[0..11].copy_from_slice(name);
+    entry[11] = ATTR_DIRECTORY;
+    wr16(&mut entry, 20, (first_cluster >> 16) as u16);
+    wr16(&mut entry, 26, (first_cluster & 0xFFFF) as u16);
+    wr32(&mut entry, 28, 0);
+    write_dir_slot(cluster, slot, &entry)
+}
+
+fn init_new_dir_cluster(cluster: u32, parent_cluster: u32) -> Result<(), &'static str> {
+    let f = fs();
+    let base_lba = cluster_lba(cluster)?;
+    let zero = [0u8; SECTOR];
+    for sec in 0..f.sectors_per_cluster as u32 {
+        write_abs(base_lba + sec, &zero)?;
+    }
+    let dot = *b".          ";
+    let dotdot = *b"..         ";
+    let parent = if parent_cluster == f.root_cluster {
+        0
+    } else {
+        parent_cluster
+    };
+    write_dot_entry(cluster, 0, &dot, cluster)?;
+    write_dot_entry(cluster, 1, &dotdot, parent)?;
+    Ok(())
+}
+
+/// Создаёт каталог на FAT32.
+pub fn mkdir(path: &str) -> Result<(), &'static str> {
+    let f = fs();
+    if !f.mounted {
+        return Err("not mounted");
+    }
+    let trimmed = path.trim_end_matches('/');
+    let (parent_path, name) = split_parent(trimmed)?;
+    if name == "." || name == ".." {
+        return Err("bad directory name");
+    }
+    if name.len() > 255 {
+        return Err("name too long");
+    }
+    let parent = resolve(parent_path)?;
+    if !parent.is_dir {
+        return Err("not a directory");
+    }
+    let parent_cluster = parent.first_cluster;
+    if find_in_dir(parent_cluster, name)?.is_some() {
+        return Err("file exists");
+    }
+    let (short_name, nt_flags, need_lfn) = make_short_name(parent_cluster, name)?;
+    let mut lfn_units = [0u16; 260];
+    let mut lfn_len = 0usize;
+    if need_lfn {
+        lfn_len = utf8_to_utf16(name, &mut lfn_units);
+        if lfn_len == 0 {
+            return Err("bad directory name");
+        }
+    }
+    let cluster = alloc_cluster()?;
+    let res = (|| -> Result<(), &'static str> {
+        init_new_dir_cluster(cluster, parent_cluster)?;
+        write_new_dir_entry(
+            parent_cluster,
+            &short_name,
+            nt_flags,
+            &lfn_units[..lfn_len],
+            cluster,
+            0,
+            ATTR_DIRECTORY,
+        )
+    })();
+    if let Err(e) = res {
+        let _ = free_chain(cluster);
+        return Err(e);
+    }
+    invalidate_free_cache();
+    let _ = mark_fsinfo_unknown();
+    Ok(())
+}
+
+/// Удаляет пустой каталог на FAT32.
+pub fn rmdir(path: &str) -> Result<(), &'static str> {
+    let f = fs();
+    if !f.mounted {
+        return Err("not mounted");
+    }
+    let trimmed = path.trim_end_matches('/');
+    let (parent_path, name) = split_parent(trimmed)?;
+    let parent = resolve(parent_path)?;
+    if !parent.is_dir {
+        return Err("not a directory");
+    }
+    let e = find_in_dir(parent.first_cluster, name)?.ok_or("no such directory")?;
+    if !e.is_dir {
+        return Err("not a directory");
+    }
+    if e.first_cluster == f.root_cluster || e.first_cluster == 0 {
+        return Err("cannot remove root");
+    }
+    let mut count = 0usize;
+    scan_dir(e.first_cluster, &mut |_| {
+        count += 1;
+        false
+    })?;
+    if count > 0 {
+        return Err("directory not empty");
+    }
+    free_chain(e.first_cluster)?;
+    mark_deleted_entry(parent.first_cluster, e.entry_lba, e.entry_off)?;
+    invalidate_free_cache();
+    let _ = mark_fsinfo_unknown();
+    Ok(())
+}
+
+fn dir_parent_cluster(dir_cluster: u32) -> Option<u32> {
+    let f = fs();
+    if dir_cluster == f.root_cluster {
+        return None;
+    }
+    let base = cluster_lba(dir_cluster).ok()?;
+    let mut buf = [0u8; SECTOR];
+    read_abs(base, &mut buf).ok()?;
+    let e = &buf[32..64];
+    if e[0] != b'.' || e[1] != b'.' {
+        return None;
+    }
+    let c = ((rd16(e, 20) as u32) << 16) | rd16(e, 26) as u32;
+    if c == 0 {
+        Some(f.root_cluster)
+    } else {
+        Some(c)
+    }
+}
+
+fn update_dotdot(dir_cluster: u32, new_parent_cluster: u32) -> Result<(), &'static str> {
+    let f = fs();
+    let base = cluster_lba(dir_cluster)?;
+    let mut buf = [0u8; SECTOR];
+    read_abs(base, &mut buf)?;
+    let e = &mut buf[32..64];
+    if e[0] != b'.' || e[1] != b'.' {
+        return Err("bad directory entry");
+    }
+    let parent = if new_parent_cluster == f.root_cluster {
+        0
+    } else {
+        new_parent_cluster
+    };
+    wr16(e, 20, (parent >> 16) as u16);
+    wr16(e, 26, (parent & 0xFFFF) as u16);
+    write_abs(base, &buf)
+}
+
+/// Переименовывает или перемещает файл/каталог внутри FAT32.
+pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
+    let f = fs();
+    if !f.mounted {
+        return Err("not mounted");
+    }
+    let s = src.trim_end_matches('/');
+    let (src_parent_path, src_name) = split_parent(s)?;
+    let src_parent = resolve(src_parent_path)?;
+    if !src_parent.is_dir {
+        return Err("not a directory");
+    }
+    let src_entry = find_in_dir(src_parent.first_cluster, src_name)?.ok_or("no such file")?;
+
+    let dst_trim = dst.trim_end_matches('/');
+    let mut dest_parent_cluster;
+    let mut dest_name: [u8; 256] = [0; 256];
+    let mut dest_name_len;
+    if let Ok(dst_node) = resolve(dst_trim) {
+        if dst_node.is_dir {
+            dest_parent_cluster = dst_node.first_cluster;
+            let n = src_name.len().min(255);
+            dest_name[..n].copy_from_slice(src_name.as_bytes());
+            dest_name_len = n;
+        } else {
+            let (dp, dn) = split_parent(dst_trim)?;
+            let dp_node = resolve(dp)?;
+            if !dp_node.is_dir {
+                return Err("not a directory");
+            }
+            dest_parent_cluster = dp_node.first_cluster;
+            let n = dn.len().min(255);
+            dest_name[..n].copy_from_slice(dn.as_bytes());
+            dest_name_len = n;
+        }
+    } else {
+        let (dp, dn) = split_parent(dst_trim)?;
+        let dp_node = resolve(dp)?;
+        if !dp_node.is_dir {
+            return Err("not a directory");
+        }
+        dest_parent_cluster = dp_node.first_cluster;
+        let n = dn.len().min(255);
+        dest_name[..n].copy_from_slice(dn.as_bytes());
+        dest_name_len = n;
+    }
+    let dest_name_str = unsafe { core::str::from_utf8_unchecked(&dest_name[..dest_name_len]) };
+    if dest_name_str == "." || dest_name_str == ".." || dest_name_str.is_empty() {
+        return Err("bad destination name");
+    }
+    if dest_parent_cluster == src_parent.first_cluster && dest_name_str == src_name {
+        return Ok(());
+    }
+    // Нельзя переместить каталог внутрь самого себя.
+    if src_entry.is_dir {
+        let mut cur = Some(dest_parent_cluster);
+        let mut guard = 0u32;
+        while let Some(c) = cur {
+            if c == src_entry.first_cluster {
+                return Err("cannot move directory into itself");
+            }
+            if c == f.root_cluster || guard > f.cluster_count {
+                break;
+            }
+            cur = dir_parent_cluster(c);
+            guard += 1;
+        }
+    }
+    // Если в пункте назначения уже есть запись — файл можно перезаписать.
+    if let Some(existing) = find_in_dir(dest_parent_cluster, dest_name_str)? {
+        if existing.is_dir || src_entry.is_dir {
+            return Err("file exists");
+        }
+        if existing.first_cluster != 0 {
+            free_chain(existing.first_cluster)?;
+        }
+        mark_deleted_entry(dest_parent_cluster, existing.entry_lba, existing.entry_off)?;
+    }
+    let (short_name, nt_flags, need_lfn) = make_short_name(dest_parent_cluster, dest_name_str)?;
+    let mut lfn_units = [0u16; 260];
+    let mut lfn_len = 0usize;
+    if need_lfn {
+        lfn_len = utf8_to_utf16(dest_name_str, &mut lfn_units);
+        if lfn_len == 0 {
+            return Err("bad destination name");
+        }
+    }
+    write_new_dir_entry(
+        dest_parent_cluster,
+        &short_name,
+        nt_flags,
+        &lfn_units[..lfn_len],
+        src_entry.first_cluster,
+        src_entry.size,
+        if src_entry.is_dir { ATTR_DIRECTORY } else { ATTR_ARCHIVE },
+    )?;
+    if src_entry.is_dir && dest_parent_cluster != src_parent.first_cluster {
+        let _ = update_dotdot(src_entry.first_cluster, dest_parent_cluster);
+    }
+    mark_deleted_entry(src_parent.first_cluster, src_entry.entry_lba, src_entry.entry_off)?;
+    let _ = mark_fsinfo_unknown();
+    let _ = dest_name_len;
+    dest_parent_cluster = dest_parent_cluster;
     Ok(())
 }
 

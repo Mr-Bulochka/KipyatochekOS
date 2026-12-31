@@ -17,6 +17,13 @@ const MAX_ARGS: usize = 32;
 
 static mut LINE: [u8; MAX_LINE] = [0; MAX_LINE];
 static mut LEN: usize = 0;
+static mut CURSOR: usize = 0;
+static mut HIST_POS: usize = 0;
+static mut ESC_STATE: u8 = 0;
+static mut ESC_NUM: u32 = 0;
+static mut UTF8_BUF: [u8; 4] = [0; 4];
+static mut UTF8_LEN: usize = 0;
+static mut UTF8_NEED: usize = 0;
 static mut HISTORY: [[u8; MAX_LINE]; HISTORY_LEN] = [[0; MAX_LINE]; HISTORY_LEN];
 static mut HIST_COUNT: usize = 0;
 static mut HIST_NEXT: usize = 0;
@@ -32,6 +39,7 @@ enum TokKind {
     Semi,
     And,
     Or,
+    Amp,
 }
 
 #[derive(Clone, Copy)]
@@ -55,46 +63,449 @@ pub fn run() -> ! {
             handle(c);
         }
         crate::net::poll();
+        crate::gfx::poll_ui();
         sched::yield_now();
     }
 }
 
 fn kprintln_banner() {
     crate::kprintln!();
-    crate::kprintln!("kOS experimental kernel (Rust) - milestone 7");
-    crate::kprintln!("{} commands, ring 3 user programs, fork/exec/signals, network, ATA/FAT32 disk", commands::COMMANDS.len());
+    crate::kprintln!("kOS experimental kernel (Rust) - milestone 9");
+    crate::kprintln!("{} commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics", commands::COMMANDS.len());
     crate::kprintln!("Type 'help' for commands.");
     crate::kprintln!();
 }
 
-fn handle(c: u8) {
+fn emit_cursor_left(n: usize) {
+    for _ in 0..n {
+        console::write_bytes(&[0x10]);
+    }
+}
+
+fn emit_cursor_right(n: usize) {
+    for _ in 0..n {
+        console::write_bytes(&[0x11]);
+    }
+}
+
+fn line_snapshot() -> ([u8; MAX_LINE], usize, usize) {
+    unsafe {
+        (
+            *core::ptr::addr_of!(LINE),
+            *core::ptr::addr_of!(LEN),
+            *core::ptr::addr_of!(CURSOR),
+        )
+    }
+}
+
+fn prev_boundary(pos: usize) -> usize {
+    let (line, _, _) = line_snapshot();
+    if pos == 0 {
+        return 0;
+    }
+    let mut p = pos - 1;
+    while p > 0 && line[p] & 0xC0 == 0x80 {
+        p -= 1;
+    }
+    p
+}
+
+fn next_boundary(pos: usize) -> usize {
+    let (line, len, _) = line_snapshot();
+    if pos >= len {
+        return len;
+    }
+    let mut p = pos + 1;
+    while p < len && line[p] & 0xC0 == 0x80 {
+        p += 1;
+    }
+    p
+}
+
+fn insert_bytes(bytes: &[u8]) {
     unsafe {
         let line = &mut *core::ptr::addr_of_mut!(LINE);
         let len = &mut *core::ptr::addr_of_mut!(LEN);
-        match c {
-            b'\n' | b'\r' => {
-                console::write_str("\n");
-                line[*len] = 0;
-                let text = core::str::from_utf8_unchecked(&line[..*len]);
-                execute_line(text);
-                *len = 0;
-                prompt();
-            }
-            0x08 => {
-                if *len > 0 {
-                    *len -= 1;
-                    console::write_str("\x08 \x08");
+        let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+        if bytes.is_empty() || *len + bytes.len() >= MAX_LINE - 1 {
+            return;
+        }
+        let at = *cursor;
+        let n = bytes.len();
+        let mut i = *len;
+        while i > at {
+            i -= 1;
+            line[i + n] = line[i];
+        }
+        line[at..at + n].copy_from_slice(bytes);
+        *len += n;
+        *cursor = at + n;
+        console::write_bytes(&line[at..*len]);
+        let back = *len - *cursor;
+        emit_cursor_left(back);
+    }
+}
+
+fn redraw_tail(start: usize, target: usize) {
+    let (line, len, _) = line_snapshot();
+    if start < len {
+        console::write_bytes(&line[start..len]);
+    }
+    console::write_bytes(&[b' ']);
+    let visual_end = len + 1;
+    if visual_end > target {
+        emit_cursor_left(visual_end - target);
+    }
+}
+
+fn delete_at_cursor() {
+    unsafe {
+        let line = &mut *core::ptr::addr_of_mut!(LINE);
+        let len = &mut *core::ptr::addr_of_mut!(LEN);
+        let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+        if *cursor >= *len {
+            return;
+        }
+        let end = next_boundary(*cursor);
+        let n = end - *cursor;
+        for i in end..*len {
+            line[i - n] = line[i];
+        }
+        *len -= n;
+        let at = *cursor;
+        redraw_tail(at, at);
+    }
+}
+
+fn backspace_key() {
+    unsafe {
+        let line = &mut *core::ptr::addr_of_mut!(LINE);
+        let len = &mut *core::ptr::addr_of_mut!(LEN);
+        let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+        if *cursor == 0 {
+            return;
+        }
+        let start = prev_boundary(*cursor);
+        let n = *cursor - start;
+        for i in *cursor..*len {
+            line[i - n] = line[i];
+        }
+        *len -= n;
+        *cursor = start;
+        emit_cursor_left(n);
+        redraw_tail(start, start);
+    }
+}
+
+fn clear_input_line() {
+    unsafe {
+        let len = *core::ptr::addr_of!(LEN);
+        let cursor = *core::ptr::addr_of!(CURSOR);
+        emit_cursor_left(cursor);
+        for _ in 0..len {
+            console::write_bytes(&[b' ']);
+        }
+        emit_cursor_left(len);
+        *core::ptr::addr_of_mut!(LEN) = 0;
+        *core::ptr::addr_of_mut!(CURSOR) = 0;
+    }
+}
+
+fn history_entry(idx: usize, out: &mut [u8; MAX_LINE]) -> usize {
+    unsafe {
+        let count = *core::ptr::addr_of!(HIST_COUNT);
+        if idx >= count {
+            return 0;
+        }
+        let next = *core::ptr::addr_of!(HIST_NEXT);
+        let start = if count < HISTORY_LEN { 0 } else { next };
+        let slot = (start + idx) % HISTORY_LEN;
+        let history = &*core::ptr::addr_of!(HISTORY);
+        let entry = &history[slot];
+        let n = entry.iter().position(|&b| b == 0).unwrap_or(MAX_LINE);
+        out[..n].copy_from_slice(&entry[..n]);
+        n
+    }
+}
+
+fn load_input_line(text: &[u8]) {
+    clear_input_line();
+    unsafe {
+        let line = &mut *core::ptr::addr_of_mut!(LINE);
+        let n = text.len().min(MAX_LINE - 1);
+        line[..n].copy_from_slice(&text[..n]);
+        *core::ptr::addr_of_mut!(LEN) = n;
+        *core::ptr::addr_of_mut!(CURSOR) = n;
+        console::write_bytes(&line[..n]);
+    }
+}
+
+fn history_up() {
+    unsafe {
+        let count = *core::ptr::addr_of!(HIST_COUNT);
+        let pos = &mut *core::ptr::addr_of_mut!(HIST_POS);
+        if count == 0 || *pos == 0 {
+            return;
+        }
+        *pos -= 1;
+        let mut buf = [0u8; MAX_LINE];
+        let n = history_entry(*pos, &mut buf);
+        load_input_line(&buf[..n]);
+    }
+}
+
+fn history_down() {
+    unsafe {
+        let count = *core::ptr::addr_of!(HIST_COUNT);
+        let pos = &mut *core::ptr::addr_of_mut!(HIST_POS);
+        if *pos >= count {
+            return;
+        }
+        *pos += 1;
+        if *pos >= count {
+            load_input_line(&[]);
+        } else {
+            let mut buf = [0u8; MAX_LINE];
+            let n = history_entry(*pos, &mut buf);
+            load_input_line(&buf[..n]);
+        }
+    }
+}
+
+fn function_key(n: u32) {
+    console::write_str("\n");
+    match n {
+        1 => {
+            commands::print_help(&[]);
+        }
+        2 => {
+            console::clear();
+        }
+        3 => {
+            print_history();
+        }
+        4 => {
+            sched::print_tasks();
+        }
+        5 | 12 => {
+            keyboard::toggle_layout();
+            crate::oprintln!("layout: {}", keyboard::layout_name());
+        }
+        6 => {
+            crate::job::print_jobs();
+        }
+        7 => {
+            let _ = commands::run("df", &[]);
+        }
+        8 => {
+            let _ = commands::run("mount", &[]);
+        }
+        9 => {
+            let _ = commands::run("free", &[]);
+        }
+        10 => {
+            let _ = commands::run("uptime", &[]);
+        }
+        11 => {
+            let _ = commands::run("version", &[]);
+        }
+        _ => {}
+    }
+    prompt();
+    let (line, len, cursor) = line_snapshot();
+    if len > 0 {
+        console::write_bytes(&line[..len]);
+    }
+    if len > cursor {
+        emit_cursor_left(len - cursor);
+    }
+}
+
+fn handle_normal(c: u8) {
+    if c >= 0x80 {
+        unsafe {
+            let buf = &mut *core::ptr::addr_of_mut!(UTF8_BUF);
+            let ulen = &mut *core::ptr::addr_of_mut!(UTF8_LEN);
+            let need = &mut *core::ptr::addr_of_mut!(UTF8_NEED);
+            if *ulen == 0 {
+                *need = if c & 0xE0 == 0xC0 {
+                    2
+                } else if c & 0xF0 == 0xE0 {
+                    3
+                } else if c & 0xF8 == 0xF0 {
+                    4
+                } else {
+                    0
+                };
+                if *need == 0 {
+                    return;
                 }
             }
-            0x1B => {}
-            0x20..=0x7E => {
-                if *len < MAX_LINE - 1 {
-                    line[*len] = c;
-                    *len += 1;
-                    console::write_str(core::str::from_utf8_unchecked(&[c]));
+            buf[*ulen] = c;
+            *ulen += 1;
+            if *ulen == *need {
+                let bytes = *buf;
+                let n = *ulen;
+                *ulen = 0;
+                *need = 0;
+                insert_bytes(&bytes[..n]);
+            }
+        }
+        return;
+    }
+    match c {
+        b'\n' | b'\r' => {
+            console::write_str("\n");
+            let (line, len, _) = line_snapshot();
+            let text = unsafe { core::str::from_utf8_unchecked(&line[..len]) };
+            execute_line(text);
+            unsafe {
+                *core::ptr::addr_of_mut!(LEN) = 0;
+                *core::ptr::addr_of_mut!(CURSOR) = 0;
+                *core::ptr::addr_of_mut!(HIST_POS) = *core::ptr::addr_of!(HIST_COUNT);
+                *core::ptr::addr_of_mut!(UTF8_LEN) = 0;
+                *core::ptr::addr_of_mut!(UTF8_NEED) = 0;
+            }
+            prompt();
+        }
+        0x08 | 0x7F => backspace_key(),
+        0x0C => {
+            console::clear();
+            prompt();
+            let (line, len, cursor) = line_snapshot();
+            if len > 0 {
+                console::write_bytes(&line[..len]);
+            }
+            if len > cursor {
+                emit_cursor_left(len - cursor);
+            }
+        }
+        0x15 => clear_input_line(),
+        0x09 => insert_bytes(b"    "),
+        0x20..=0x7E => insert_bytes(&[c]),
+        _ => {}
+    }
+}
+
+fn handle(c: u8) {
+    unsafe {
+        let state = &mut *core::ptr::addr_of_mut!(ESC_STATE);
+        match *state {
+            0 => {
+                if c == 0x1B {
+                    *state = 1;
+                    return;
+                }
+                handle_normal(c);
+            }
+            1 => {
+                if c == b'[' {
+                    *state = 2;
+                    *core::ptr::addr_of_mut!(ESC_NUM) = 0;
+                } else if c == b'O' {
+                    *state = 3;
+                } else {
+                    *state = 0;
                 }
             }
-            _ => {}
+            2 => {
+                let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+                let len = *core::ptr::addr_of!(LEN);
+                match c {
+                    b'A' => {
+                        history_up();
+                        *state = 0;
+                    }
+                    b'B' => {
+                        history_down();
+                        *state = 0;
+                    }
+                    b'C' => {
+                        if *cursor < len {
+                            let next = next_boundary(*cursor);
+                            emit_cursor_right(next - *cursor);
+                            *cursor = next;
+                        }
+                        *state = 0;
+                    }
+                    b'D' => {
+                        if *cursor > 0 {
+                            let prev = prev_boundary(*cursor);
+                            emit_cursor_left(*cursor - prev);
+                            *cursor = prev;
+                        }
+                        *state = 0;
+                    }
+                    b'H' => {
+                        emit_cursor_left(*cursor);
+                        *cursor = 0;
+                        *state = 0;
+                    }
+                    b'F' => {
+                        if *cursor < len {
+                            emit_cursor_right(len - *cursor);
+                            *cursor = len;
+                        }
+                        *state = 0;
+                    }
+                    b'0'..=b'9' => {
+                        let num = &mut *core::ptr::addr_of_mut!(ESC_NUM);
+                        *num = num.wrapping_mul(10).wrapping_add((c - b'0') as u32);
+                        *state = 4;
+                    }
+                    b'~' => *state = 0,
+                    _ => *state = 0,
+                }
+            }
+            3 => {
+                match c {
+                    b'P' => function_key(1),
+                    b'Q' => function_key(2),
+                    b'R' => function_key(3),
+                    b'S' => function_key(4),
+                    _ => {}
+                }
+                *state = 0;
+            }
+            4 => {
+                if c == b'~' {
+                    let num = *core::ptr::addr_of!(ESC_NUM);
+                    match num {
+                        1 | 7 => {
+                            let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+                            emit_cursor_left(*cursor);
+                            *cursor = 0;
+                        }
+                        4 | 8 => {
+                            let cursor = &mut *core::ptr::addr_of_mut!(CURSOR);
+                            let len = *core::ptr::addr_of!(LEN);
+                            if *cursor < len {
+                                emit_cursor_right(len - *cursor);
+                                *cursor = len;
+                            }
+                        }
+                        3 => delete_at_cursor(),
+                        5 => history_up(),
+                        6 => history_down(),
+                        15 => function_key(5),
+                        17 => function_key(6),
+                        18 => function_key(7),
+                        19 => function_key(8),
+                        20 => function_key(9),
+                        21 => function_key(10),
+                        23 => function_key(11),
+                        24 => function_key(12),
+                        _ => {}
+                    }
+                    *state = 0;
+                } else if c.is_ascii_digit() {
+                    let num = &mut *core::ptr::addr_of_mut!(ESC_NUM);
+                    *num = num.wrapping_mul(10).wrapping_add((c - b'0') as u32);
+                } else {
+                    *state = 0;
+                }
+            }
+            _ => *state = 0,
         }
     }
 }
@@ -266,7 +677,8 @@ fn tokenize(
                     i += 2;
                     Some(TokKind::And)
                 } else {
-                    None
+                    i += 1;
+                    Some(TokKind::Amp)
                 }
             }
             b'>' => {
@@ -308,7 +720,7 @@ fn tokenize(
                     || c == b';'
                     || c == b'>'
                     || c == b'<'
-                    || (c == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'&')
+                    || c == b'&'
                 {
                     break;
                 }
@@ -497,6 +909,14 @@ fn execute_line_depth(line: &str, depth: usize) -> i32 {
                 sep = Some((i, i + 2, b'|'));
                 break;
             }
+            if c == b'&' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+                    sep = Some((i, i + 2, b'&'));
+                } else {
+                    sep = Some((i, i + 1, b'&'));
+                }
+                break;
+            }
             i += 1;
         }
         let seg_end = sep.map(|(s, _, _)| s).unwrap_or(bytes.len());
@@ -512,7 +932,8 @@ fn execute_line_depth(line: &str, depth: usize) -> i32 {
             } else {
                 match tokenize(seg, depth) {
                     Ok((tokens, ntok)) => {
-                        status = run_pipeline(depth, &tokens[..ntok]);
+                        let bg = matches!(sep, Some((_, _, b'&')));
+                        status = run_pipeline(depth, &tokens[..ntok], bg);
                         state::set_status(status);
                     }
                     Err(e) => {
@@ -527,7 +948,7 @@ fn execute_line_depth(line: &str, depth: usize) -> i32 {
             None => break,
             Some((_, end, kind)) => {
                 match kind {
-                    b'&' => skip_next = status != 0,
+                    b'&' => skip_next = false,
                     b'|' => skip_next = status == 0,
                     _ => skip_next = false,
                 }
@@ -599,7 +1020,7 @@ fn write_redirect(path: &str, data: &[u8], append: bool) -> Result<(), &'static 
     }
 }
 
-fn run_pipeline(depth: usize, toks: &[Token]) -> i32 {
+fn run_pipeline(depth: usize, toks: &[Token], background: bool) -> i32 {
     let mut stages: [(usize, usize); MAX_STAGES] = [(0, 0); MAX_STAGES];
     let mut nstages = 0usize;
     let mut start = 0usize;
@@ -658,14 +1079,14 @@ fn run_pipeline(depth: usize, toks: &[Token]) -> i32 {
         let is_last = si + 1 == nstages;
         let slot = base + (si % 2);
         if is_last && cmd.out_file.is_none() {
-            status = execute_simple(depth, &cmd);
+            status = execute_simple(depth, &cmd, background && nstages == 1);
         } else {
             if !out::capture_start(slot) {
                 errln!("shell: capture stack full");
                 out::stdin_restore(saved_stdin);
                 return 2;
             }
-            let cmd_status = execute_simple(depth, &cmd);
+            let cmd_status = execute_simple(depth, &cmd, false);
             let (_, _, overflow) = out::capture_stop();
             if overflow {
                 errln!("shell: output truncated at {} KiB", out::SLOT_CAP / 1024);
@@ -741,7 +1162,7 @@ fn append_quoted(buf: &mut [u8], len: &mut usize, arg: &str) -> bool {
     true
 }
 
-fn execute_simple(depth: usize, cmd: &SimpleCmd) -> i32 {
+fn execute_simple(depth: usize, cmd: &SimpleCmd, background: bool) -> i32 {
     if cmd.argc == 0 {
         return 0;
     }
@@ -774,6 +1195,23 @@ fn execute_simple(depth: usize, cmd: &SimpleCmd) -> i32 {
         }
         let line = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
         return execute_line_depth(line, depth + 1);
+    }
+    if name == "run" || name == "exec" {
+        let status = crate::user::cmd_run_with_bg(&cmd.args[1..cmd.argc], background);
+        state::set_status(status);
+        return status;
+    }
+    if commands::find(name).is_none() {
+        // Не встроенная команда: ищем исполняемый файл в PATH.
+        let mut probe = [0u8; 160];
+        if crate::user::resolve_shell_program(name, &mut probe).is_some() {
+            let status = crate::user::cmd_run_with_bg(&cmd.args[..cmd.argc], background);
+            state::set_status(status);
+            return status;
+        }
+        errln!("{}: command not found", name);
+        state::set_status(127);
+        return 127;
     }
     let status = commands::run(name, &cmd.args[1..cmd.argc]);
     state::set_status(status);

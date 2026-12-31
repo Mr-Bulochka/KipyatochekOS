@@ -1,0 +1,55 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> run -b spin
+run: started spin as pid 3 [job 1]
+> spin: pid=3, busy loop in ring 3 (timer preemption keeps shell alive)
+jobs
+[1] 3 Running  spin
+> kill -STOP 3
+kill: sent SIGSTOP to pid 3
+> jobs
+[1] 3 Stopped (signal 19)  spin
+> bg 1
+[1] spin &
+> jobs
+[1] 3 Running  spin
+> fg 1
+^C
+fg: spin killed by signal 2 (status 0x0002)
+> jobs
+no jobs
+> spin &
+run: started spin as pid 4 [job 1]
+> spin: pid=4, busy loop in ring 3 (timer preemption keeps shell alive)
+jobs
+[1] 4 Running  spin
+> run groupdemo
+groupdemo: parent pid=5 pgid=5
+groupdemo: parent sleeping (Ctrl+C kills the whole group)
+groupdemo: child pid=6 pgid=5 sleeping
+^C
+run: user exited with code 130
+> jobs
+[1] 4 Running  spin
+> ps
+PID  NAME     TYPE   STATE    SWITCHES PGID EXIT
+0    shell    kernel running  727      0    -
+1    idle     kernel ready    757      0    -
+2    demo     kernel ready    757      0    -
+3    spin     user   zombie   74       3    130
+4    spin     user   ready    76       4    -
+5    user     user   zombie   2        5    130
+6    user     user   zombie   2        5    130
+demo task counter: 757
+> 

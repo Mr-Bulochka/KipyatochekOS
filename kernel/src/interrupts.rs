@@ -372,17 +372,26 @@ pub extern "C" fn irq_handler(frame: *mut TrapFrame) {
     match irq {
         0 => pit::on_tick(),
         1 => keyboard::on_irq(),
+        12 => crate::mouse::on_irq(),
         _ => {}
     }
-    // Вытеснение пользовательских задач по таймеру (квант 50 мс).
-    let preempt = irq == 0 && crate::sched::should_preempt();
+    // Вытеснение по таймеру (квант 50 мс) для всех задач, включая ядро.
+    let preempt = irq == 0 && crate::sched::on_tick();
     pic::send_eoi(irq as u8);
     if preempt {
+        crate::sched::yield_now();
+    }
+    // Если текущий процесс только что остановлен (Ctrl+Z/kill -STOP), уходим
+    // в планировщик уже после EOI, чтобы не потерять прерывания клавиатуры.
+    if crate::sched::current_task_stopped() {
         crate::sched::yield_now();
     }
     // Перед возвратом в ring 3 доставляем отложенные сигналы.
     if cs & 3 == 3 {
         crate::user::deliver_signals(frame);
+    }
+    if crate::sched::current_task_stopped() {
+        crate::sched::yield_now();
     }
 }
 
@@ -390,8 +399,14 @@ pub extern "C" fn irq_handler(frame: *mut TrapFrame) {
 #[no_mangle]
 pub extern "C" fn syscall_handler(frame: *mut TrapFrame) {
     crate::user::syscall_dispatch(frame);
+    if crate::sched::current_task_stopped() {
+        crate::sched::yield_now();
+    }
     let cs = unsafe { (*frame).cs };
     if cs & 3 == 3 {
         crate::user::deliver_signals(frame);
+    }
+    if crate::sched::current_task_stopped() {
+        crate::sched::yield_now();
     }
 }

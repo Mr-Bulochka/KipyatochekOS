@@ -64,7 +64,7 @@ pub fn init() {
         ("USER", "root"),
         ("HOME", "/"),
         ("HOSTNAME", "kos"),
-        ("PATH", "/"),
+        ("PATH", "/bin:/"),
         ("SHELL", "/bin/kos-sh"),
         ("PWD", "/"),
         ("OLDPWD", "/"),

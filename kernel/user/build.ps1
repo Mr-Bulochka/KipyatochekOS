@@ -48,7 +48,7 @@ try {
 
 $binDir = Join-Path $me 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-foreach ($name in @('hello', 'echo', 'counter', 'bad', 'spin', 'forkdemo', 'sigtest', 'execdemo')) {
+foreach ($name in @('hello', 'echo', 'counter', 'bad', 'spin', 'forkdemo', 'sigtest', 'execdemo', 'heapdemo', 'pipedemo', 'sigchld', 'showargs', 'groupdemo')) {
     $src = Join-Path $me "target\i686-unknown-none\release\$name"
     if (-not (Test-Path $src)) {
         Write-Host "User program not found: $src" -ForegroundColor Red

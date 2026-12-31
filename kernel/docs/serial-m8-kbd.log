@@ -1,0 +1,54 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> layout
+keyboard layout: en (caps lock off)
+> echo 
+layout: ru
+> echo привет
+layout: en
+> echo привет ok
+привет ok
+> echo HELLO
+HELLO
+> echo abcXbc
+aXbc
+> echo aXbc
+aXbc
+> 
+PID  NAME     TYPE   STATE    SWITCHES PGID EXIT
+0    shell    kernel running  1362     0    -
+1    idle     kernel ready    1362     0    -
+2    demo     kernel ready    1362     0    -
+demo task counter: 1362
+> 
+no jobs
+> 
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K    132K   1914K    6%  /
+entries: 22/64 (files 18, dirs 4), file data: 135345 bytes
+> 
+ramfs on / type ramfs (rw, 64 entries, 2048 KiB heap)
+fat32: no disk attached
+> 
+              total        used        free
+RAM (MiB)       511           -           -
+Heap (KiB)     2048         132        1914
+Ramfs         22 entries, 135345 bytes data
+> 
+uptime: 16.10 s (1610 ticks at 100 Hz)
+> 
+kOS kernel 0.8 (milestone 8)
+> 
+layout: ru
+> привет

@@ -86,7 +86,8 @@ pub fn ls(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for pi in 0..npaths {
-        let path = paths[pi];
+        let mut abs_buf = [0u8; 160];
+        let path = crate::vfs::abs_path(paths[pi], &mut abs_buf);
         if crate::vfs::is_disk_path(path) {
             if npaths > 1 {
                 if pi > 0 {
@@ -157,9 +158,7 @@ pub fn ls(args: &[&str]) -> i32 {
 }
 
 fn update_pwd() {
-    let mut buf = [0u8; 256];
-    let p = ramfs::cwd_path(&mut buf);
-    let _ = state::set("PWD", p);
+    let _ = state::set("PWD", crate::vfs::shell_cwd());
 }
 
 pub fn cd(args: &[&str]) -> i32 {
@@ -180,26 +179,32 @@ pub fn cd(args: &[&str]) -> i32 {
     } else {
         args[0]
     };
-    let mut old_buf = [0u8; 256];
-    let old_len = ramfs::cwd_path(&mut old_buf).len();
-    let old_copy = old_buf;
-    match ramfs::cd(target) {
-        Ok(()) => {
-            let old = unsafe { core::str::from_utf8_unchecked(&old_copy[..old_len]) };
-            let _ = state::set("OLDPWD", old);
-            update_pwd();
-            0
-        }
-        Err(e) => {
-            errln!("cd: {}: {}", target, e);
-            1
-        }
+    let old = crate::vfs::shell_cwd();
+    let mut old_buf = [0u8; 160];
+    let old_len = old.len().min(old_buf.len());
+    old_buf[..old_len].copy_from_slice(&old.as_bytes()[..old_len]);
+    let mut abs_buf = [0u8; 160];
+    let abs = crate::vfs::abs_path(target, &mut abs_buf);
+    if !crate::vfs::is_dir(abs) {
+        errln!("cd: {}: no such directory", target);
+        return 1;
     }
+    let mut canon = [0u8; 160];
+    let n = abs.len();
+    canon[..n].copy_from_slice(abs.as_bytes());
+    let canon_str = unsafe { core::str::from_utf8_unchecked(&canon[..n]) };
+    if !crate::vfs::is_disk_path(canon_str) {
+        let _ = ramfs::cd(canon_str);
+    }
+    crate::vfs::set_shell_cwd(canon_str);
+    let old = unsafe { core::str::from_utf8_unchecked(&old_buf[..old_len]) };
+    let _ = state::set("OLDPWD", old);
+    update_pwd();
+    0
 }
 
 pub fn pwd(_args: &[&str]) -> i32 {
-    let mut buf = [0u8; 256];
-    oprintln!("{}", ramfs::cwd_path(&mut buf));
+    oprintln!("{}", crate::vfs::shell_cwd());
     0
 }
 
@@ -213,10 +218,18 @@ pub fn mkdir(args: &[&str]) -> i32 {
             continue;
         }
         any = true;
-        let res = if parents {
-            ramfs::mkdir_p(a)
+        let mut abs_buf = [0u8; 160];
+        let abs = crate::vfs::abs_path(a, &mut abs_buf);
+        let res: Result<(), &'static str> = if crate::vfs::is_disk_path(abs) {
+            if parents {
+                crate::vfs::mkdir_p(abs)
+            } else {
+                crate::vfs::mkdir(abs)
+            }
+        } else if parents {
+            ramfs::mkdir_p(abs)
         } else {
-            ramfs::mkdir(a)
+            ramfs::mkdir(abs)
         };
         if let Err(e) = res {
             errln!("mkdir: {}: {}", a, e);
@@ -237,7 +250,14 @@ pub fn rmdir(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for &a in args {
-        if let Err(e) = ramfs::rmdir(a) {
+        let mut abs_buf = [0u8; 160];
+        let abs = crate::vfs::abs_path(a, &mut abs_buf);
+        let res: Result<(), &'static str> = if crate::vfs::is_disk_path(abs) {
+            crate::vfs::rmdir(abs)
+        } else {
+            ramfs::rmdir(abs)
+        };
+        if let Err(e) = res {
             errln!("rmdir: {}: {}", a, e);
             status = 1;
         }
@@ -265,8 +285,10 @@ pub fn rm(args: &[&str]) -> i32 {
             continue;
         }
         any = true;
-        if crate::vfs::is_disk_path(a) {
-            if !crate::vfs::exists(a) {
+        let mut abs_buf = [0u8; 160];
+        let abs = crate::vfs::abs_path(a, &mut abs_buf);
+        if crate::vfs::is_disk_path(abs) {
+            if !crate::vfs::exists(abs) {
                 if force {
                     continue;
                 }
@@ -274,18 +296,22 @@ pub fn rm(args: &[&str]) -> i32 {
                 status = 1;
                 continue;
             }
-            if crate::vfs::is_dir(a) {
-                errln!("rm: {}: is a directory (directory removal is not supported on disk)", a);
-                status = 1;
+            if crate::vfs::is_dir(abs) {
+                if recursive {
+                    let _ = crate::vfs::rmdir(abs);
+                } else {
+                    errln!("rm: {}: is a directory (use rmdir or rm -r)", a);
+                    status = 1;
+                }
                 continue;
             }
-            if let Err(e) = crate::vfs::remove_file(a) {
+            if let Err(e) = crate::vfs::remove_file(abs) {
                 errln!("rm: {}: {}", a, e);
                 status = 1;
             }
             continue;
         }
-        match ramfs::remove_path(a, recursive) {
+        match ramfs::remove_path(abs, recursive) {
             Ok(()) => {}
             Err(e) => {
                 if force && e == "no such file" {
@@ -322,7 +348,11 @@ pub fn cp(args: &[&str]) -> i32 {
     let dst = files[n - 1];
     let mut status = 0;
     for &src in &files[..n - 1] {
-        if crate::vfs::is_disk_path(src) || crate::vfs::is_disk_path(dst) {
+        let mut s_abs_buf = [0u8; 160];
+        let mut d_abs_buf = [0u8; 160];
+        let s_abs = crate::vfs::abs_path(src, &mut s_abs_buf);
+        let d_abs = crate::vfs::abs_path(dst, &mut d_abs_buf);
+        if crate::vfs::is_disk_path(s_abs) || crate::vfs::is_disk_path(d_abs) {
             if crate::vfs::is_dir(src) {
                 errln!("cp: {}: is a directory (directory copy to/from disk is not supported)", src);
                 status = 1;
@@ -384,11 +414,16 @@ pub fn mv(args: &[&str]) -> i32 {
         errln!("usage: mv <src>... <dst>");
         return 2;
     }
-    let dst = args[args.len() - 1];
+    let dst_raw = args[args.len() - 1];
     let mut status = 0;
     for &src in &args[..args.len() - 1] {
-        if let Err(e) = ramfs::rename(src, dst) {
-            errln!("mv: {} -> {}: {}", src, dst, e);
+        let mut src_buf = [0u8; 160];
+        let mut dst_buf = [0u8; 160];
+        let s_abs = crate::vfs::abs_path(src, &mut src_buf);
+        let d_abs = crate::vfs::abs_path(dst_raw, &mut dst_buf);
+        let res: Result<(), &'static str> = crate::vfs::rename(s_abs, d_abs);
+        if let Err(e) = res {
+            errln!("mv: {} -> {}: {}", src, dst_raw, e);
             status = 1;
         }
     }
@@ -417,14 +452,16 @@ pub fn stat(args: &[&str]) -> i32 {
     }
     let mut status = 0;
     for &a in args {
-        if crate::vfs::is_disk_path(a) {
-            let st = crate::cmd_disk::stat_disk(a);
+        let mut abs_buf = [0u8; 160];
+        let abs = crate::vfs::abs_path(a, &mut abs_buf);
+        if crate::vfs::is_disk_path(abs) {
+            let st = crate::cmd_disk::stat_disk(abs);
             if st != 0 {
                 status = st;
             }
             continue;
         }
-        let idx = match ramfs::resolve(a) {
+        let idx = match ramfs::resolve(abs) {
             Some(i) => i,
             None => {
                 errln!("stat: {}: no such file or directory", a);
@@ -1221,16 +1258,14 @@ pub fn realpath(args: &[&str]) -> i32 {
         errln!("usage: realpath <path>");
         return 2;
     }
-    match ramfs::resolve(args[0]) {
-        Some(idx) => {
-            let mut buf = [0u8; 256];
-            oprintln!("{}", ramfs::path_of(idx, &mut buf));
-            0
-        }
-        None => {
-            errln!("realpath: {}: no such file or directory", args[0]);
-            1
-        }
+    let mut buf = [0u8; 160];
+    let abs = crate::vfs::abs_path(args[0], &mut buf);
+    if crate::vfs::exists(abs) {
+        oprintln!("{}", abs);
+        0
+    } else {
+        errln!("realpath: {}: no such file or directory", args[0]);
+        1
     }
 }
 
@@ -1326,12 +1361,24 @@ pub fn pushd(args: &[&str]) -> i32 {
         errln!("usage: pushd <dir>");
         return 2;
     }
-    let mut old_buf = [0u8; 256];
-    let old_len = ramfs::cwd_path(&mut old_buf).len();
-    let old_copy = old_buf;
-    match ramfs::push_dir(args[0]) {
+    let mut abs_buf = [0u8; 160];
+    let abs = crate::vfs::abs_path(args[0], &mut abs_buf);
+    if crate::vfs::is_disk_path(abs) {
+        errln!("pushd: {}: directory stack supports ramfs only", args[0]);
+        return 1;
+    }
+    let mut canon = [0u8; 160];
+    let n = abs.len();
+    canon[..n].copy_from_slice(abs.as_bytes());
+    let canon_str = unsafe { core::str::from_utf8_unchecked(&canon[..n]) };
+    let old = crate::vfs::shell_cwd();
+    let mut old_buf = [0u8; 160];
+    let old_len = old.len().min(old_buf.len());
+    old_buf[..old_len].copy_from_slice(&old.as_bytes()[..old_len]);
+    match ramfs::push_dir(canon_str) {
         Ok(()) => {
-            let old = unsafe { core::str::from_utf8_unchecked(&old_copy[..old_len]) };
+            crate::vfs::set_shell_cwd(canon_str);
+            let old = unsafe { core::str::from_utf8_unchecked(&old_buf[..old_len]) };
             let _ = state::set("OLDPWD", old);
             update_pwd();
             pwd(&[])
@@ -1344,12 +1391,20 @@ pub fn pushd(args: &[&str]) -> i32 {
 }
 
 pub fn popd(_args: &[&str]) -> i32 {
-    let mut old_buf = [0u8; 256];
-    let old_len = ramfs::cwd_path(&mut old_buf).len();
-    let old_copy = old_buf;
+    let old = crate::vfs::shell_cwd();
+    let mut old_buf = [0u8; 160];
+    let old_len = old.len().min(old_buf.len());
+    old_buf[..old_len].copy_from_slice(&old.as_bytes()[..old_len]);
     match ramfs::pop_dir() {
         Ok(()) => {
-            let old = unsafe { core::str::from_utf8_unchecked(&old_copy[..old_len]) };
+            let mut path_buf = [0u8; 256];
+            let p = ramfs::cwd_path(&mut path_buf);
+            let mut canon = [0u8; 160];
+            let n = p.len().min(canon.len());
+            canon[..n].copy_from_slice(&p.as_bytes()[..n]);
+            let canon_str = unsafe { core::str::from_utf8_unchecked(&canon[..n]) };
+            crate::vfs::set_shell_cwd(canon_str);
+            let old = unsafe { core::str::from_utf8_unchecked(&old_buf[..old_len]) };
             let _ = state::set("OLDPWD", old);
             update_pwd();
             pwd(&[])
@@ -1362,8 +1417,7 @@ pub fn popd(_args: &[&str]) -> i32 {
 }
 
 pub fn dirs(_args: &[&str]) -> i32 {
-    let mut buf = [0u8; 256];
-    oprint!("{}", ramfs::cwd_path(&mut buf));
+    oprint!("{}", crate::vfs::shell_cwd());
     let len = ramfs::stack_len();
     for i in (0..len).rev() {
         let mut b = [0u8; 256];

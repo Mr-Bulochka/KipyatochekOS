@@ -39,6 +39,19 @@ pub fn remap() {
     }
 }
 
+/// Разрешает линию IRQ (снимает бит маски) в ведущем/ведомом PIC.
+pub fn unmask(irq: u8) {
+    unsafe {
+        if irq < 8 {
+            let m = inb(PIC1_DATA);
+            outb(PIC1_DATA, m & !(1u8 << irq));
+        } else if irq < 16 {
+            let m = inb(PIC2_DATA);
+            outb(PIC2_DATA, m & !(1u8 << (irq - 8)));
+        }
+    }
+}
+
 /// Сообщает контроллеру об окончании обработки прерывания.
 pub fn send_eoi(irq: u8) {
     unsafe {

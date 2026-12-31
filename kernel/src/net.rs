@@ -4,13 +4,43 @@
 use crate::e1000;
 use crate::pci::PciDevice;
 
-pub const OUR_IP: [u8; 4] = [10, 0, 2, 15];
-pub const NETMASK: [u8; 4] = [255, 255, 255, 0];
-pub const GATEWAY: [u8; 4] = [10, 0, 2, 2];
+static mut CFG_IP: [u8; 4] = [10, 0, 2, 15];
+static mut CFG_MASK: [u8; 4] = [255, 255, 255, 0];
+static mut CFG_GW: [u8; 4] = [10, 0, 2, 2];
+static mut CFG_DNS: [u8; 4] = [10, 0, 2, 3];
+
+pub fn our_ip() -> [u8; 4] {
+    unsafe { *core::ptr::addr_of!(CFG_IP) }
+}
+pub fn netmask() -> [u8; 4] {
+    unsafe { *core::ptr::addr_of!(CFG_MASK) }
+}
+pub fn gateway() -> [u8; 4] {
+    unsafe { *core::ptr::addr_of!(CFG_GW) }
+}
+pub fn dns_server() -> [u8; 4] {
+    unsafe { *core::ptr::addr_of!(CFG_DNS) }
+}
+pub fn set_dns_server(ip: [u8; 4]) {
+    unsafe {
+        *core::ptr::addr_of_mut!(CFG_DNS) = ip;
+    }
+}
+pub fn set_ip_config(ip: [u8; 4], mask: [u8; 4], gw: [u8; 4], dns: [u8; 4]) {
+    unsafe {
+        *core::ptr::addr_of_mut!(CFG_IP) = ip;
+        *core::ptr::addr_of_mut!(CFG_MASK) = mask;
+        *core::ptr::addr_of_mut!(CFG_GW) = gw;
+        *core::ptr::addr_of_mut!(CFG_DNS) = dns;
+    }
+}
 
 const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
 const IP_PROTO_ICMP: u8 = 1;
+const IP_PROTO_TCP: u8 = 6;
+const IP_PROTO_UDP: u8 = 17;
+const UDP_CMD_PORT: u16 = 4444;
 const ARP_TABLE_SIZE: usize = 16;
 const FRAME_BUF_SIZE: usize = 2048;
 const PING_ID: u16 = 0x4B4F;
@@ -49,6 +79,11 @@ static mut ICMP_RX_REQUESTS: u32 = 0;
 static mut ICMP_RX_REPLIES: u32 = 0;
 static mut ICMP_TX_REQUESTS: u32 = 0;
 static mut ICMP_TX_REPLIES: u32 = 0;
+static mut UDP_RX: u32 = 0;
+static mut UDP_TX: u32 = 0;
+static mut UDP_REPLY_LEN: usize = 0;
+static mut UDP_REPLY_GOT: bool = false;
+static mut UDP_REPLY_BUF: [u8; 1472] = [0; 1472];
 
 static mut PING_WAIT: bool = false;
 static mut PING_GOT: bool = false;
@@ -93,6 +128,29 @@ pub fn init() -> bool {
     }
     unsafe {
         INITIALIZED = true;
+    }
+    // DHCP-клиент при загрузке: если сервер не ответил, остаётся статический адрес.
+    match crate::dhcp::run(3000) {
+        Ok(l) => {
+            crate::kprintln!(
+                "net: dhcp bound {}.{}.{}.{} mask {}.{}.{}.{} gw {}.{}.{}.{} dns {}.{}.{}.{} lease {}s",
+                l.ip[0], l.ip[1], l.ip[2], l.ip[3],
+                l.mask[0], l.mask[1], l.mask[2], l.mask[3],
+                l.gw[0], l.gw[1], l.gw[2], l.gw[3],
+                l.dns[0], l.dns[1], l.dns[2], l.dns[3],
+                l.lease_secs
+            );
+        }
+        Err(e) => {
+            let ip = our_ip();
+            let gw = gateway();
+            crate::kprintln!(
+                "net: dhcp failed ({}), using static {}.{}.{}.{} gw {}.{}.{}.{}",
+                e,
+                ip[0], ip[1], ip[2], ip[3],
+                gw[0], gw[1], gw[2], gw[3]
+            );
+        }
     }
     true
 }
@@ -262,7 +320,7 @@ fn handle_arp(pkt: &[u8]) {
         unsafe {
             ARP_RX_REQUESTS = ARP_RX_REQUESTS.wrapping_add(1);
         }
-        if tpa == OUR_IP {
+        if tpa == our_ip() {
             send_arp_reply(sha, spa);
         }
     } else if oper == 2 {
@@ -281,7 +339,7 @@ fn send_arp_request(target_ip: [u8; 4]) {
     put_be16(&mut pkt, 6, 1);
     let mac = e1000::mac();
     pkt[8..14].copy_from_slice(&mac);
-    pkt[14..18].copy_from_slice(&OUR_IP);
+    pkt[14..18].copy_from_slice(&our_ip());
     pkt[24..28].copy_from_slice(&target_ip);
     if send_eth([0xFF; 6], ETHERTYPE_ARP, &pkt) {
         unsafe {
@@ -299,7 +357,7 @@ fn send_arp_reply(dst_mac: [u8; 6], dst_ip: [u8; 4]) {
     put_be16(&mut pkt, 6, 2);
     let mac = e1000::mac();
     pkt[8..14].copy_from_slice(&mac);
-    pkt[14..18].copy_from_slice(&OUR_IP);
+    pkt[14..18].copy_from_slice(&our_ip());
     pkt[18..24].copy_from_slice(&dst_mac);
     pkt[24..28].copy_from_slice(&dst_ip);
     if send_eth(dst_mac, ETHERTYPE_ARP, &pkt) {
@@ -362,13 +420,197 @@ fn handle_ipv4(eth_src: [u8; 6], pkt: &[u8]) {
     unsafe {
         IP_RX = IP_RX.wrapping_add(1);
     }
-    if dst != OUR_IP && dst != [255, 255, 255, 255] {
+    let payload = &pkt[ihl..total_len];
+    let dhcp_udp = proto == IP_PROTO_UDP
+        && payload.len() >= 8
+        && (be16(payload, 2) == 68 || be16(payload, 2) == 67);
+    let for_us = dst == our_ip()
+        || dst == [255, 255, 255, 255]
+        || dst == [0, 0, 0, 0]
+        || dhcp_udp;
+    if !for_us {
         return;
     }
-    let payload = &pkt[ihl..total_len];
-    if proto == IP_PROTO_ICMP {
-        handle_icmp(eth_src, src, ttl, payload);
+    match proto {
+        IP_PROTO_ICMP => handle_icmp(eth_src, src, ttl, payload),
+        IP_PROTO_UDP => handle_udp(src, dst, payload),
+        IP_PROTO_TCP => crate::tcp::handle(src, payload),
+        _ => {}
     }
+}
+
+fn handle_udp(src_ip: [u8; 4], dst_ip: [u8; 4], pkt: &[u8]) {
+    if pkt.len() < 8 {
+        return;
+    }
+    let _src_port = be16(pkt, 0);
+    let dst_port = be16(pkt, 2);
+    let ulen = be16(pkt, 4) as usize;
+    if ulen < 8 || ulen > pkt.len() {
+        return;
+    }
+    let udp = &pkt[..ulen];
+    if be16(udp, 6) != 0 && udp_checksum(src_ip, dst_ip, udp) != 0 {
+        return;
+    }
+    unsafe {
+        UDP_RX = UDP_RX.wrapping_add(1);
+    }
+    let data = &udp[8..ulen];
+    if dst_port == 68 {
+        crate::dhcp::on_udp(src_ip, data);
+    } else if dst_port == crate::dns::DNS_PORT {
+        crate::dns::on_udp(data);
+    } else if dst_port == UDP_CMD_PORT {
+        unsafe {
+            let buf = &mut *core::ptr::addr_of_mut!(UDP_REPLY_BUF);
+            let n = data.len().min(buf.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            *core::ptr::addr_of_mut!(UDP_REPLY_LEN) = n;
+            *core::ptr::addr_of_mut!(UDP_REPLY_GOT) = true;
+        }
+    }
+}
+
+fn udp_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], udp: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    sum += ((src_ip[0] as u32) << 8) | src_ip[1] as u32;
+    sum += ((src_ip[2] as u32) << 8) | src_ip[3] as u32;
+    sum += ((dst_ip[0] as u32) << 8) | dst_ip[1] as u32;
+    sum += ((dst_ip[2] as u32) << 8) | dst_ip[3] as u32;
+    sum += 17u32;
+    sum += udp.len() as u32;
+    let mut i = 0usize;
+    while i + 1 < udp.len() {
+        sum += ((udp[i] as u32) << 8) | udp[i + 1] as u32;
+        i += 2;
+    }
+    if i < udp.len() {
+        sum += (udp[i] as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn build_udp(src_ip: [u8; 4], src_port: u16, dst_ip: [u8; 4], dst_port: u16, data: &[u8]) -> Option<([u8; 1500], usize)> {
+    let total = 8 + data.len();
+    if total > 1500 {
+        return None;
+    }
+    let mut pkt = [0u8; 1500];
+    put_be16(&mut pkt, 0, src_port);
+    put_be16(&mut pkt, 2, dst_port);
+    put_be16(&mut pkt, 4, total as u16);
+    pkt[8..8 + data.len()].copy_from_slice(data);
+    let csum = udp_checksum(src_ip, dst_ip, &pkt[..total]);
+    let csum = if csum == 0 { 0xFFFF } else { csum };
+    put_be16(&mut pkt, 6, csum);
+    Some((pkt, total))
+}
+
+/// Отправляет UDP-датаграмму от our_ip через маршрутизацию/ARP.
+pub fn udp_send(src_port: u16, dst_ip: [u8; 4], dst_port: u16, data: &[u8]) -> bool {
+    if !is_initialized() {
+        return false;
+    }
+    let src_ip = our_ip();
+    let (pkt, total) = match build_udp(src_ip, src_port, dst_ip, dst_port, data) {
+        Some(v) => v,
+        None => return false,
+    };
+    if send_ip_segment(dst_ip, IP_PROTO_UDP, &pkt[..total]) {
+        unsafe {
+            UDP_TX = UDP_TX.wrapping_add(1);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Отправляет UDP с произвольного адреса (для DHCP: 0.0.0.0 -> broadcast).
+pub fn udp_send_raw(
+    src_ip: [u8; 4],
+    src_port: u16,
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    data: &[u8],
+    broadcast: bool,
+) -> bool {
+    if !is_initialized() {
+        return false;
+    }
+    let (pkt, total) = match build_udp(src_ip, src_port, dst_ip, dst_port, data) {
+        Some(v) => v,
+        None => return false,
+    };
+    let ok = if broadcast {
+        send_ipv4_from(src_ip, dst_ip, [0xFF; 6], IP_PROTO_UDP, &pkt[..total])
+    } else {
+        send_ipv4_from_route(src_ip, dst_ip, IP_PROTO_UDP, &pkt[..total])
+    };
+    if ok {
+        unsafe {
+            UDP_TX = UDP_TX.wrapping_add(1);
+        }
+    }
+    ok
+}
+
+/// Отправляет UDP на порт UDP_CMD_PORT и ждёт ответа (для команды udp).
+pub fn udp_request(
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    data: &[u8],
+    out: &mut [u8],
+    timeout_ms: u32,
+) -> Result<usize, &'static str> {
+    if !is_initialized() {
+        return Err("no network interface");
+    }
+    unsafe {
+        *core::ptr::addr_of_mut!(UDP_REPLY_GOT) = false;
+        *core::ptr::addr_of_mut!(UDP_REPLY_LEN) = 0;
+    }
+    if !udp_send(UDP_CMD_PORT, dst_ip, dst_port, data) {
+        return Err("ARP/send failed");
+    }
+    let start = crate::pit::ticks();
+    let need = (timeout_ms + 9) / 10;
+    loop {
+        poll();
+        let got = unsafe { *core::ptr::addr_of!(UDP_REPLY_GOT) };
+        if got {
+            let n = unsafe { *core::ptr::addr_of!(UDP_REPLY_LEN) };
+            let n = n.min(out.len());
+            let buf = unsafe { &*core::ptr::addr_of!(UDP_REPLY_BUF) };
+            out[..n].copy_from_slice(&buf[..n]);
+            return Ok(n);
+        }
+        if crate::pit::ticks().wrapping_sub(start) >= need {
+            return Err("udp timeout");
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Отправляет IPv4-сегмент по маршруту (локальная подсеть или шлюз).
+pub fn send_ip_segment(dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
+    send_ipv4_from_route(our_ip(), dst_ip, proto, payload)
+}
+
+fn send_ipv4_from_route(src_ip: [u8; 4], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> bool {
+    if dst_ip == [255, 255, 255, 255] {
+        return send_ipv4_from(src_ip, dst_ip, [0xFF; 6], proto, payload);
+    }
+    let next_hop = if same_subnet(dst_ip) { dst_ip } else { gateway() };
+    let dst_mac = match arp_resolve(next_hop, 1000) {
+        Some(m) => m,
+        None => return false,
+    };
+    send_ipv4_from(src_ip, dst_ip, dst_mac, proto, payload)
 }
 
 fn handle_icmp(eth_src: [u8; 6], src_ip: [u8; 4], ttl: u8, pkt: &[u8]) {
@@ -417,7 +659,13 @@ fn handle_icmp(eth_src: [u8; 6], src_ip: [u8; 4], ttl: u8, pkt: &[u8]) {
     }
 }
 
-fn send_ipv4(dst_ip: [u8; 4], dst_mac: [u8; 6], proto: u8, payload: &[u8]) -> bool {
+fn send_ipv4_from(
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    dst_mac: [u8; 6],
+    proto: u8,
+    payload: &[u8],
+) -> bool {
     let total = 20 + payload.len();
     if total > 1500 {
         return false;
@@ -435,7 +683,7 @@ fn send_ipv4(dst_ip: [u8; 4], dst_mac: [u8; 6], proto: u8, payload: &[u8]) -> bo
         pkt[9] = proto;
         pkt[10] = 0;
         pkt[11] = 0;
-        pkt[12..16].copy_from_slice(&OUR_IP);
+        pkt[12..16].copy_from_slice(&src_ip);
         pkt[16..20].copy_from_slice(&dst_ip);
         let csum = checksum(&pkt[..20]);
         put_be16(pkt, 10, csum);
@@ -448,9 +696,15 @@ fn send_ipv4(dst_ip: [u8; 4], dst_mac: [u8; 6], proto: u8, payload: &[u8]) -> bo
     }
 }
 
+fn send_ipv4(dst_ip: [u8; 4], dst_mac: [u8; 6], proto: u8, payload: &[u8]) -> bool {
+    send_ipv4_from(our_ip(), dst_ip, dst_mac, proto, payload)
+}
+
 fn same_subnet(ip: [u8; 4]) -> bool {
+    let mask = netmask();
+    let ours = our_ip();
     for i in 0..4 {
-        if (ip[i] & NETMASK[i]) != (OUR_IP[i] & NETMASK[i]) {
+        if (ip[i] & mask[i]) != (ours[i] & mask[i]) {
             return false;
         }
     }
@@ -488,7 +742,7 @@ pub fn ping(target: [u8; 4], count: usize) -> i32 {
         return 1;
     }
     let count = count.clamp(1, 20);
-    let next_hop = if same_subnet(target) { target } else { GATEWAY };
+    let next_hop = if same_subnet(target) { target } else { gateway() };
     let dst_mac = match arp_resolve(next_hop, 1000) {
         Some(mac) => mac,
         None => {
@@ -624,6 +878,8 @@ pub struct NetStats {
     pub icmp_rx_replies: u32,
     pub icmp_tx_requests: u32,
     pub icmp_tx_replies: u32,
+    pub udp_rx: u32,
+    pub udp_tx: u32,
 }
 
 pub fn stats() -> NetStats {
@@ -642,6 +898,8 @@ pub fn stats() -> NetStats {
             icmp_rx_replies: *core::ptr::addr_of!(ICMP_RX_REPLIES),
             icmp_tx_requests: *core::ptr::addr_of!(ICMP_TX_REQUESTS),
             icmp_tx_replies: *core::ptr::addr_of!(ICMP_TX_REPLIES),
+            udp_rx: *core::ptr::addr_of!(UDP_RX),
+            udp_tx: *core::ptr::addr_of!(UDP_TX),
         }
     }
 }

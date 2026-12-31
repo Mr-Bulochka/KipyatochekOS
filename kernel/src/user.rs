@@ -1,8 +1,11 @@
 // Пользовательские процессы ring 3: пул страниц, загрузчик ELF32,
 // системные вызовы int 0x80 и команда shell `run`.
 
+use crate::fd;
 use crate::gdt;
+use crate::job;
 use crate::interrupts::TrapFrame;
+use crate::rtc;
 use crate::state;
 use crate::vfs;
 use crate::{console, errln, keyboard, memory, oprintln, out, pit, ramfs, sched};
@@ -30,14 +33,46 @@ pub const SYS_WAITPID: u32 = 11;
 pub const SYS_KILL: u32 = 12;
 pub const SYS_SIGNAL: u32 = 13;
 pub const SYS_SIGRETURN: u32 = 14;
+pub const SYS_PIPE: u32 = 15;
+pub const SYS_DUP: u32 = 16;
+pub const SYS_DUP2: u32 = 17;
+pub const SYS_FCNTL: u32 = 18;
+pub const SYS_BRK: u32 = 19;
+pub const SYS_MMAP: u32 = 20;
+pub const SYS_MUNMAP: u32 = 21;
+pub const SYS_STAT: u32 = 22;
+pub const SYS_LSEEK: u32 = 23;
+pub const SYS_UNLINK: u32 = 24;
+pub const SYS_CHDIR: u32 = 25;
+pub const SYS_GETCWD: u32 = 26;
+pub const SYS_TIME: u32 = 27;
+pub const SYS_GETPPID: u32 = 28;
+pub const SYS_SIGACTION: u32 = 29;
+pub const SYS_SIGPROCMASK: u32 = 30;
+pub const SYS_SETPGID: u32 = 31;
+pub const SYS_GETPGID: u32 = 32;
 
+pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
+pub const SIGQUIT: u32 = 3;
 pub const SIGKILL: u32 = 9;
+pub const SIGUSR1: u32 = 10;
+pub const SIGUSR2: u32 = 12;
+pub const SIGPIPE: u32 = 13;
+pub const SIGALRM: u32 = 14;
 pub const SIGTERM: u32 = 15;
+pub const SIGCHLD: u32 = 17;
+pub const SIGCONT: u32 = 18;
+pub const SIGSTOP: u32 = 19;
+pub const SIGTSTP: u32 = 20;
 const SIG_DFL: u32 = 0;
 const SIG_IGN: u32 = 1;
+const SA_NODEFER: u32 = 0x4000_0000;
+const SA_RESTART: u32 = 0x1000_0000;
 const EINTR: i32 = -4;
 const WNOHANG: u32 = 1;
+const WUNTRACED: u32 = 2;
+const WCONTINUED: u32 = 8;
 
 const MAX_ARGS: usize = 16;
 const MAX_ENVS: usize = 24;
@@ -49,23 +84,168 @@ struct PagePool([u8; POOL_PAGES * PAGE_SIZE as usize]);
 static mut POOL: PagePool = PagePool([0; POOL_PAGES * PAGE_SIZE as usize]);
 static mut POOL_USED: [bool; POOL_PAGES] = [false; POOL_PAGES];
 
+// --- состояние процессов: cwd, куча brk, mmap ---
+
+const MAX_CWD: usize = 128;
+const MAX_MMAP: usize = 16;
+const MMAP_BASE: u32 = 0x6000_0000;
+const MMAP_LIMIT: u32 = 0x7000_0000;
+
 #[derive(Clone, Copy)]
-struct OpenFile {
+struct MmapRegion {
     used: bool,
-    data: *const u8,
-    len: usize,
-    offset: usize,
+    addr: u32,
+    len: u32,
 }
 
-const EMPTY_OPEN: OpenFile = OpenFile {
+const EMPTY_MMAP: MmapRegion = MmapRegion {
     used: false,
-    data: core::ptr::null(),
+    addr: 0,
     len: 0,
-    offset: 0,
 };
 
-static mut OPEN_FILES: [[OpenFile; MAX_OPEN]; sched::MAX_TASKS] =
-    [[EMPTY_OPEN; MAX_OPEN]; sched::MAX_TASKS];
+static mut CWD_PATHS: [[u8; MAX_CWD]; sched::MAX_TASKS] = [[0; MAX_CWD]; sched::MAX_TASKS];
+static mut CWD_LENS: [usize; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
+static mut BRK_BASE: [u32; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
+static mut BRK_CUR: [u32; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
+static mut MMAPS: [[MmapRegion; MAX_MMAP]; sched::MAX_TASKS] =
+    [[EMPTY_MMAP; MAX_MMAP]; sched::MAX_TASKS];
+static mut MMAP_NEXT: [u32; sched::MAX_TASKS] = [MMAP_BASE; sched::MAX_TASKS];
+
+fn init_proc_state(pid: usize, brk_base: u32) {
+    if pid >= sched::MAX_TASKS {
+        return;
+    }
+    unsafe {
+        let cwd = &mut (*core::ptr::addr_of_mut!(CWD_PATHS))[pid];
+        cwd[0] = b'/';
+        (*core::ptr::addr_of_mut!(CWD_LENS))[pid] = 1;
+        (*core::ptr::addr_of_mut!(BRK_BASE))[pid] = brk_base;
+        (*core::ptr::addr_of_mut!(BRK_CUR))[pid] = brk_base;
+        (*core::ptr::addr_of_mut!(MMAPS))[pid] = [EMPTY_MMAP; MAX_MMAP];
+        (*core::ptr::addr_of_mut!(MMAP_NEXT))[pid] = MMAP_BASE;
+    }
+}
+
+fn reset_heap_state(pid: usize, brk_base: u32) {
+    if pid >= sched::MAX_TASKS {
+        return;
+    }
+    unsafe {
+        (*core::ptr::addr_of_mut!(BRK_BASE))[pid] = brk_base;
+        (*core::ptr::addr_of_mut!(BRK_CUR))[pid] = brk_base;
+        (*core::ptr::addr_of_mut!(MMAPS))[pid] = [EMPTY_MMAP; MAX_MMAP];
+        (*core::ptr::addr_of_mut!(MMAP_NEXT))[pid] = MMAP_BASE;
+    }
+}
+
+fn copy_proc_state(dst: usize, src: usize) {
+    if dst >= sched::MAX_TASKS || src >= sched::MAX_TASKS {
+        return;
+    }
+    unsafe {
+        (*core::ptr::addr_of_mut!(CWD_PATHS))[dst] = (*core::ptr::addr_of!(CWD_PATHS))[src];
+        (*core::ptr::addr_of_mut!(CWD_LENS))[dst] = (*core::ptr::addr_of!(CWD_LENS))[src];
+        (*core::ptr::addr_of_mut!(BRK_BASE))[dst] = (*core::ptr::addr_of!(BRK_BASE))[src];
+        (*core::ptr::addr_of_mut!(BRK_CUR))[dst] = (*core::ptr::addr_of!(BRK_CUR))[src];
+        (*core::ptr::addr_of_mut!(MMAPS))[dst] = (*core::ptr::addr_of!(MMAPS))[src];
+        (*core::ptr::addr_of_mut!(MMAP_NEXT))[dst] = (*core::ptr::addr_of!(MMAP_NEXT))[src];
+    }
+}
+
+fn clear_mmaps(pid: usize) {
+    if pid >= sched::MAX_TASKS {
+        return;
+    }
+    unsafe {
+        (*core::ptr::addr_of_mut!(MMAPS))[pid] = [EMPTY_MMAP; MAX_MMAP];
+    }
+}
+
+fn cwd_of(pid: usize) -> &'static str {
+    if pid >= sched::MAX_TASKS {
+        return "/";
+    }
+    unsafe {
+        let len = (*core::ptr::addr_of!(CWD_LENS))[pid];
+        if len == 0 {
+            return "/";
+        }
+        let buf = &(*core::ptr::addr_of!(CWD_PATHS))[pid];
+        core::str::from_utf8_unchecked(&buf[..len])
+    }
+}
+
+fn set_cwd(pid: usize, path: &str) {
+    if pid >= sched::MAX_TASKS || path.is_empty() || path.len() >= MAX_CWD {
+        return;
+    }
+    unsafe {
+        let buf = &mut (*core::ptr::addr_of_mut!(CWD_PATHS))[pid];
+        buf[..path.len()].copy_from_slice(path.as_bytes());
+        (*core::ptr::addr_of_mut!(CWD_LENS))[pid] = path.len();
+    }
+}
+
+/// Нормализует путь относительно cwd процесса в абсолютный.
+fn resolve_user_path(pid: usize, path: &str, out: &mut [u8; 160]) -> Option<usize> {
+    let base = if path.starts_with('/') { "/" } else { cwd_of(pid) };
+    let mut comps: [(&str, usize); 32] = [("", 0); 32];
+    let mut n = 0usize;
+    for c in base.split('/') {
+        if !c.is_empty() && c != "." {
+            if n >= comps.len() {
+                return None;
+            }
+            comps[n] = (c, c.len());
+            n += 1;
+        }
+    }
+    for c in path.split('/') {
+        if c.is_empty() || c == "." {
+            continue;
+        }
+        if c == ".." {
+            if n > 0 {
+                n -= 1;
+            }
+            continue;
+        }
+        if n >= comps.len() {
+            return None;
+        }
+        comps[n] = (c, c.len());
+        n += 1;
+    }
+    let mut pos = 0usize;
+    if n == 0 {
+        out[0] = b'/';
+        return Some(1);
+    }
+    for &(comp, clen) in &comps[..n] {
+        if pos + 1 + clen > out.len() {
+            return None;
+        }
+        out[pos] = b'/';
+        pos += 1;
+        out[pos..pos + clen].copy_from_slice(comp.as_bytes());
+        pos += clen;
+    }
+    Some(pos)
+}
+
+fn resolve_user_path_str<'a>(pid: usize, path: &str, out: &'a mut [u8; 160]) -> Option<&'a str> {
+    let n = resolve_user_path(pid, path, out)?;
+    Some(unsafe { core::str::from_utf8_unchecked(&out[..n]) })
+}
+
+fn path_to_ramfs(path: &str, out: &mut [u8; 160]) -> Option<usize> {
+    if path.len() >= out.len() {
+        return None;
+    }
+    out[..path.len()].copy_from_slice(path.as_bytes());
+    Some(path.len())
+}
 
 // --- состояние сигналов ---
 
@@ -91,37 +271,168 @@ const EMPTY_FRAME: TrapFrame = TrapFrame {
     user_ss: 0,
 };
 
-// Обработчики для SIGINT, SIGTERM, SIGKILL (индексы 0, 1, 2).
-static mut SIG_HANDLERS: [[u32; 3]; sched::MAX_TASKS] = [[SIG_DFL; 3]; sched::MAX_TASKS];
-static mut SIG_TRAMPOLINE: [u32; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
-static mut SIG_PENDING: [u32; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
-static mut SIG_SAVED_FRAME: [TrapFrame; sched::MAX_TASKS] = [EMPTY_FRAME; sched::MAX_TASKS];
-static mut SIG_SAVED_VALID: [bool; sched::MAX_TASKS] = [false; sched::MAX_TASKS];
+const MAX_SIG: usize = 32;
+const SIG_QUEUE_CAP: usize = 16;
+const SIG_FRAME_MAX: usize = 4;
 
-fn sig_index(sig: u32) -> Option<usize> {
+#[derive(Clone, Copy)]
+struct SigQueue {
+    items: [u32; SIG_QUEUE_CAP],
+    len: usize,
+}
+
+const EMPTY_SIG_QUEUE: SigQueue = SigQueue {
+    items: [0; SIG_QUEUE_CAP],
+    len: 0,
+};
+
+#[derive(Clone, Copy)]
+struct SavedSigFrame {
+    frame: TrapFrame,
+    old_mask: u32,
+}
+
+const EMPTY_SAVED_FRAME: SavedSigFrame = SavedSigFrame {
+    frame: EMPTY_FRAME,
+    old_mask: 0,
+};
+
+static mut SIG_HANDLERS: [[u32; MAX_SIG]; sched::MAX_TASKS] =
+    [[SIG_DFL; MAX_SIG]; sched::MAX_TASKS];
+static mut SIG_MASKS: [u32; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
+static mut SIG_FLAGS: [[u32; MAX_SIG]; sched::MAX_TASKS] = [[0; MAX_SIG]; sched::MAX_TASKS];
+static mut SIG_ACTION_MASKS: [[u32; MAX_SIG]; sched::MAX_TASKS] =
+    [[0; MAX_SIG]; sched::MAX_TASKS];
+static mut SIG_TRAMP: [[u32; MAX_SIG]; sched::MAX_TASKS] = [[0; MAX_SIG]; sched::MAX_TASKS];
+static mut SIG_QUEUES: [SigQueue; sched::MAX_TASKS] = [EMPTY_SIG_QUEUE; sched::MAX_TASKS];
+static mut SIG_FRAMES: [[SavedSigFrame; SIG_FRAME_MAX]; sched::MAX_TASKS] =
+    [[EMPTY_SAVED_FRAME; SIG_FRAME_MAX]; sched::MAX_TASKS];
+static mut SIG_FRAME_DEPTH: [usize; sched::MAX_TASKS] = [0; sched::MAX_TASKS];
+
+fn valid_sig(sig: u32) -> bool {
+    sig >= 1 && sig < MAX_SIG as u32
+}
+
+fn default_action(sig: u32) -> u8 {
+    // 0 = terminate, 1 = ignore, 2 = stop, 3 = continue
     match sig {
-        SIGINT => Some(0),
-        SIGTERM => Some(1),
-        SIGKILL => Some(2),
-        _ => None,
+        18 => 3,
+        17 | 23 | 28 => 1,
+        19 | 20 | 21 | 22 => 2,
+        _ => 0,
     }
 }
 
-fn pending_for(pid: usize) -> u32 {
-    if pid >= sched::MAX_TASKS {
-        return 0;
-    }
-    unsafe { (*core::ptr::addr_of!(SIG_PENDING))[pid] }
+fn is_ignored_default(sig: u32) -> bool {
+    default_action(sig) == 1 || default_action(sig) == 3
 }
 
-fn set_pending(pid: usize, sig: u32) {
+fn unmaskable(mask: u32) -> u32 {
+    mask & !((1u32 << SIGKILL) | (1u32 << SIGSTOP))
+}
+
+fn queue_contains(pid: usize, sig: u32) -> bool {
+    unsafe {
+        let q = &(*core::ptr::addr_of!(SIG_QUEUES))[pid];
+        q.items[..q.len].contains(&sig)
+    }
+}
+
+fn enqueue_signal(pid: usize, sig: u32) {
+    if pid >= sched::MAX_TASKS || !valid_sig(sig) {
+        return;
+    }
+    if sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT {
+        // Эти сигналы не маскируются и не теряются; для простоты храним и их.
+    }
+    unsafe {
+        let q = &mut (*core::ptr::addr_of_mut!(SIG_QUEUES))[pid];
+        if q.items[..q.len].contains(&sig) {
+            return;
+        }
+        if q.len < SIG_QUEUE_CAP {
+            q.items[q.len] = sig;
+            q.len += 1;
+        }
+    }
+}
+
+fn dequeue_signal(pid: usize, sig: u32) {
     if pid >= sched::MAX_TASKS {
         return;
     }
     unsafe {
-        let pending = &mut *core::ptr::addr_of_mut!(SIG_PENDING);
-        pending[pid] |= 1u32 << sig;
+        let q = &mut (*core::ptr::addr_of_mut!(SIG_QUEUES))[pid];
+        if let Some(pos) = q.items[..q.len].iter().position(|&s| s == sig) {
+            for i in pos..q.len - 1 {
+                q.items[i] = q.items[i + 1];
+            }
+            q.len -= 1;
+        }
     }
+}
+
+fn queue_mask(pid: usize) -> u32 {
+    if pid >= sched::MAX_TASKS {
+        return 0;
+    }
+    unsafe {
+        let q = &(*core::ptr::addr_of!(SIG_QUEUES))[pid];
+        let mut mask = 0u32;
+        for &s in &q.items[..q.len] {
+            if valid_sig(s) {
+                mask |= 1u32 << s;
+            }
+        }
+        mask
+    }
+}
+
+/// Маска сигналов, которые реально прервут системный вызов.
+fn pending_for(pid: usize) -> u32 {
+    if pid >= sched::MAX_TASKS {
+        return 0;
+    }
+    let mask = unsafe { (*core::ptr::addr_of!(SIG_MASKS))[pid] };
+    let raw = queue_mask(pid) & !mask;
+    if raw == 0 {
+        return 0;
+    }
+    let mut interrupt = 0u32;
+    unsafe {
+        let handlers = &*core::ptr::addr_of!(SIG_HANDLERS);
+        for sig in 1..MAX_SIG {
+            if raw & (1u32 << sig) == 0 {
+                continue;
+            }
+            let h = handlers[pid][sig];
+            if h == SIG_IGN {
+                continue;
+            }
+            if h == SIG_DFL && is_ignored_default(sig as u32) {
+                continue;
+            }
+            interrupt |= 1u32 << sig;
+        }
+    }
+    interrupt
+}
+
+/// Возвращает первый доставляемый (не заблокированный маской) сигнал из очереди.
+fn next_deliverable(pid: usize) -> Option<u32> {
+    if pid >= sched::MAX_TASKS {
+        return None;
+    }
+    let mask = unsafe { (*core::ptr::addr_of!(SIG_MASKS))[pid] };
+    unsafe {
+        let q = &(*core::ptr::addr_of!(SIG_QUEUES))[pid];
+        for &sig in &q.items[..q.len] {
+            if valid_sig(sig) && (mask & (1u32 << sig) == 0) {
+                return Some(sig);
+            }
+        }
+    }
+    None
 }
 
 fn clear_signal_state(pid: usize) {
@@ -129,14 +440,13 @@ fn clear_signal_state(pid: usize) {
         return;
     }
     unsafe {
-        let handlers = &mut *core::ptr::addr_of_mut!(SIG_HANDLERS);
-        let pending = &mut *core::ptr::addr_of_mut!(SIG_PENDING);
-        let saved = &mut *core::ptr::addr_of_mut!(SIG_SAVED_VALID);
-        let tramp = &mut *core::ptr::addr_of_mut!(SIG_TRAMPOLINE);
-        handlers[pid] = [SIG_DFL; 3];
-        pending[pid] = 0;
-        saved[pid] = false;
-        tramp[pid] = 0;
+        (*core::ptr::addr_of_mut!(SIG_HANDLERS))[pid] = [SIG_DFL; MAX_SIG];
+        (*core::ptr::addr_of_mut!(SIG_FLAGS))[pid] = [0; MAX_SIG];
+        (*core::ptr::addr_of_mut!(SIG_ACTION_MASKS))[pid] = [0; MAX_SIG];
+        (*core::ptr::addr_of_mut!(SIG_TRAMP))[pid] = [0; MAX_SIG];
+        (*core::ptr::addr_of_mut!(SIG_MASKS))[pid] = 0;
+        (*core::ptr::addr_of_mut!(SIG_QUEUES))[pid] = EMPTY_SIG_QUEUE;
+        (*core::ptr::addr_of_mut!(SIG_FRAME_DEPTH))[pid] = 0;
     }
 }
 
@@ -145,14 +455,13 @@ fn copy_signal_state(dst: usize, src: usize) {
         return;
     }
     unsafe {
-        let handlers = &mut *core::ptr::addr_of_mut!(SIG_HANDLERS);
-        let tramp = &mut *core::ptr::addr_of_mut!(SIG_TRAMPOLINE);
-        let pending = &mut *core::ptr::addr_of_mut!(SIG_PENDING);
-        let saved = &mut *core::ptr::addr_of_mut!(SIG_SAVED_VALID);
-        handlers[dst] = handlers[src];
-        tramp[dst] = tramp[src];
-        pending[dst] = 0;
-        saved[dst] = false;
+        (*core::ptr::addr_of_mut!(SIG_HANDLERS))[dst] = (*core::ptr::addr_of!(SIG_HANDLERS))[src];
+        (*core::ptr::addr_of_mut!(SIG_FLAGS))[dst] = (*core::ptr::addr_of!(SIG_FLAGS))[src];
+        (*core::ptr::addr_of_mut!(SIG_ACTION_MASKS))[dst] = (*core::ptr::addr_of!(SIG_ACTION_MASKS))[src];
+        (*core::ptr::addr_of_mut!(SIG_TRAMP))[dst] = (*core::ptr::addr_of!(SIG_TRAMP))[src];
+        (*core::ptr::addr_of_mut!(SIG_MASKS))[dst] = (*core::ptr::addr_of!(SIG_MASKS))[src];
+        (*core::ptr::addr_of_mut!(SIG_QUEUES))[dst] = EMPTY_SIG_QUEUE;
+        (*core::ptr::addr_of_mut!(SIG_FRAME_DEPTH))[dst] = 0;
     }
 }
 
@@ -243,6 +552,11 @@ static SPIN_ELF: &[u8] = include_bytes!("../user/bin/spin.elf");
 static FORKDEMO_ELF: &[u8] = include_bytes!("../user/bin/forkdemo.elf");
 static SIGTEST_ELF: &[u8] = include_bytes!("../user/bin/sigtest.elf");
 static EXECDEMO_ELF: &[u8] = include_bytes!("../user/bin/execdemo.elf");
+static HEAPDEMO_ELF: &[u8] = include_bytes!("../user/bin/heapdemo.elf");
+static PIPEDEMO_ELF: &[u8] = include_bytes!("../user/bin/pipedemo.elf");
+static SIGCHLD_ELF: &[u8] = include_bytes!("../user/bin/sigchld.elf");
+static SHOWARGS_ELF: &[u8] = include_bytes!("../user/bin/showargs.elf");
+static GROUPDEMO_ELF: &[u8] = include_bytes!("../user/bin/groupdemo.elf");
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "hello", data: HELLO_ELF },
@@ -253,6 +567,11 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "forkdemo", data: FORKDEMO_ELF },
     Builtin { name: "sigtest", data: SIGTEST_ELF },
     Builtin { name: "execdemo", data: EXECDEMO_ELF },
+    Builtin { name: "heapdemo", data: HEAPDEMO_ELF },
+    Builtin { name: "pipedemo", data: PIPEDEMO_ELF },
+    Builtin { name: "sigchld", data: SIGCHLD_ELF },
+    Builtin { name: "showargs", data: SHOWARGS_ELF },
+    Builtin { name: "groupdemo", data: GROUPDEMO_ELF },
 ];
 
 fn bin_path<'a>(name: &str, buf: &'a mut [u8; 64]) -> &'a str {
@@ -271,6 +590,8 @@ pub fn init() {
         let path = bin_path(b.name, &mut buf);
         let _ = ramfs::write_file(path, b.data);
     }
+    let _ = ramfs::write_file("/bin/script.ksh", b"#!/bin/showargs script-opt\n");
+    let _ = ramfs::write_file("/tmp/script.ksh", b"#!/bin/showargs tmp-opt\n");
 }
 
 // --- пул физических страниц (identity mapped в .bss ядра) ---
@@ -317,7 +638,7 @@ fn free_user_space(page_dir: u32) {
     }
     for pdi in 16..1024 {
         let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
-        if pde & 1 == 0 {
+        if pde & 1 == 0 || pde & 0x04 == 0 {
             continue;
         }
         let pt = pde & !0xFFF;
@@ -346,7 +667,7 @@ fn copy_user_space(src_dir: u32) -> Option<u32> {
     let ok = (|| -> Option<()> {
         for pdi in 16..1024 {
             let pde = unsafe { *((src_dir as *const u32).add(pdi)) };
-            if pde & 1 == 0 {
+            if pde & 1 == 0 || pde & 0x04 == 0 {
                 continue;
             }
             let src_pt = pde & !0xFFF;
@@ -404,6 +725,28 @@ fn map_user_page(page_dir: u32, vaddr: u32, flags: u32) -> Option<(u32, bool)> {
         *pte_ptr = phys | flags;
     }
     Some((phys, true))
+}
+
+/// Снимает отображение пользовательской страницы и освобождает её физическую страницу.
+fn unmap_user_page(page_dir: u32, vaddr: u32) -> bool {
+    let pdi = (vaddr >> 22) as usize;
+    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
+    if pde & 1 == 0 {
+        return false;
+    }
+    let pt = pde & !0xFFF;
+    let pte_ptr = (pt as *mut u32).wrapping_add(pti);
+    let pte = unsafe { *pte_ptr };
+    if pte & 1 == 0 {
+        return false;
+    }
+    unsafe {
+        *pte_ptr = 0;
+        core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+    }
+    free_page(pte & !0xFFF);
+    true
 }
 
 /// Переводит пользовательский виртуальный адрес в физический.
@@ -730,6 +1073,7 @@ pub struct LoadedImage {
     pub entry: u32,
     pub page_dir: u32,
     pub stack_top: u32,
+    pub end_addr: u32,
 }
 
 /// Загружает ELF32 (i386, ET_EXEC) в новое адресное пространство.
@@ -757,6 +1101,7 @@ pub fn load_elf(image: &[u8]) -> Result<LoadedImage, &'static str> {
     }
 
     let page_dir = create_user_space().ok_or("out of user memory")?;
+    let mut image_end: u32 = USER_BASE + PAGE_SIZE;
     let result = (|| -> Result<(), &'static str> {
         for i in 0..phnum {
             let off = phoff
@@ -788,6 +1133,9 @@ pub fn load_elf(image: &[u8]) -> Result<LoadedImage, &'static str> {
             }
             let start_page = p_vaddr & !0xFFF;
             let end_page = (vend + 0xFFF) & !0xFFF;
+            if end_page > image_end {
+                image_end = end_page;
+            }
             let mut page = start_page;
             while page < end_page {
                 if map_user_page(page_dir, page, 0x07).is_none() {
@@ -830,39 +1178,47 @@ pub fn load_elf(image: &[u8]) -> Result<LoadedImage, &'static str> {
         entry,
         page_dir,
         stack_top: USER_STACK_TOP,
+        end_addr: image_end,
     })
 }
 
 // --- системные вызовы ---
 
 fn clear_open_files(pid: usize) {
-    if pid >= sched::MAX_TASKS {
-        return;
-    }
-    unsafe {
-        let files = &mut *core::ptr::addr_of_mut!(OPEN_FILES);
-        for f in files[pid].iter_mut() {
-            *f = EMPTY_OPEN;
-        }
-    }
+    fd::close_all(pid);
 }
 
 /// Завершает текущий пользовательский процесс и переключает на другую задачу.
 pub fn terminate_current(code: i32) -> ! {
+    terminate_with_status(sched::encode_exit(code))
+}
+
+pub fn terminate_with_status(status: u32) -> ! {
     let pid = sched::current_pid();
-    sched::mark_stopped(pid, code);
+    finish_process(pid, status);
+    loop {
+        sched::yield_now();
+    }
+}
+
+pub fn finish_process(pid: usize, status: u32) {
+    sched::mark_zombie(pid, status);
     let page_dir = sched::task_page_dir(pid);
     if page_dir != 0 {
-        memory::switch_page_dir(memory::kernel_page_dir());
+        if sched::current_pid() == pid {
+            memory::switch_page_dir(memory::kernel_page_dir());
+        }
         free_user_space(page_dir);
         sched::clear_page_dir(pid);
     }
     clear_open_files(pid);
     clear_signal_state(pid);
     sched::reparent_children(pid);
-    loop {
-        sched::yield_now();
+    let parent = sched::task_parent(pid);
+    if parent < sched::MAX_TASKS {
+        sched::wake(parent);
     }
+    notify_parent_event(pid, SIGCHLD);
 }
 
 /// Освобождает память, открытые файлы и состояние сигналов процесса.
@@ -873,170 +1229,368 @@ pub fn release_process(pid: usize) {
         sched::clear_page_dir(pid);
     }
     clear_open_files(pid);
+    clear_mmaps(pid);
     clear_signal_state(pid);
 }
 
 // --- сигналы ---
 
+fn notify_parent_event(pid: usize, sig: u32) {
+    let parent = sched::task_parent(pid);
+    if parent < sched::MAX_TASKS {
+        sched::wake(parent);
+    }
+    if parent >= 3
+        && parent < sched::MAX_TASKS
+        && sched::task_is_user(parent)
+        && !sched::task_is_zombie(parent)
+    {
+        enqueue_signal(parent, sig);
+    }
+}
+
 /// Отправляет сигнал пользовательскому процессу.
-/// SIGKILL завершает сразу, SIGINT/SIGTERM ставятся в очередь до возврата в ring 3.
 pub fn send_signal(pid: usize, sig: u32) -> Result<(), &'static str> {
-    if sig_index(sig).is_none() {
+    if !valid_sig(sig) {
         return Err("bad signal");
     }
     if pid >= sched::MAX_TASKS || !sched::task_is_user(pid) {
         return Err("no such process");
     }
-    if sched::task_is_stopped(pid) {
+    if sched::task_is_zombie(pid) {
         return Err("already stopped");
     }
     if sig == SIGKILL {
         if pid == sched::current_pid() {
-            terminate_current(128 + SIGKILL as i32);
+            terminate_with_status(sched::encode_signal(SIGKILL));
         }
-        sched::mark_stopped(pid, 128 + SIGKILL as i32);
-        sched::reparent_children(pid);
-        release_process(pid);
+        finish_process(pid, sched::encode_signal(SIGKILL));
+        notify_parent_event(pid, SIGCHLD);
         return Ok(());
     }
-    set_pending(pid, sig);
+    if sig == SIGSTOP || sig == SIGTSTP {
+        let was_stopped = sched::task_is_job_stopped(pid);
+        sched::mark_job_stopped(pid, sig);
+        if !was_stopped {
+            notify_parent_event(pid, SIGCHLD);
+        }
+        return Ok(());
+    }
+    if sig == SIGCONT {
+        let resumed = sched::resume_job(pid);
+        enqueue_signal(pid, SIGCONT);
+        sched::wake(pid);
+        if resumed {
+            notify_parent_event(pid, SIGCHLD);
+        }
+        return Ok(());
+    }
+    enqueue_signal(pid, sig);
+    sched::wake(pid);
     Ok(())
 }
 
-/// Ctrl+C из клавиатуры: SIGINT текущему foreground-процессу и его детям.
+/// Посылает сигнал группе процессов (pgid).
+pub fn send_signal_group(pgid: usize, sig: u32) -> usize {
+    let mut count = 0usize;
+    for pid in 3..sched::MAX_TASKS {
+        if sched::task_is_user(pid)
+            && !sched::task_is_zombie(pid)
+            && sched::task_pgid(pid) == pgid
+        {
+            if send_signal(pid, sig).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Ctrl+C из клавиатуры: SIGINT всей foreground-группе процессов.
 pub fn on_ctrl_c() {
-    let fg = sched::foreground_pid();
-    if fg < 3 || !sched::task_is_user(fg) || sched::task_is_stopped(fg) {
+    let pgid = sched::foreground_pgid();
+    if pgid == 0 {
+        return;
+    }
+    let mut any = false;
+    for pid in 3..sched::MAX_TASKS {
+        if sched::task_is_user(pid) && !sched::task_is_zombie(pid) && sched::task_pgid(pid) == pgid {
+            any = true;
+            break;
+        }
+    }
+    if !any {
         return;
     }
     console::write_str("^C\n");
-    send_signal_tree(fg, SIGINT);
+    send_signal_group(pgid, SIGINT);
 }
 
-fn send_signal_tree(pid: usize, sig: u32) {
-    if pid >= sched::MAX_TASKS || !sched::task_is_user(pid) || sched::task_is_stopped(pid) {
+/// Ctrl+Z из клавиатуры: SIGTSTP foreground-группе.
+pub fn on_ctrl_z() {
+    let pgid = sched::foreground_pgid();
+    if pgid == 0 {
         return;
     }
-    let _ = send_signal(pid, sig);
-    for child in 3..sched::MAX_TASKS {
-        if sched::task_is_user(child) && sched::task_parent(child) == pid {
-            send_signal_tree(child, sig);
+    let mut any = false;
+    for pid in 3..sched::MAX_TASKS {
+        if sched::task_is_user(pid) && !sched::task_is_zombie(pid) && sched::task_pgid(pid) == pgid {
+            any = true;
+            break;
         }
     }
+    if !any {
+        return;
+    }
+    console::write_str("^Z\n");
+    send_signal_group(pgid, SIGTSTP);
 }
 
 fn sys_signal(pid: usize, sig: u32, handler: u32, trampoline: u32) -> i32 {
-    let idx = match sig_index(sig) {
-        Some(i) => i,
-        None => return -1,
-    };
-    if sig == SIGKILL {
-        return -1; // SIGKILL нельзя перехватить или игнорировать
+    if !valid_sig(sig) || sig == SIGKILL || sig == SIGSTOP {
+        return -1;
     }
     let page_dir = sched::task_page_dir(pid);
     if handler > SIG_IGN {
-        if handler < USER_BASE || handler >= USER_LIMIT {
+        if handler < USER_BASE || handler >= USER_LIMIT || translate(page_dir, handler).is_none() {
             return -1;
         }
-        if translate(page_dir, handler).is_none() {
-            return -1;
-        }
-        if trampoline < USER_BASE || trampoline >= USER_LIMIT {
-            return -1;
-        }
-        if translate(page_dir, trampoline).is_none() {
+        if trampoline < USER_BASE || trampoline >= USER_LIMIT || translate(page_dir, trampoline).is_none() {
             return -1;
         }
     }
     unsafe {
-        let handlers = &mut *core::ptr::addr_of_mut!(SIG_HANDLERS);
-        let old = handlers[pid][idx];
-        handlers[pid][idx] = handler;
+        let idx = sig as usize;
+        let old = (*core::ptr::addr_of!(SIG_HANDLERS))[pid][idx];
+        (*core::ptr::addr_of_mut!(SIG_HANDLERS))[pid][idx] = handler;
         if handler > SIG_IGN {
-            (*core::ptr::addr_of_mut!(SIG_TRAMPOLINE))[pid] = trampoline;
+            (*core::ptr::addr_of_mut!(SIG_TRAMP))[pid][idx] = trampoline;
         }
+        (*core::ptr::addr_of_mut!(SIG_FLAGS))[pid][idx] = 0;
         old as i32
     }
 }
 
-/// Доставляет отложенные сигналы перед возвратом в ring 3.
+fn sys_sigaction(pid: usize, sig: u32, act_ptr: u32, oldact_ptr: u32) -> i32 {
+    if !valid_sig(sig) || sig == SIGKILL || sig == SIGSTOP {
+        return -1;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    let idx = sig as usize;
+    if oldact_ptr != 0 {
+        if !check_user_range(page_dir, oldact_ptr, 16, true) {
+            return -1;
+        }
+        let old = unsafe {
+            [
+                (*core::ptr::addr_of!(SIG_HANDLERS))[pid][idx],
+                (*core::ptr::addr_of!(SIG_MASKS))[pid] & 0, // per-signal mask ниже
+                (*core::ptr::addr_of!(SIG_FLAGS))[pid][idx],
+                (*core::ptr::addr_of!(SIG_TRAMP))[pid][idx],
+            ]
+        };
+        // Храним маску sigaction отдельно в старших битах? Используем SIG_MASKS как
+        // текущую маску, а маску обработчика — в дополнительном массиве ниже.
+        let sm = unsafe { (*core::ptr::addr_of!(SIG_ACTION_MASKS))[pid][idx] };
+        let mut buf = [0u8; 16];
+        buf[0..4].copy_from_slice(&old[0].to_le_bytes());
+        buf[4..8].copy_from_slice(&sm.to_le_bytes());
+        buf[8..12].copy_from_slice(&old[2].to_le_bytes());
+        buf[12..16].copy_from_slice(&old[3].to_le_bytes());
+        if !copy_to_user(page_dir, oldact_ptr, &buf) {
+            return -1;
+        }
+    }
+    if act_ptr != 0 {
+        if !check_user_range(page_dir, act_ptr, 16, false) {
+            return -1;
+        }
+        let mut buf = [0u8; 16];
+        if !copy_from_user(page_dir, act_ptr, &mut buf) {
+            return -1;
+        }
+        let handler = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let mask = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        let flags = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+        let tramp = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+        if handler > SIG_IGN {
+            if handler < USER_BASE || handler >= USER_LIMIT || translate(page_dir, handler).is_none() {
+                return -1;
+            }
+            if tramp < USER_BASE || tramp >= USER_LIMIT || translate(page_dir, tramp).is_none() {
+                return -1;
+            }
+        }
+        unsafe {
+            (*core::ptr::addr_of_mut!(SIG_HANDLERS))[pid][idx] = handler;
+            (*core::ptr::addr_of_mut!(SIG_ACTION_MASKS))[pid][idx] = mask;
+            (*core::ptr::addr_of_mut!(SIG_FLAGS))[pid][idx] = flags;
+            if handler > SIG_IGN {
+                (*core::ptr::addr_of_mut!(SIG_TRAMP))[pid][idx] = tramp;
+            }
+        }
+    }
+    0
+}
+
+fn sys_sigprocmask(pid: usize, how: u32, set_ptr: u32, oldset_ptr: u32) -> i32 {
+    let page_dir = sched::task_page_dir(pid);
+    let old = unsafe { (*core::ptr::addr_of!(SIG_MASKS))[pid] };
+    if oldset_ptr != 0 {
+        if !check_user_range(page_dir, oldset_ptr, 4, true) {
+            return -1;
+        }
+        if !copy_to_user(page_dir, oldset_ptr, &old.to_le_bytes()) {
+            return -1;
+        }
+    }
+    if set_ptr != 0 {
+        if !check_user_range(page_dir, set_ptr, 4, false) {
+            return -1;
+        }
+        let mut buf = [0u8; 4];
+        if !copy_from_user(page_dir, set_ptr, &mut buf) {
+            return -1;
+        }
+        let set = unmaskable(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]));
+        let new = match how {
+            0 => unmaskable(old | set), // SIG_BLOCK
+            1 => unmaskable(old & !set), // SIG_UNBLOCK
+            2 => set,                   // SIG_SETMASK
+            _ => return -1,
+        };
+        unsafe {
+            (*core::ptr::addr_of_mut!(SIG_MASKS))[pid] = new;
+        }
+    }
+    0
+}
+
+/// Доставляет один отложенный сигнал перед возвратом в ring 3.
 pub fn deliver_signals(frame: *mut TrapFrame) {
     let pid = sched::current_pid();
-    if pid < 3 || !sched::task_is_user(pid) {
+    if pid < 3 || !sched::task_is_user(pid) || sched::task_is_zombie(pid) {
         return;
     }
-    loop {
-        let pending = pending_for(pid);
-        if pending == 0 {
-            return;
+    let sig = match next_deliverable(pid) {
+        Some(s) => s,
+        None => return,
+    };
+    dequeue_signal(pid, sig);
+    if sig == SIGKILL {
+        terminate_with_status(sched::encode_signal(SIGKILL));
+    }
+    let handler = unsafe { (*core::ptr::addr_of!(SIG_HANDLERS))[pid][sig as usize] };
+    let flags = unsafe { (*core::ptr::addr_of!(SIG_FLAGS))[pid][sig as usize] };
+    if handler == SIG_IGN {
+        return;
+    }
+    if handler == SIG_DFL {
+        match default_action(sig) {
+            0 => terminate_with_status(sched::encode_signal(sig)),
+            1 => return,
+            2 => {
+                let was_stopped = sched::task_is_job_stopped(pid);
+                sched::mark_job_stopped(pid, sig);
+                if !was_stopped {
+                    notify_parent_event(pid, SIGCHLD);
+                }
+                return;
+            }
+            _ => return,
         }
-        // Берём младший установленный бит.
-        let sig = pending.trailing_zeros();
-        unsafe {
-            let p = &mut *core::ptr::addr_of_mut!(SIG_PENDING);
-            p[pid] &= !(1u32 << sig);
-        }
-        if sig == SIGKILL {
-            terminate_current(128 + SIGKILL as i32);
-        }
-        let idx = match sig_index(sig) {
-            Some(i) => i,
-            None => continue,
+    }
+    let depth = unsafe { (*core::ptr::addr_of!(SIG_FRAME_DEPTH))[pid] };
+    if depth >= SIG_FRAME_MAX {
+        enqueue_signal(pid, sig);
+        return;
+    }
+    let tramp = unsafe { (*core::ptr::addr_of!(SIG_TRAMP))[pid][sig as usize] };
+    let action_mask = unsafe { (*core::ptr::addr_of!(SIG_ACTION_MASKS))[pid][sig as usize] };
+    let old_mask = unsafe { (*core::ptr::addr_of!(SIG_MASKS))[pid] };
+    let page_dir = sched::task_page_dir(pid);
+    let f = unsafe { &mut *frame };
+    let old_esp = f.user_esp;
+    // Выравниваем стек под вызов обработчика: esp % 16 == 12 на входе.
+    let base = old_esp.wrapping_sub(16) & !15;
+    let new_esp = base.wrapping_sub(4);
+    let mut call_frame = [0u8; 8];
+    call_frame[0..4].copy_from_slice(&tramp.to_le_bytes());
+    call_frame[4..8].copy_from_slice(&sig.to_le_bytes());
+    if !copy_to_user(page_dir, new_esp, &call_frame) {
+        terminate_with_status(sched::encode_signal(sig));
+    }
+    unsafe {
+        let stack = &mut (*core::ptr::addr_of_mut!(SIG_FRAMES))[pid];
+        stack[depth] = SavedSigFrame {
+            frame: *f,
+            old_mask,
         };
-        let handler = unsafe { (*core::ptr::addr_of!(SIG_HANDLERS))[pid][idx] };
-        if handler == SIG_IGN {
-            continue;
+        (*core::ptr::addr_of_mut!(SIG_FRAME_DEPTH))[pid] = depth + 1;
+        let mut new_mask = old_mask | action_mask;
+        if flags & SA_NODEFER == 0 {
+            new_mask |= 1u32 << sig;
         }
-        if handler == SIG_DFL {
-            terminate_current(128 + sig as i32);
-        }
-        // Если обработчик уже выполняется, отложим сигнал до sigreturn.
-        let saved_valid = unsafe { (*core::ptr::addr_of!(SIG_SAVED_VALID))[pid] };
-        if saved_valid {
-            set_pending(pid, sig);
-            return;
-        }
-        let trampoline = unsafe { (*core::ptr::addr_of!(SIG_TRAMPOLINE))[pid] };
-        let page_dir = sched::task_page_dir(pid);
-        let f = unsafe { &mut *frame };
-        let old_esp = f.user_esp;
-        // Выравниваем стек под вызов обработчика: esp % 16 == 12 на входе.
-        let base = old_esp.wrapping_sub(16) & !15;
-        let new_esp = base.wrapping_sub(4);
-        let mut call_frame = [0u8; 8];
-        call_frame[0..4].copy_from_slice(&trampoline.to_le_bytes());
-        call_frame[4..8].copy_from_slice(&sig.to_le_bytes());
-        if !copy_to_user(page_dir, new_esp, &call_frame) {
-            terminate_current(128 + sig as i32);
-        }
-        unsafe {
-            (*core::ptr::addr_of_mut!(SIG_SAVED_FRAME))[pid] = *f;
-            (*core::ptr::addr_of_mut!(SIG_SAVED_VALID))[pid] = true;
-        }
-        f.eip = handler;
-        f.user_esp = new_esp;
-        f.eax = 0;
-        return;
+        (*core::ptr::addr_of_mut!(SIG_MASKS))[pid] = unmaskable(new_mask);
     }
+    f.eip = handler;
+    f.user_esp = new_esp;
+    f.eax = 0;
 }
 
 fn sys_sigreturn(pid: usize, frame: *mut TrapFrame) -> bool {
-    let valid = unsafe { (*core::ptr::addr_of!(SIG_SAVED_VALID))[pid] };
-    if !valid {
+    let depth = unsafe { (*core::ptr::addr_of!(SIG_FRAME_DEPTH))[pid] };
+    if depth == 0 {
         return false;
     }
     unsafe {
-        let saved = (*core::ptr::addr_of!(SIG_SAVED_FRAME))[pid];
-        *frame = saved;
-        (*core::ptr::addr_of_mut!(SIG_SAVED_VALID))[pid] = false;
+        let saved = (*core::ptr::addr_of!(SIG_FRAMES))[pid][depth - 1];
+        *frame = saved.frame;
+        (*core::ptr::addr_of_mut!(SIG_FRAME_DEPTH))[pid] = depth - 1;
+        (*core::ptr::addr_of_mut!(SIG_MASKS))[pid] = saved.old_mask;
     }
     true
 }
 
-fn sys_write(pid: usize, fd: u32, buf: u32, len: u32) -> i32 {
-    if fd != 1 && fd != 2 {
-        return -1;
+fn read_user_path(pid: usize, ptr: u32, len: u32, out: &mut [u8; MAX_PATH]) -> Option<usize> {
+    if len == 0 || len as usize >= out.len() {
+        return None;
     }
+    let page_dir = sched::task_page_dir(pid);
+    let n = len as usize;
+    if !copy_from_user(page_dir, ptr, &mut out[..n]) {
+        return None;
+    }
+    Some(n)
+}
+
+fn unix_time() -> u32 {
+    let dt = rtc::read();
+    let mut y = dt.year as i64;
+    let m = dt.month as i64;
+    let d = dt.day as i64;
+    if m <= 2 {
+        y -= 1;
+    }
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400
+        + dt.hour as i64 * 3600
+        + dt.minute as i64 * 60
+        + dt.second as i64;
+    secs.max(0) as u32
+}
+
+fn sys_write(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
+    let fd_idx = fd_num as usize;
+    let entry = match fd::get(pid, fd_idx) {
+        Some(e) => e,
+        None => return -1,
+    };
     if len == 0 {
         return 0;
     }
@@ -1045,23 +1599,108 @@ fn sys_write(pid: usize, fd: u32, buf: u32, len: u32) -> i32 {
         return -1;
     }
     let mut tmp = [0u8; 256];
-    let mut off = 0u32;
-    while off < len {
-        let chunk = ((len - off) as usize).min(tmp.len());
-        if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
-            return -1;
+    match entry.kind {
+        fd::FdKind::ConsoleOut => {
+            let mut off = 0u32;
+            while off < len {
+                let chunk = ((len - off) as usize).min(tmp.len());
+                if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
+                    return -1;
+                }
+                out::write_bytes(&tmp[..chunk]);
+                off += chunk as u32;
+            }
+            len as i32
         }
-        if fd == 1 {
-            out::write_bytes(&tmp[..chunk]);
-        } else {
-            console::write_bytes(&tmp[..chunk]);
+        fd::FdKind::ConsoleErr => {
+            let mut off = 0u32;
+            while off < len {
+                let chunk = ((len - off) as usize).min(tmp.len());
+                if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
+                    return -1;
+                }
+                console::write_bytes(&tmp[..chunk]);
+                off += chunk as u32;
+            }
+            len as i32
         }
-        off += chunk as u32;
+        fd::FdKind::File {
+            file,
+            offset,
+            writable,
+            append,
+        } => {
+            if !writable {
+                return -1;
+            }
+            let mut off = 0u32;
+            let mut total = 0usize;
+            let mut cur_off = offset;
+            while off < len {
+                let chunk = ((len - off) as usize).min(tmp.len());
+                if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
+                    return -1;
+                }
+                let ok = if append {
+                    fd::file_append(file, &tmp[..chunk])
+                } else {
+                    fd::file_write_at(file, cur_off, &tmp[..chunk])
+                };
+                if !ok {
+                    return -1;
+                }
+                if !append {
+                    cur_off += chunk;
+                }
+                total += chunk;
+                off += chunk as u32;
+            }
+            if append {
+                if let Some((_, flen)) = fd::file_data(file) {
+                    fd::set_offset(pid, fd_idx, flen);
+                }
+            } else {
+                fd::set_offset(pid, fd_idx, cur_off);
+            }
+            total as i32
+        }
+        fd::FdKind::PipeWrite { pipe } => {
+            let mut off = 0u32;
+            while off < len {
+                let chunk = ((len - off) as usize).min(tmp.len());
+                if !copy_from_user(page_dir, buf + off, &mut tmp[..chunk]) {
+                    return -1;
+                }
+                loop {
+                    if pending_for(pid) != 0 {
+                        return if off > 0 { off as i32 } else { EINTR };
+                    }
+                    match fd::pipe_write(pipe, &tmp[..chunk]) {
+                        fd::PipeWriteResult::Written(n) => {
+                            off += n as u32;
+                            break;
+                        }
+                        fd::PipeWriteResult::Full => {
+                            sched::block_current(sched::BlockKind::Pipe);
+                        }
+                        fd::PipeWriteResult::Closed | fd::PipeWriteResult::Invalid => {
+                            return if off > 0 { off as i32 } else { -1 };
+                        }
+                    }
+                }
+            }
+            len as i32
+        }
+        _ => -1,
     }
-    len as i32
 }
 
-fn sys_read(pid: usize, fd: u32, buf: u32, len: u32) -> i32 {
+fn sys_read(pid: usize, fd_num: u32, buf: u32, len: u32) -> i32 {
+    let fd_idx = fd_num as usize;
+    let entry = match fd::get(pid, fd_idx) {
+        Some(e) => e,
+        None => return -1,
+    };
     if len == 0 {
         return 0;
     }
@@ -1069,127 +1708,646 @@ fn sys_read(pid: usize, fd: u32, buf: u32, len: u32) -> i32 {
     if !check_user_range(page_dir, buf, len, true) {
         return -1;
     }
-    if fd == 0 {
-        let mut tmp = [0u8; 256];
-        let max = (len as usize).min(tmp.len());
-        // Ждём первый символ, отдавая процессор другим задачам.
-        let first = loop {
-            if pending_for(pid) != 0 {
-                return EINTR;
-            }
-            if let Some(c) = keyboard::pop_char() {
-                break c;
-            }
-            sched::yield_now();
-        };
-        tmp[0] = first;
-        let mut n = 1usize;
-        while n < max {
-            match keyboard::pop_char() {
-                Some(c) => {
-                    tmp[n] = c;
-                    n += 1;
+    match entry.kind {
+        fd::FdKind::ConsoleIn => {
+            let mut tmp = [0u8; 256];
+            let max = (len as usize).min(tmp.len());
+            let first = loop {
+                if pending_for(pid) != 0 {
+                    return EINTR;
                 }
-                None => break,
+                if let Some(c) = keyboard::pop_char() {
+                    break c;
+                }
+                sched::block_current(sched::BlockKind::Input);
+            };
+            tmp[0] = first;
+            let mut n = 1usize;
+            while n < max {
+                match keyboard::pop_char() {
+                    Some(c) => {
+                        tmp[n] = c;
+                        n += 1;
+                    }
+                    None => break,
+                }
             }
-        }
-        if !copy_to_user(page_dir, buf, &tmp[..n]) {
-            return -1;
-        }
-        return n as i32;
-    }
-    if fd >= 3 {
-        let idx = (fd - 3) as usize;
-        if idx >= MAX_OPEN {
-            return -1;
-        }
-        unsafe {
-            let files = &mut *core::ptr::addr_of_mut!(OPEN_FILES);
-            let f = &mut files[pid][idx];
-            if !f.used {
+            if !copy_to_user(page_dir, buf, &tmp[..n]) {
                 return -1;
             }
-            let remaining = f.len.saturating_sub(f.offset);
+            n as i32
+        }
+        fd::FdKind::File { file, offset, .. } => {
+            let (data, flen) = match fd::file_data(file) {
+                Some(v) => v,
+                None => return -1,
+            };
+            let remaining = flen.saturating_sub(offset);
             let n = (len as usize).min(remaining).min(256);
             if n == 0 {
                 return 0;
             }
             let mut tmp = [0u8; 256];
-            core::ptr::copy_nonoverlapping(f.data.add(f.offset), tmp.as_mut_ptr(), n);
-            f.offset += n;
+            unsafe {
+                core::ptr::copy_nonoverlapping(data.add(offset), tmp.as_mut_ptr(), n);
+            }
+            fd::set_offset(pid, fd_idx, offset + n);
             if !copy_to_user(page_dir, buf, &tmp[..n]) {
                 return -1;
             }
-            return n as i32;
+            n as i32
         }
+        fd::FdKind::PipeRead { pipe } => {
+            let mut tmp = [0u8; 256];
+            let max = (len as usize).min(tmp.len());
+            loop {
+                if pending_for(pid) != 0 {
+                    return EINTR;
+                }
+                match fd::pipe_read(pipe, &mut tmp[..max]) {
+                    fd::PipeReadResult::Data(n) => {
+                        if !copy_to_user(page_dir, buf, &tmp[..n]) {
+                            return -1;
+                        }
+                        return n as i32;
+                    }
+                    fd::PipeReadResult::Empty(writers) => {
+                        if !writers {
+                            return 0;
+                        }
+                        sched::block_current(sched::BlockKind::Pipe);
+                    }
+                    fd::PipeReadResult::Invalid => return -1,
+                }
+            }
+        }
+        _ => -1,
     }
-    -1
 }
 
-fn sys_open(pid: usize, path_ptr: u32, path_len: u32) -> i32 {
-    if path_len == 0 || path_len > MAX_PATH as u32 {
-        return -1;
-    }
+fn sys_open(pid: usize, path_ptr: u32, path_len: u32, flags: u32) -> i32 {
     let page_dir = sched::task_page_dir(pid);
-    let mut buf = [0u8; MAX_PATH];
-    let n = path_len as usize;
-    if !copy_from_user(page_dir, path_ptr, &mut buf[..n]) {
-        return -1;
-    }
-    let path = match core::str::from_utf8(&buf[..n]) {
+    let mut raw = [0u8; MAX_PATH];
+    let n = match read_user_path(pid, path_ptr, path_len, &mut raw) {
+        Some(n) => n,
+        None => return -1,
+    };
+    let path_str = match core::str::from_utf8(&raw[..n]) {
         Ok(s) => s,
         Err(_) => return -1,
     };
-    let data = match ramfs::read_file(path) {
+    let mut absbuf = [0u8; 160];
+    let abs = match resolve_user_path_str(pid, path_str, &mut absbuf) {
+        Some(p) => p,
+        None => return -1,
+    };
+    if !vfs::exists(abs) {
+        if flags & fd::O_CREAT == 0 {
+            return -1;
+        }
+        if let Err(_) = vfs::touch(abs) {
+            return -1;
+        }
+    }
+    if vfs::is_dir(abs) {
+        return -1;
+    }
+    if flags & fd::O_TRUNC != 0 {
+        let _ = vfs::write_file(abs, &[]);
+    }
+    let data = match vfs::read_file(abs) {
         Some(d) => d,
         None => return -1,
     };
-    unsafe {
-        let files = &mut *core::ptr::addr_of_mut!(OPEN_FILES);
-        for i in 0..MAX_OPEN {
-            if !files[pid][i].used {
-                files[pid][i] = OpenFile {
-                    used: true,
-                    data: data.as_ptr(),
-                    len: data.len(),
-                    offset: 0,
-                };
-                return (3 + i) as i32;
+    let file_obj = match fd::create_file_obj(data) {
+        Some(o) => o,
+        None => return -1,
+    };
+    let new_fd = match fd::alloc_fd(pid) {
+        Some(f) => f,
+        None => {
+            fd::unref_file(file_obj);
+            return -1;
+        }
+    };
+    let writable = flags & (fd::O_WRONLY | fd::O_RDWR) != 0;
+    let append = flags & fd::O_APPEND != 0;
+    if !fd::install_file(pid, new_fd, file_obj, 0, writable, append, flags) {
+        fd::unref_file(file_obj);
+        return -1;
+    }
+    // install_file добавляет ссылку, освобождаем исходную ссылку create_file_obj.
+    fd::unref_file(file_obj);
+    let _ = page_dir;
+    new_fd as i32
+}
+
+fn sys_close(pid: usize, fd_num: u32) -> i32 {
+    fd::close(pid, fd_num as usize)
+}
+
+fn sys_pipe(pid: usize, fds_ptr: u32) -> i32 {
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, fds_ptr, 8, true) {
+        return -1;
+    }
+    let (rfd, wfd) = match fd::pipe_create(pid) {
+        Some(v) => v,
+        None => return -1,
+    };
+    let mut buf = [0u8; 8];
+    buf[0..4].copy_from_slice(&(rfd as u32).to_le_bytes());
+    buf[4..8].copy_from_slice(&(wfd as u32).to_le_bytes());
+    if !copy_to_user(page_dir, fds_ptr, &buf) {
+        fd::close(pid, rfd);
+        fd::close(pid, wfd);
+        return -1;
+    }
+    0
+}
+
+fn sys_dup(pid: usize, old: u32) -> i32 {
+    fd::dup(pid, old as usize, 0)
+}
+
+fn sys_dup2(pid: usize, old: u32, new: u32) -> i32 {
+    fd::dup2(pid, old as usize, new as usize)
+}
+
+fn sys_fcntl(pid: usize, fd_num: u32, cmd: u32, arg: u32) -> i32 {
+    fd::fcntl(pid, fd_num as usize, cmd, arg)
+}
+
+fn sys_brk(pid: usize, addr: u32) -> i32 {
+    let base = unsafe { (*core::ptr::addr_of!(BRK_BASE))[pid] };
+    let cur = unsafe { (*core::ptr::addr_of!(BRK_CUR))[pid] };
+    if addr == 0 {
+        return cur as i32;
+    }
+    if addr < base || addr >= USER_STACK_TOP - 64 * PAGE_SIZE {
+        return cur as i32;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    let old_end = (cur + 0xFFF) & !0xFFF;
+    let new_end = (addr + 0xFFF) & !0xFFF;
+    if new_end > old_end {
+        let mut page = old_end;
+        while page < new_end {
+            if map_user_page(page_dir, page, 0x07).is_none() {
+                // Откатываем уже отображённые страницы.
+                let mut undo = old_end;
+                while undo < page {
+                    unmap_user_page(page_dir, undo);
+                    undo += PAGE_SIZE;
+                }
+                return cur as i32;
             }
+            page += PAGE_SIZE;
+        }
+    } else if new_end < old_end {
+        let mut page = new_end;
+        while page < old_end {
+            unmap_user_page(page_dir, page);
+            page += PAGE_SIZE;
+        }
+    }
+    unsafe {
+        (*core::ptr::addr_of_mut!(BRK_CUR))[pid] = addr;
+    }
+    addr as i32
+}
+
+fn sys_mmap(pid: usize, args_ptr: u32) -> i32 {
+    let page_dir_chk = sched::task_page_dir(pid);
+    if !check_user_range(page_dir_chk, args_ptr, 16, false) {
+        return -1;
+    }
+    let mut raw = [0u8; 16];
+    if !copy_from_user(page_dir_chk, args_ptr, &mut raw) {
+        return -1;
+    }
+    let addr_hint = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let prot = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let flags = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
+    let _ = (prot, flags);
+    if len == 0 {
+        return -1;
+    }
+    let plen = (len + 0xFFF) & !0xFFF;
+    let page_dir = sched::task_page_dir(pid);
+    let mmaps = unsafe { &mut (*core::ptr::addr_of_mut!(MMAPS))[pid] };
+    let slot = match mmaps.iter().position(|m| !m.used) {
+        Some(s) => s,
+        None => return -1,
+    };
+    let mut addr = unsafe { (*core::ptr::addr_of!(MMAP_NEXT))[pid] };
+    if addr_hint >= MMAP_BASE
+        && addr_hint < MMAP_LIMIT
+        && addr_hint & 0xFFF == 0
+        && addr_hint >= addr
+    {
+        let mut free = true;
+        let mut p = addr_hint;
+        while p < addr_hint + plen {
+            if translate(page_dir, p).is_some() {
+                free = false;
+                break;
+            }
+            p += PAGE_SIZE;
+        }
+        if free {
+            addr = addr_hint;
+        }
+    }
+    if addr.checked_add(plen).map(|e| e > MMAP_LIMIT).unwrap_or(true) {
+        return -1;
+    }
+    let mut page = addr;
+    while page < addr + plen {
+        if translate(page_dir, page).is_some() {
+            return -1;
+        }
+        if map_user_page(page_dir, page, 0x07).is_none() {
+            let mut undo = addr;
+            while undo < page {
+                unmap_user_page(page_dir, undo);
+                undo += PAGE_SIZE;
+            }
+            return -1;
+        }
+        page += PAGE_SIZE;
+    }
+    mmaps[slot] = MmapRegion {
+        used: true,
+        addr,
+        len: plen,
+    };
+    unsafe {
+        let next = &mut *core::ptr::addr_of_mut!(MMAP_NEXT);
+        if addr + plen > next[pid] {
+            next[pid] = addr + plen;
+        }
+    }
+    addr as i32
+}
+
+fn sys_munmap(pid: usize, addr: u32, len: u32) -> i32 {
+    if len == 0 {
+        return -1;
+    }
+    let plen = (len + 0xFFF) & !0xFFF;
+    let page_dir = sched::task_page_dir(pid);
+    let mmaps = unsafe { &mut (*core::ptr::addr_of_mut!(MMAPS))[pid] };
+    for m in mmaps.iter_mut() {
+        if m.used && m.addr == addr {
+            let mut page = addr;
+            while page < addr + plen.min(m.len) {
+                unmap_user_page(page_dir, page);
+                page += PAGE_SIZE;
+            }
+            m.used = false;
+            return 0;
         }
     }
     -1
 }
 
-fn sys_close(pid: usize, fd: u32) -> i32 {
-    if fd < 3 {
+fn write_user_u32(page_dir: u32, ptr: u32, value: u32) -> bool {
+    copy_to_user(page_dir, ptr, &value.to_le_bytes())
+}
+
+fn sys_stat(pid: usize, path_ptr: u32, path_len: u32, stat_ptr: u32) -> i32 {
+    let page_dir = sched::task_page_dir(pid);
+    if !check_user_range(page_dir, stat_ptr, 64, true) {
         return -1;
     }
-    let idx = (fd - 3) as usize;
-    if idx >= MAX_OPEN {
+    let mut raw = [0u8; MAX_PATH];
+    let n = match read_user_path(pid, path_ptr, path_len, &mut raw) {
+        Some(n) => n,
+        None => return -1,
+    };
+    let path_str = match core::str::from_utf8(&raw[..n]) {
+        Ok(s) => s,
+        Err(_) => return -1,
+    };
+    let mut absbuf = [0u8; 160];
+    let abs = match resolve_user_path_str(pid, path_str, &mut absbuf) {
+        Some(p) => p,
+        None => return -1,
+    };
+    if !vfs::exists(abs) {
         return -1;
     }
-    unsafe {
-        let files = &mut *core::ptr::addr_of_mut!(OPEN_FILES);
-        if !files[pid][idx].used {
+    let is_dir = vfs::is_dir(abs);
+    let size = vfs::size(abs).unwrap_or(0) as u32;
+    let now = unix_time();
+    let mut st = [0u32; 16];
+    st[0] = 1; // dev
+    st[1] = 1; // ino
+    st[2] = if is_dir { 0x41ED } else { 0x81A4 };
+    st[3] = 1; // nlink
+    st[4] = 0; // uid
+    st[5] = 0; // gid
+    st[6] = 0; // rdev
+    st[8] = size;
+    st[9] = 512; // blksize
+    st[10] = (size + 511) / 512;
+    st[11] = now;
+    st[12] = now;
+    st[13] = now;
+    let mut bytes = [0u8; 64];
+    for i in 0..16 {
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&st[i].to_le_bytes());
+    }
+    if !copy_to_user(page_dir, stat_ptr, &bytes) {
+        return -1;
+    }
+    0
+}
+
+fn sys_lseek(pid: usize, fd_num: u32, off: i32, whence: u32) -> i32 {
+    let entry = match fd::get(pid, fd_num as usize) {
+        Some(e) => e,
+        None => return -1,
+    };
+    match entry.kind {
+        fd::FdKind::File { file, offset, .. } => {
+            let (_, len) = match fd::file_data(file) {
+                Some(v) => v,
+                None => return -1,
+            };
+            let base = match whence {
+                0 => 0i64,
+                1 => offset as i64,
+                2 => len as i64,
+                _ => return -1,
+            };
+            let new_off = base + off as i64;
+            if new_off < 0 || new_off > len as i64 {
+                return -1;
+            }
+            fd::set_offset(pid, fd_num as usize, new_off as usize);
+            new_off as i32
+        }
+        _ => -1,
+    }
+}
+
+fn sys_unlink(pid: usize, path_ptr: u32, path_len: u32) -> i32 {
+    let mut raw = [0u8; MAX_PATH];
+    let n = match read_user_path(pid, path_ptr, path_len, &mut raw) {
+        Some(n) => n,
+        None => return -1,
+    };
+    let path_str = match core::str::from_utf8(&raw[..n]) {
+        Ok(s) => s,
+        Err(_) => return -1,
+    };
+    let mut absbuf = [0u8; 160];
+    let abs = match resolve_user_path_str(pid, path_str, &mut absbuf) {
+        Some(p) => p,
+        None => return -1,
+    };
+    if vfs::is_dir(abs) {
+        return -1;
+    }
+    match vfs::remove_file(abs) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+fn sys_chdir(pid: usize, path_ptr: u32, path_len: u32) -> i32 {
+    let mut raw = [0u8; MAX_PATH];
+    let n = match read_user_path(pid, path_ptr, path_len, &mut raw) {
+        Some(n) => n,
+        None => return -1,
+    };
+    let path_str = match core::str::from_utf8(&raw[..n]) {
+        Ok(s) => s,
+        Err(_) => return -1,
+    };
+    let mut absbuf = [0u8; 160];
+    let abs = match resolve_user_path_str(pid, path_str, &mut absbuf) {
+        Some(p) => p,
+        None => return -1,
+    };
+    if !vfs::is_dir(abs) {
+        return -1;
+    }
+    let abs_owned = abs;
+    set_cwd(pid, abs_owned);
+    0
+}
+
+fn sys_getcwd(pid: usize, buf_ptr: u32, len: u32) -> i32 {
+    let page_dir = sched::task_page_dir(pid);
+    let cwd = cwd_of(pid);
+    let need = cwd.len() + 1;
+    if need > len as usize || !check_user_range(page_dir, buf_ptr, need as u32, true) {
+        return -1;
+    }
+    let mut tmp = [0u8; MAX_CWD + 1];
+    tmp[..cwd.len()].copy_from_slice(cwd.as_bytes());
+    tmp[cwd.len()] = 0;
+    if !copy_to_user(page_dir, buf_ptr, &tmp[..need]) {
+        return -1;
+    }
+    cwd.len() as i32
+}
+
+fn sys_time(pid: usize, ptr: u32) -> i32 {
+    let now = unix_time();
+    if ptr != 0 {
+        let page_dir = sched::task_page_dir(pid);
+        if !write_user_u32(page_dir, ptr, now) {
             return -1;
         }
-        files[pid][idx] = EMPTY_OPEN;
     }
+    now as i32
+}
+
+fn sys_setpgid(pid: usize, target: i32, pgid: i32) -> i32 {
+    let t = if target == 0 { pid } else { target as usize };
+    if t >= sched::MAX_TASKS || !sched::task_is_user(t) || sched::task_is_zombie(t) {
+        return -1;
+    }
+    if t != pid && sched::task_parent(t) != pid {
+        return -1;
+    }
+    let g = if pgid == 0 { t } else { pgid as usize };
+    if g >= sched::MAX_TASKS && g != 0 {
+        return -1;
+    }
+    sched::set_pgid(t, g);
     0
 }
 
 fn sys_sleep(pid: usize, ms: u32) -> i32 {
     let ms = ms.min(60_000);
-    let start = pit::ticks();
     let need = (ms + 9) / 10;
-    while pit::ticks().wrapping_sub(start) < need {
+    if need == 0 {
+        return 0;
+    }
+    let start = pit::ticks();
+    loop {
         if pending_for(pid) != 0 {
             return EINTR;
         }
-        sched::yield_now();
+        let elapsed = pit::ticks().wrapping_sub(start);
+        if elapsed >= need {
+            return 0;
+        }
+        sched::sleep_ticks(need - elapsed);
     }
-    0
+}
+
+#[derive(Clone, Copy)]
+struct ShebangInfo {
+    interp: [u8; 128],
+    interp_len: usize,
+    arg: [u8; 128],
+    arg_len: usize,
+}
+
+fn parse_shebang(data: &[u8]) -> Option<ShebangInfo> {
+    if data.len() < 2 || data[0] != b'#' || data[1] != b'!' {
+        return None;
+    }
+    let mut end = data.len();
+    for i in 2..data.len() {
+        if data[i] == b'\n' {
+            end = i;
+            break;
+        }
+    }
+    let line = &data[2..end];
+    let mut i = 0usize;
+    while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+        i += 1;
+    }
+    let start = i;
+    while i < line.len() && line[i] != b' ' && line[i] != b'\t' && line[i] != b'\r' {
+        i += 1;
+    }
+    if i == start || i - start > 128 {
+        return None;
+    }
+    let mut info = ShebangInfo {
+        interp: [0; 128],
+        interp_len: i - start,
+        arg: [0; 128],
+        arg_len: 0,
+    };
+    info.interp[..info.interp_len].copy_from_slice(&line[start..i]);
+    while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+        i += 1;
+    }
+    let arg_start = i;
+    let mut arg_end = line.len();
+    while arg_end > arg_start && (line[arg_end - 1] == b'\r' || line[arg_end - 1] == b' ') {
+        arg_end -= 1;
+    }
+    if arg_end > arg_start {
+        let alen = (arg_end - arg_start).min(128);
+        info.arg[..alen].copy_from_slice(&line[arg_start..arg_start + alen]);
+        info.arg_len = alen;
+    }
+    Some(info)
+}
+
+fn env_path(pid: usize) -> &'static str {
+    let envs = unsafe { &*core::ptr::addr_of!(ENV_STORE) };
+    for i in 0..envs.count {
+        let s = envs.get(i);
+        if let Some(rest) = s.strip_prefix("PATH=") {
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    let _ = pid;
+    state::get("PATH").unwrap_or("/bin:/")
+}
+
+/// Ищет исполняемый файл по имени в PATH (или разрешает путь относительно cwd).
+fn resolve_exec_path(pid: usize, path_str: &str, out: &mut [u8; 160]) -> Option<usize> {
+    if path_str.contains('/') {
+        return resolve_user_path(pid, path_str, out);
+    }
+    let path_env = env_path(pid);
+    let mut cand = [0u8; 160];
+    for dir in path_env.split(':') {
+        let d = if dir.is_empty() { "/" } else { dir };
+        let dtrim = d.trim_end_matches('/');
+        let total = dtrim.len() + 1 + path_str.len();
+        if total >= cand.len() {
+            continue;
+        }
+        let mut pos = 0usize;
+        if dtrim.is_empty() {
+            // корень
+            cand[0] = b'/';
+            pos = 1;
+        } else {
+            cand[..dtrim.len()].copy_from_slice(dtrim.as_bytes());
+            pos = dtrim.len();
+            cand[pos] = b'/';
+            pos += 1;
+        }
+        cand[pos..pos + path_str.len()].copy_from_slice(path_str.as_bytes());
+        pos += path_str.len();
+        let s = unsafe { core::str::from_utf8_unchecked(&cand[..pos]) };
+        if vfs::is_file(s) {
+            out[..pos].copy_from_slice(&cand[..pos]);
+            return Some(pos);
+        }
+    }
+    // Запасной вариант: /bin/<name>.
+    let prefix = "/bin/";
+    let total = prefix.len() + path_str.len();
+    if total < out.len() {
+        out[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        out[prefix.len()..total].copy_from_slice(path_str.as_bytes());
+        let s = unsafe { core::str::from_utf8_unchecked(&out[..total]) };
+        if vfs::is_file(s) {
+            return Some(total);
+        }
+    }
+    None
+}
+
+/// Перестраивает argv для shebang-скрипта: [interp, opt_arg?, script_path, orig_args[1..]].
+fn apply_shebang_args(
+    full_path: &str,
+    info: &ShebangInfo,
+) -> Option<()> {
+    unsafe {
+        let args_ptr = core::ptr::addr_of_mut!(ARG_STORE);
+        let orig = *args_ptr;
+        let mut new_args = EMPTY_STORE;
+        let interp_str = core::str::from_utf8(&info.interp[..info.interp_len]).ok()?;
+        if !new_args.push_str(interp_str) {
+            return None;
+        }
+        if info.arg_len > 0 {
+            let opt = core::str::from_utf8(&info.arg[..info.arg_len]).ok()?;
+            if !new_args.push_str(opt) {
+                return None;
+            }
+        }
+        if !new_args.push_str(full_path) {
+            return None;
+        }
+        for i in 1..orig.count {
+            if !new_args.push_str(orig.get(i)) {
+                return None;
+            }
+        }
+        *args_ptr = new_args;
+    }
+    Some(())
 }
 
 fn sys_fork(pid: usize, frame: *mut TrapFrame) -> i32 {
@@ -1209,11 +2367,8 @@ fn sys_fork(pid: usize, frame: *mut TrapFrame) -> i32 {
             return -1;
         }
     };
-    // Наследуем открытые файлы и обработчики сигналов.
-    unsafe {
-        let files = &mut *core::ptr::addr_of_mut!(OPEN_FILES);
-        files[child_pid] = files[pid];
-    }
+    fd::clone_task(child_pid, pid);
+    copy_proc_state(child_pid, pid);
     copy_signal_state(child_pid, pid);
     child_pid as i32
 }
@@ -1241,28 +2396,45 @@ fn sys_exec(pid: usize, frame: *mut TrapFrame, args_ptr: u32) -> i32 {
         Ok(s) => s,
         Err(_) => return -1,
     };
-    // Короткое имя ищем в /bin, полный путь используем как есть.
-    let mut full_buf = [0u8; MAX_PATH + 8];
-    let full_path: &str = if path_str.starts_with('/') {
-        path_str
-    } else {
-        let prefix = b"/bin/";
-        let total = prefix.len() + path_str.len();
-        if total > full_buf.len() {
-            return -1;
-        }
-        full_buf[..prefix.len()].copy_from_slice(prefix);
-        full_buf[prefix.len()..total].copy_from_slice(path_str.as_bytes());
-        unsafe { core::str::from_utf8_unchecked(&full_buf[..total]) }
-    };
     if !parse_user_args(old_dir, argv_ptr, envp_ptr, path_str) {
         return -1;
     }
+    let mut full_buf = [0u8; 160];
+    let full_len = match resolve_exec_path(pid, path_str, &mut full_buf) {
+        Some(l) => l,
+        None => return -1,
+    };
+    let full_path = unsafe { core::str::from_utf8_unchecked(&full_buf[..full_len]) };
     let data = match vfs::read_file(full_path) {
         Some(d) => d,
         None => return -1,
     };
-    let img = match load_elf(data) {
+    let mut image: &[u8] = data;
+    let mut exec_path_len = full_len;
+    let mut exec_path_buf = full_buf;
+    if let Some(info) = parse_shebang(data) {
+        let interp_str = match core::str::from_utf8(&info.interp[..info.interp_len]) {
+            Ok(s) => s,
+            Err(_) => return -1,
+        };
+        if apply_shebang_args(full_path, &info).is_none() {
+            return -1;
+        }
+        let mut interp_buf = [0u8; 160];
+        let interp_len = match resolve_user_path(pid, interp_str, &mut interp_buf) {
+            Some(l) => l,
+            None => return -1,
+        };
+        let interp_path = unsafe { core::str::from_utf8_unchecked(&interp_buf[..interp_len]) };
+        let interp_data = match vfs::read_file(interp_path) {
+            Some(d) => d,
+            None => return -1,
+        };
+        image = interp_data;
+        exec_path_buf[..interp_len].copy_from_slice(&interp_buf[..interp_len]);
+        exec_path_len = interp_len;
+    }
+    let img = match load_elf(image) {
         Ok(i) => i,
         Err(_) => return -1,
     };
@@ -1278,12 +2450,15 @@ fn sys_exec(pid: usize, frame: *mut TrapFrame, args_ptr: u32) -> i32 {
             return -1;
         }
     };
+    let exec_path = unsafe { core::str::from_utf8_unchecked(&exec_path_buf[..exec_path_len]) };
     // Переключаем адресное пространство и освобождаем старое.
     memory::switch_page_dir(img.page_dir);
     free_user_space(old_dir);
     sched::set_page_dir(pid, img.page_dir);
-    sched::set_task_name(pid, program_name(full_path));
+    sched::set_task_name(pid, program_name(exec_path));
     clear_signal_state(pid);
+    fd::close_cloexec(pid);
+    reset_heap_state(pid, img.end_addr);
     // Готовим кадр возврата в ring 3 на точку входа нового ELF.
     unsafe {
         let f = &mut *frame;
@@ -1307,56 +2482,57 @@ fn sys_exec(pid: usize, frame: *mut TrapFrame, args_ptr: u32) -> i32 {
     0
 }
 
+fn child_matches(pid: usize, t: usize, target: i32) -> bool {
+    if !sched::task_is_user(t) || sched::task_reaped(t) || sched::task_parent(t) != pid {
+        return false;
+    }
+    match target {
+        t if t > 0 => t == target,
+        -1 => true,
+        0 => sched::task_pgid(t) == sched::task_pgid(pid),
+        neg => sched::task_pgid(t) == (-neg) as usize,
+    }
+}
+
 fn sys_waitpid(pid: usize, target: i32, status_ptr: u32, options: u32) -> i32 {
     let page_dir = sched::task_page_dir(pid);
     if status_ptr != 0 && !check_user_range(page_dir, status_ptr, 4, true) {
         return -1;
     }
     let nohang = options & WNOHANG != 0;
+    let wuntraced = options & WUNTRACED != 0;
+    let _ = WCONTINUED;
     loop {
-        let mut chosen: Option<usize> = None;
-        if target > 0 {
-            let t = target as usize;
-            if t >= sched::MAX_TASKS
-                || !sched::task_is_user(t)
-                || sched::task_parent(t) != pid
-                || sched::task_reaped(t)
-            {
-                return -1;
+        let mut any_child = false;
+        let mut found: Option<(usize, u32, bool)> = None;
+        for t in 3..sched::MAX_TASKS {
+            if !child_matches(pid, t, target) {
+                continue;
             }
-            chosen = Some(t);
-        } else if target == -1 {
-            for t in 3..sched::MAX_TASKS {
-                if sched::task_is_user(t)
-                    && sched::task_parent(t) == pid
-                    && !sched::task_reaped(t)
-                {
-                    if sched::task_is_stopped(t) {
-                        chosen = Some(t);
-                        break;
-                    }
-                    if chosen.is_none() {
-                        chosen = Some(t);
-                    }
-                }
+            any_child = true;
+            if sched::task_is_zombie(t) {
+                found = Some((t, sched::task_exit_status(t), true));
+                break;
             }
-            if chosen.is_none() {
-                return -1;
+            if wuntraced && sched::task_is_job_stopped(t) && sched::take_stop_report(t) {
+                found = Some((t, sched::encode_stop(sched::task_stop_sig(t)), false));
+                break;
             }
-        } else {
-            return -1;
         }
-        let t = chosen.unwrap();
-        if sched::task_is_stopped(t) {
-            let code = sched::task_exit_code(t);
-            sched::mark_reaped(t);
+        if let Some((t, status, is_dead)) = found {
+            if is_dead {
+                sched::mark_reaped(t);
+            }
             if status_ptr != 0 {
-                let bytes = (code as u32).to_le_bytes();
+                let bytes = status.to_le_bytes();
                 if !copy_to_user(page_dir, status_ptr, &bytes) {
                     return -1;
                 }
             }
             return t as i32;
+        }
+        if !any_child {
+            return -1;
         }
         if nohang {
             return 0;
@@ -1364,25 +2540,61 @@ fn sys_waitpid(pid: usize, target: i32, status_ptr: u32, options: u32) -> i32 {
         if pending_for(pid) != 0 {
             return EINTR;
         }
-        sched::yield_now();
+        sched::block_current(sched::BlockKind::Child);
     }
 }
 
 fn sys_kill(target: i32, sig: u32) -> i32 {
-    if target <= 0 {
+    let pid = sched::current_pid();
+    if sig != 0 && !valid_sig(sig) {
         return -1;
     }
-    match send_signal(target as usize, sig) {
-        Ok(()) => 0,
-        Err(_) => -1,
+    if target < 0 {
+        let pgid = (-target) as usize;
+        if sig == 0 {
+            for t in 3..sched::MAX_TASKS {
+                if sched::task_is_user(t) && !sched::task_is_zombie(t) && sched::task_pgid(t) == pgid {
+                    return 0;
+                }
+            }
+            return -1;
+        }
+        if send_signal_group(pgid, sig) > 0 {
+            0
+        } else {
+            -1
+        }
+    } else if target == 0 {
+        let pgid = sched::task_pgid(pid);
+        if sig == 0 {
+            return 0;
+        }
+        if send_signal_group(pgid, sig) > 0 {
+            0
+        } else {
+            -1
+        }
+    } else {
+        let t = target as usize;
+        if sig == 0 {
+            return if sched::task_is_user(t) && !sched::task_is_zombie(t) {
+                0
+            } else {
+                -1
+            };
+        }
+        match send_signal(t, sig) {
+            Ok(()) => 0,
+            Err(_) => -1,
+        }
     }
 }
 
-/// Обработчик int 0x80: аргументы в ebx/ecx/edx, результат в eax.
+/// Обработчик int 0x80: аргументы в ebx/ecx/edx/esi, результат в eax.
 pub fn syscall_dispatch(frame: *mut TrapFrame) {
-    let (num, a1, a2, a3) = unsafe {
+    let (num, a1, a2, a3, a4) = unsafe {
         let f = &*frame;
-        (f.eax, f.ebx, f.ecx, f.edx)
+        (f.eax, f.ebx, f.ecx, f.edx, f.esi)
     };
     let pid = sched::current_pid();
     if num == SYS_SIGRETURN {
@@ -1404,13 +2616,38 @@ pub fn syscall_dispatch(frame: *mut TrapFrame) {
             0
         }
         SYS_SLEEP => sys_sleep(pid, a1),
-        SYS_OPEN => sys_open(pid, a1, a2),
+        SYS_OPEN => sys_open(pid, a1, a2, a3),
         SYS_CLOSE => sys_close(pid, a1),
         SYS_FORK => sys_fork(pid, frame),
         SYS_EXEC => sys_exec(pid, frame, a1),
         SYS_WAITPID => sys_waitpid(pid, a1 as i32, a2, a3),
         SYS_KILL => sys_kill(a1 as i32, a2),
         SYS_SIGNAL => sys_signal(pid, a1, a2, a3),
+        SYS_PIPE => sys_pipe(pid, a1),
+        SYS_DUP => sys_dup(pid, a1),
+        SYS_DUP2 => sys_dup2(pid, a1, a2),
+        SYS_FCNTL => sys_fcntl(pid, a1, a2, a3),
+        SYS_BRK => sys_brk(pid, a1),
+        SYS_MMAP => sys_mmap(pid, a1),
+        SYS_MUNMAP => sys_munmap(pid, a1, a2),
+        SYS_STAT => sys_stat(pid, a1, a2, a3),
+        SYS_LSEEK => sys_lseek(pid, a1, a2 as i32, a3),
+        SYS_UNLINK => sys_unlink(pid, a1, a2),
+        SYS_CHDIR => sys_chdir(pid, a1, a2),
+        SYS_GETCWD => sys_getcwd(pid, a1, a2),
+        SYS_TIME => sys_time(pid, a1),
+        SYS_GETPPID => sched::task_parent(pid) as i32,
+        SYS_SIGACTION => sys_sigaction(pid, a1, a2, a3),
+        SYS_SIGPROCMASK => sys_sigprocmask(pid, a1, a2, a3),
+        SYS_SETPGID => sys_setpgid(pid, a1 as i32, a2 as i32),
+        SYS_GETPGID => {
+            let t = if a1 == 0 { pid } else { a1 as usize };
+            if t < sched::MAX_TASKS && sched::task_is_user(t) {
+                sched::task_pgid(t) as i32
+            } else {
+                -1
+            }
+        }
         _ => -1,
     };
     unsafe {
@@ -1457,13 +2694,20 @@ fn program_name(arg: &str) -> &'static str {
         "forkdemo" => "forkdemo",
         "sigtest" => "sigtest",
         "execdemo" => "execdemo",
+        "heapdemo" => "heapdemo",
+        "pipedemo" => "pipedemo",
+        "sigchld" => "sigchld",
+        "showargs" => "showargs",
+        "tcpdemo" => "tcpdemo",
+        "udpdemo" => "udpdemo",
         _ => "user",
     }
 }
 
 fn print_usage() {
     oprintln!("usage: run [-b] <program> [args]...");
-    oprintln!("programs in /bin: hello, echo, counter, bad, spin, forkdemo, sigtest, execdemo");
+    oprintln!("programs in /bin: hello, echo, counter, bad, spin, forkdemo, sigtest, execdemo,");
+    oprintln!("  heapdemo, pipedemo, sigchld, showargs");
 }
 
 fn prepare_run_args(prog: &str, extra: &[&str]) -> bool {
@@ -1485,8 +2729,104 @@ fn prepare_run_args(prog: &str, extra: &[&str]) -> bool {
     }
 }
 
+pub fn resolve_shell_program(arg: &str, out: &mut [u8; 160]) -> Option<usize> {
+    if arg.contains('/') {
+        let mut abs = [0u8; 160];
+        let s = vfs::abs_path(arg, &mut abs);
+        if vfs::is_file(s) {
+            let n = s.len();
+            out[..n].copy_from_slice(s.as_bytes());
+            return Some(n);
+        }
+        return None;
+    }
+    let path_env = state::get("PATH").unwrap_or("/bin:/");
+    let mut cand = [0u8; 160];
+    for dir in path_env.split(':') {
+        let d = if dir.is_empty() { "/" } else { dir };
+        let dtrim = d.trim_end_matches('/');
+        let mut pos = 0usize;
+        if dtrim.is_empty() {
+            cand[0] = b'/';
+            pos = 1;
+        } else {
+            if dtrim.len() + 1 + arg.len() >= cand.len() {
+                continue;
+            }
+            cand[..dtrim.len()].copy_from_slice(dtrim.as_bytes());
+            pos = dtrim.len();
+            cand[pos] = b'/';
+            pos += 1;
+        }
+        if pos + arg.len() >= cand.len() {
+            continue;
+        }
+        cand[pos..pos + arg.len()].copy_from_slice(arg.as_bytes());
+        pos += arg.len();
+        let s = unsafe { core::str::from_utf8_unchecked(&cand[..pos]) };
+        if vfs::is_file(s) {
+            out[..pos].copy_from_slice(&cand[..pos]);
+            return Some(pos);
+        }
+    }
+    let prefix = "/bin/";
+    let total = prefix.len() + arg.len();
+    if total < out.len() {
+        out[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        out[prefix.len()..total].copy_from_slice(arg.as_bytes());
+        let s = unsafe { core::str::from_utf8_unchecked(&out[..total]) };
+        if vfs::is_file(s) {
+            return Some(total);
+        }
+    }
+    None
+}
+
+fn remove_job_for_pid(pid: usize) {
+    for id in 1..=job::MAX_JOBS + 1 {
+        if let Some(j) = job::get(id) {
+            if j.leader == pid {
+                job::remove(id);
+                break;
+            }
+        }
+    }
+}
+
+fn report_wait(pid: usize, prefix: &str) -> i32 {
+    let status = sched::task_exit_status(pid);
+    let code = sched::status_to_code(status);
+    if sched::task_is_job_stopped(pid) {
+        let sig = sched::task_stop_sig(pid);
+        oprintln!("{}: pid {} stopped by signal {} (status 0x{:04x})", prefix, pid, sig, status);
+        return 128 + sig as i32;
+    }
+    if status & 0x7f != 0 && status & 0x7f != 0x7f {
+        oprintln!(
+            "{}: pid {} killed by signal {} (status 0x{:04x})",
+            prefix,
+            pid,
+            status & 0x7f,
+            status
+        );
+    } else {
+        oprintln!(
+            "{}: pid {} exited with code {} (status 0x{:04x})",
+            prefix,
+            pid,
+            code,
+            status
+        );
+    }
+    code
+}
+
 pub fn cmd_run(args: &[&str]) -> i32 {
-    let mut background = false;
+    cmd_run_with_bg(args, false)
+}
+
+pub fn cmd_run_with_bg(args: &[&str], shell_bg: bool) -> i32 {
+    let mut background = shell_bg;
     let mut idx = 0usize;
     while idx < args.len() && args[idx].starts_with('-') {
         match args[idx] {
@@ -1510,31 +2850,89 @@ pub fn cmd_run(args: &[&str]) -> i32 {
     }
     let arg = args[idx];
     let extra = &args[idx + 1..];
-    let mut path_buf = [0u8; 64];
-    let path: &str = if arg.starts_with('/') {
-        arg
-    } else {
-        bin_path(arg, &mut path_buf)
+    let mut path_buf = [0u8; 160];
+    let path_len = match resolve_shell_program(arg, &mut path_buf) {
+        Some(n) => n,
+        None => {
+            errln!("run: {}: no such program", arg);
+            return 1;
+        }
     };
-    let data = match vfs::read_file(path) {
+    let path_str = unsafe { core::str::from_utf8_unchecked(&path_buf[..path_len]) };
+    let data = match vfs::read_file(path_str) {
         Some(d) => d,
         None => {
             errln!("run: {}: no such program", arg);
             return 1;
         }
     };
-    let img = match load_elf(data) {
+    let mut image: &[u8] = data;
+    let mut name = program_name(path_str);
+    if let Some(info) = parse_shebang(data) {
+        unsafe {
+            let args_ptr = core::ptr::addr_of_mut!(ARG_STORE);
+            let envs_ptr = core::ptr::addr_of_mut!(ENV_STORE);
+            let args_store = &mut *args_ptr;
+            let envs_store = &mut *envs_ptr;
+            args_store.clear();
+            envs_store.clear();
+            let interp_str = match core::str::from_utf8(&info.interp[..info.interp_len]) {
+                Ok(s) => s,
+                Err(_) => {
+                    errln!("run: bad shebang");
+                    return 1;
+                }
+            };
+            let mut ok = args_store.push_str(interp_str);
+            if ok && info.arg_len > 0 {
+                if let Ok(opt) = core::str::from_utf8(&info.arg[..info.arg_len]) {
+                    ok = args_store.push_str(opt);
+                } else {
+                    ok = false;
+                }
+            }
+            if ok {
+                ok = args_store.push_str(path_str);
+            }
+            for &a in extra {
+                if ok {
+                    ok = args_store.push_str(a);
+                }
+            }
+            fill_env_from_state(envs_store);
+            if !ok {
+                errln!("run: arguments too long");
+                return 1;
+            }
+        }
+        let mut interp_buf = [0u8; 160];
+        let interp_str = unsafe {
+            core::str::from_utf8_unchecked(&info.interp[..info.interp_len])
+        };
+        let abs = vfs::abs_path(interp_str, &mut interp_buf);
+        let interp_path = unsafe { core::str::from_utf8_unchecked(abs.as_bytes()) };
+        let interp_data = match vfs::read_file(interp_path) {
+            Some(d) => d,
+            None => {
+                errln!("run: {}: interpreter not found", interp_str);
+                return 1;
+            }
+        };
+        image = interp_data;
+        name = program_name(interp_path);
+    } else {
+        if !prepare_run_args(arg, extra) {
+            errln!("run: arguments too long");
+            return 1;
+        }
+    }
+    let img = match load_elf(image) {
         Ok(i) => i,
         Err(e) => {
             errln!("run: {}: {}", arg, e);
             return 1;
         }
     };
-    if !prepare_run_args(arg, extra) {
-        errln!("run: arguments too long");
-        free_user_space(img.page_dir);
-        return 1;
-    }
     let user_sp = unsafe {
         let args = &*core::ptr::addr_of!(ARG_STORE);
         let envs = &*core::ptr::addr_of!(ENV_STORE);
@@ -1548,8 +2946,7 @@ pub fn cmd_run(args: &[&str]) -> i32 {
             return 1;
         }
     };
-    let name = program_name(arg);
-    let pid = match sched::spawn_user(name, img.page_dir, img.entry, user_sp, 0) {
+    let pid = match sched::spawn_user(name, img.page_dir, img.entry, user_sp, 0, 0) {
         Ok(p) => p,
         Err(e) => {
             errln!("run: {}", e);
@@ -1557,50 +2954,113 @@ pub fn cmd_run(args: &[&str]) -> i32 {
             return 1;
         }
     };
+    fd::init_task(pid);
+    init_proc_state(pid, img.end_addr);
+    clear_signal_state(pid);
+    let job_id = job::add(pid, pid, name);
     if background {
-        oprintln!("run: started {} as pid {}", name, pid);
+        oprintln!("run: started {} as pid {} [job {}]", name, pid, job_id);
         return 0;
     }
     sched::set_foreground(pid);
     let code = sched::wait_pid(pid);
     sched::set_foreground(0);
+    job::update();
+    if sched::task_is_job_stopped(pid) {
+        let sig = sched::task_stop_sig(pid);
+        oprintln!("run: {} stopped by signal {} [job {}]", name, sig, job_id);
+        return 128 + sig as i32;
+    }
     oprintln!("run: {} exited with code {}", name, code);
+    remove_job_for_pid(pid);
     code
 }
 
 pub fn cmd_wait(args: &[&str]) -> i32 {
-    if args.len() > 1 {
-        errln!("usage: wait [pid]");
-        return 2;
+    let mut nohang = false;
+    let mut pid_arg: Option<&str> = None;
+    for &a in args {
+        if a == "-n" {
+            nohang = true;
+        } else if pid_arg.is_none() {
+            pid_arg = Some(a);
+        } else {
+            errln!("usage: wait [-n] [pid]");
+            return 2;
+        }
     }
-    if args.len() == 1 {
-        let pid = match crate::textutil::parse_i64(args[0]) {
+    if let Some(ps) = pid_arg {
+        let pid = match crate::textutil::parse_i64(ps) {
             Some(v) if v >= 0 => v as usize,
             _ => {
-                errln!("wait: bad pid '{}'", args[0]);
+                errln!("wait: bad pid '{}'", ps);
                 return 2;
             }
         };
-        if pid >= sched::MAX_TASKS || !sched::task_is_user(pid) {
-            errln!("wait: {}: no such process", pid);
+        if pid >= sched::MAX_TASKS || !sched::task_is_user(pid) || sched::task_parent(pid) != 0 {
+            errln!("wait: {}: no such child", pid);
             return 1;
+        }
+        if nohang {
+            if sched::task_is_zombie(pid) {
+                sched::mark_reaped(pid);
+                let code = report_wait(pid, "wait");
+                remove_job_for_pid(pid);
+                return code;
+            }
+            if sched::task_is_job_stopped(pid) {
+                return report_wait(pid, "wait");
+            }
+            oprintln!("wait: pid {} is still running (WNOHANG)", pid);
+            return 0;
         }
         sched::set_foreground(pid);
         let code = sched::wait_pid(pid);
         sched::set_foreground(0);
-        oprintln!("wait: pid {} exited with code {}", pid, code);
+        job::update();
+        let code = report_wait(pid, "wait");
+        if !sched::task_is_job_stopped(pid) {
+            remove_job_for_pid(pid);
+        }
+        let _ = code;
         return code;
     }
     let mut any = false;
     let mut status = 0;
+    if nohang {
+        let mut ready = false;
+        for pid in 3..sched::MAX_TASKS {
+            if sched::task_is_user(pid) && sched::task_parent(pid) == 0 && !sched::task_reaped(pid) {
+                any = true;
+                if sched::task_is_zombie(pid) {
+                    sched::mark_reaped(pid);
+                    status = report_wait(pid, "wait");
+                    remove_job_for_pid(pid);
+                    ready = true;
+                } else if sched::task_is_job_stopped(pid) {
+                    status = report_wait(pid, "wait");
+                    ready = true;
+                }
+            }
+        }
+        if !any {
+            oprintln!("wait: no child processes");
+        } else if !ready {
+            oprintln!("wait: no child ready (WNOHANG)");
+        }
+        return status;
+    }
     for pid in 3..sched::MAX_TASKS {
         if sched::task_is_user(pid) && sched::task_parent(pid) == 0 && !sched::task_reaped(pid) {
             any = true;
             sched::set_foreground(pid);
-            let code = sched::wait_pid(pid);
+            sched::wait_pid(pid);
             sched::set_foreground(0);
-            oprintln!("wait: pid {} exited with code {}", pid, code);
-            status = code;
+            job::update();
+            status = report_wait(pid, "wait");
+            if !sched::task_is_job_stopped(pid) {
+                remove_job_for_pid(pid);
+            }
         }
     }
     if !any {

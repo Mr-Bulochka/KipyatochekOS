@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--port", type=int, default=45502)
     ap.add_argument("--no-shot", action="store_true")
     ap.add_argument("--no-net", action="store_true", help="do not attach the e1000 NIC")
+    ap.add_argument("--vga", default="std", help="QEMU -vga option (default std)")
     ap.add_argument("--disk", default="", help="attach a raw FAT32 image as an IDE disk")
     args = ap.parse_args()
 
@@ -96,7 +97,7 @@ def main():
 
     qemu_args = [
         args.qemu, "-m", str(args.memory), "-kernel", args.kernel,
-        "-accel", "tcg", "-vga", "std", "-display", "none", "-monitor", "none",
+        "-accel", "tcg", "-vga", args.vga, "-display", "none", "-monitor", "none",
         "-serial", "file:" + args.serial,
         "-qmp", f"tcp:127.0.0.1:{args.port},server,nowait",
     ]
@@ -123,11 +124,52 @@ def main():
                 hmp(f, "sendkey ctrl-c")
                 time.sleep(max(args.wait, 0.3))
                 continue
+            if stripped.startswith("@mouse "):
+                parts = stripped.split()
+                try:
+                    dx = int(parts[1]); dy = int(parts[2])
+                except (IndexError, ValueError):
+                    dx = 0; dy = 0
+                r = cmd(f, {"execute": "input-send-event", "arguments": {"events": [
+                    {"type": "rel", "data": {"axis": "x", "value": dx}},
+                    {"type": "rel", "data": {"axis": "y", "value": dy}},
+                ]}})
+                if "error" in r:
+                    print("mouse error:", r, file=sys.stderr)
+                time.sleep(max(args.wait, 0.2))
+                continue
+            if stripped.startswith("@click"):
+                parts = stripped.split()
+                btn = parts[1] if len(parts) > 1 else "left"
+                cmd(f, {"execute": "input-send-event", "arguments": {"events": [
+                    {"type": "btn", "data": {"down": True, "button": btn}},
+                ]}})
+                time.sleep(0.08)
+                cmd(f, {"execute": "input-send-event", "arguments": {"events": [
+                    {"type": "btn", "data": {"down": False, "button": btn}},
+                ]}})
+                time.sleep(max(args.wait, 0.2))
+                continue
             if stripped.startswith("@wait "):
                 try:
                     time.sleep(float(stripped.split(None, 1)[1]))
                 except ValueError:
                     pass
+                continue
+            if stripped.startswith("@key "):
+                keyname = stripped.split(None, 1)[1].strip()
+                hmp(f, "sendkey " + keyname)
+                time.sleep(max(args.wait, 0.2))
+                continue
+            if command.startswith("@type "):
+                text = command[len("@type "):]
+                for ch in text:
+                    if ch == " ":
+                        hmp(f, "sendkey spc")
+                    else:
+                        hmp(f, "sendkey " + key_for(ch))
+                    time.sleep(0.03)
+                time.sleep(max(args.wait, 0.2))
                 continue
             for ch in command:
                 hmp(f, "sendkey " + key_for(ch))

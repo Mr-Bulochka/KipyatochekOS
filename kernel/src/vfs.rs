@@ -1,14 +1,103 @@
 // Небольшой слой между командами shell и файловыми системами:
 // пути /disk/... уходят в FAT32, остальные — в ramfs.
+// Здесь же хранится текущий каталог shell (может быть /disk/...).
 
 use crate::allocator;
 use crate::fat32;
 use crate::ramfs;
 
 pub const DISK_READ_MAX: usize = 1024 * 1024;
+pub const PATH_MAX: usize = 160;
 
 static mut DISK_BUF0: [u8; DISK_READ_MAX] = [0; DISK_READ_MAX];
 static mut DISK_BUF1: [u8; DISK_READ_MAX] = [0; DISK_READ_MAX];
+
+static mut SHELL_CWD: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut SHELL_CWD_LEN: usize = 0;
+
+fn init_cwd() {
+    unsafe {
+        let cwd = &mut *core::ptr::addr_of_mut!(SHELL_CWD);
+        cwd[0] = b'/';
+        SHELL_CWD_LEN = 1;
+    }
+}
+
+pub fn shell_cwd() -> &'static str {
+    unsafe {
+        let len = *core::ptr::addr_of!(SHELL_CWD_LEN);
+        if len == 0 {
+            init_cwd();
+            return "/";
+        }
+        let cwd = &*core::ptr::addr_of!(SHELL_CWD);
+        core::str::from_utf8_unchecked(&cwd[..len])
+    }
+}
+
+pub fn set_shell_cwd(path: &str) {
+    if path.is_empty() || path.len() >= PATH_MAX {
+        return;
+    }
+    unsafe {
+        let cwd = &mut *core::ptr::addr_of_mut!(SHELL_CWD);
+        cwd[..path.len()].copy_from_slice(path.as_bytes());
+        SHELL_CWD_LEN = path.len();
+    }
+}
+
+/// Нормализует путь относительно базового каталога (без обращения к ФС).
+pub fn normalize<'a>(base: &str, path: &str, out: &'a mut [u8; PATH_MAX]) -> &'a str {
+    let mut comps: [(&str, usize); 40] = [("", 0); 40];
+    let mut n = 0usize;
+    let start_base = if path.starts_with('/') { "/" } else { base };
+    for c in start_base.split('/') {
+        if !c.is_empty() && c != "." {
+            if n >= comps.len() {
+                return "/";
+            }
+            comps[n] = (c, c.len());
+            n += 1;
+        }
+    }
+    for c in path.split('/') {
+        if c.is_empty() || c == "." {
+            continue;
+        }
+        if c == ".." {
+            if n > 0 {
+                n -= 1;
+            }
+            continue;
+        }
+        if n >= comps.len() {
+            return "/";
+        }
+        comps[n] = (c, c.len());
+        n += 1;
+    }
+    if n == 0 {
+        out[0] = b'/';
+        return unsafe { core::str::from_utf8_unchecked(&out[..1]) };
+    }
+    let mut pos = 0usize;
+    for &(comp, clen) in &comps[..n] {
+        if pos + 1 + clen > out.len() {
+            return "/";
+        }
+        out[pos] = b'/';
+        pos += 1;
+        out[pos..pos + clen].copy_from_slice(comp.as_bytes());
+        pos += clen;
+    }
+    unsafe { core::str::from_utf8_unchecked(&out[..pos]) }
+}
+
+/// Абсолютный нормализованный путь относительно текущего каталога shell.
+pub fn abs_path<'a>(path: &str, out: &'a mut [u8; PATH_MAX]) -> &'a str {
+    let base = shell_cwd();
+    normalize(base, path, out)
+}
 
 pub fn is_disk_path(path: &str) -> bool {
     path == "/disk" || path.starts_with("/disk/")
@@ -48,41 +137,49 @@ fn read_disk_file(path: &str, slot: usize) -> Option<&'static [u8]> {
 
 /// Читает файл из ramfs или FAT32. Для диска используется статический буфер.
 pub fn read_file(path: &str) -> Option<&'static [u8]> {
-    if is_disk_path(path) {
-        read_disk_file(path, 0)
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        read_disk_file(abs, 0)
     } else {
-        ramfs::read_file(path)
+        ramfs::read_file(abs)
     }
 }
 
 /// То же, но с выбором одного из двух буферов (нужно для cmp двух файлов с диска).
 pub fn read_file_slot(path: &str, slot: usize) -> Option<&'static [u8]> {
-    if is_disk_path(path) {
-        read_disk_file(path, slot)
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        read_disk_file(abs, slot)
     } else {
-        ramfs::read_file(path)
+        ramfs::read_file(abs)
     }
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
-    if is_disk_path(path) {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
         if !fat32::is_mounted() {
             return Err("disk not mounted");
         }
-        fat32::write_file(disk_rel(path), data)
+        fat32::write_file(disk_rel(abs), data)
     } else {
-        ramfs::write_file(path, data)
+        ramfs::write_file(abs, data)
     }
 }
 
 pub fn append_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
-    if !is_disk_path(path) {
-        return ramfs::append_file(path, data);
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if !is_disk_path(abs) {
+        return ramfs::append_file(abs, data);
     }
     if !fat32::is_mounted() {
         return Err("disk not mounted");
     }
-    let rel = disk_rel(path);
+    let rel = disk_rel(abs);
     let old_len = match fat32::resolve(rel) {
         Ok(node) => {
             if node.is_dir {
@@ -105,7 +202,7 @@ pub fn append_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     }
     unsafe {
         if old_len > 0 {
-            let old = match read_disk_file(path, 1) {
+            let old = match read_disk_file(abs, 1) {
                 Some(d) => d,
                 None => {
                     allocator::dealloc(buf);
@@ -129,13 +226,15 @@ pub fn append_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
 }
 
 pub fn touch(path: &str) -> Result<(), &'static str> {
-    if !is_disk_path(path) {
-        return ramfs::touch(path);
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if !is_disk_path(abs) {
+        return ramfs::touch(abs);
     }
     if !fat32::is_mounted() {
         return Err("disk not mounted");
     }
-    let rel = disk_rel(path);
+    let rel = disk_rel(abs);
     if fat32::resolve(rel).is_ok() {
         return Ok(());
     }
@@ -143,21 +242,31 @@ pub fn touch(path: &str) -> Result<(), &'static str> {
 }
 
 pub fn exists(path: &str) -> bool {
-    if is_disk_path(path) {
-        fat32::is_mounted() && fat32::resolve(disk_rel(path)).is_ok()
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        if abs == "/disk" {
+            return fat32::is_mounted();
+        }
+        fat32::is_mounted() && fat32::resolve(disk_rel(abs)).is_ok()
     } else {
-        ramfs::resolve(path).is_some()
+        ramfs::resolve(abs).is_some()
     }
 }
 
 pub fn is_dir(path: &str) -> bool {
-    if is_disk_path(path) {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        if abs == "/disk" {
+            return fat32::is_mounted();
+        }
         fat32::is_mounted()
-            && fat32::resolve(disk_rel(path))
+            && fat32::resolve(disk_rel(abs))
                 .map(|n| n.is_dir)
                 .unwrap_or(false)
     } else {
-        ramfs::resolve(path)
+        ramfs::resolve(abs)
             .map(|idx| ramfs::is_dir(idx))
             .unwrap_or(false)
     }
@@ -168,15 +277,17 @@ pub fn is_file(path: &str) -> bool {
 }
 
 pub fn size(path: &str) -> Option<usize> {
-    if is_disk_path(path) {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
         if !fat32::is_mounted() {
             return None;
         }
-        fat32::resolve(disk_rel(path))
+        fat32::resolve(disk_rel(abs))
             .ok()
             .map(|n| n.size as usize)
     } else {
-        let idx = ramfs::resolve(path)?;
+        let idx = ramfs::resolve(abs)?;
         if idx == ramfs::ROOT {
             Some(0)
         } else {
@@ -186,12 +297,105 @@ pub fn size(path: &str) -> Option<usize> {
 }
 
 pub fn remove_file(path: &str) -> Result<(), &'static str> {
-    if is_disk_path(path) {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
         if !fat32::is_mounted() {
             return Err("disk not mounted");
         }
-        fat32::delete_file(disk_rel(path))
+        fat32::delete_file(disk_rel(abs))
     } else {
-        ramfs::remove_path(path, false)
+        ramfs::remove_path(abs, false)
     }
+}
+
+pub fn mkdir(path: &str) -> Result<(), &'static str> {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        if !fat32::is_mounted() {
+            return Err("disk not mounted");
+        }
+        fat32::mkdir(disk_rel(abs))
+    } else {
+        ramfs::mkdir(abs)
+    }
+}
+
+pub fn rmdir(path: &str) -> Result<(), &'static str> {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if is_disk_path(abs) {
+        if !fat32::is_mounted() {
+            return Err("disk not mounted");
+        }
+        fat32::rmdir(disk_rel(abs))
+    } else {
+        ramfs::rmdir(abs)
+    }
+}
+
+pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
+    let mut sbuf = [0u8; PATH_MAX];
+    let mut dbuf = [0u8; PATH_MAX];
+    let s_abs = abs_path(src, &mut sbuf);
+    let d_abs = abs_path(dst, &mut dbuf);
+    if is_disk_path(s_abs) && is_disk_path(d_abs) {
+        if !fat32::is_mounted() {
+            return Err("disk not mounted");
+        }
+        fat32::rename(disk_rel(s_abs), disk_rel(d_abs))
+    } else if !is_disk_path(s_abs) && !is_disk_path(d_abs) {
+        ramfs::rename(s_abs, d_abs)
+    } else {
+        Err("mv between disk and ramfs is not supported")
+    }
+}
+
+pub fn mkdir_p(path: &str) -> Result<(), &'static str> {
+    let mut buf = [0u8; PATH_MAX];
+    let abs = abs_path(path, &mut buf);
+    if !is_disk_path(abs) {
+        return ramfs::mkdir_p(abs);
+    }
+    if !fat32::is_mounted() {
+        return Err("disk not mounted");
+    }
+    let rel = disk_rel(abs);
+    if rel.is_empty() {
+        return Ok(());
+    }
+    let mut cur = [0u8; PATH_MAX];
+    let mut pos = 0usize;
+    for comp in rel.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." {
+            return Err("bad path");
+        }
+        if pos + 1 + comp.len() >= cur.len() {
+            return Err("path too long");
+        }
+        if pos > 0 {
+            cur[pos] = b'/';
+            pos += 1;
+        }
+        cur[pos..pos + comp.len()].copy_from_slice(comp.as_bytes());
+        pos += comp.len();
+        let cstr = unsafe { core::str::from_utf8_unchecked(&cur[..pos]) };
+        match fat32::resolve(cstr) {
+            Ok(n) => {
+                if !n.is_dir {
+                    return Err("not a directory");
+                }
+            }
+            Err(_) => fat32::mkdir(cstr)?,
+        }
+    }
+    Ok(())
+}
+
+pub fn init() {
+    init_cwd();
 }

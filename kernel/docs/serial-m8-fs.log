@@ -1,0 +1,43 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> cd /disk
+> pwd
+/disk
+> ls
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  hello.txt  readme.txt
+> cat readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> mkdir testdir
+> mkdir testdir/sub
+> write testdir/sub/a.txt hello-disk
+wrote 10 bytes to testdir/sub/a.txt
+> mv testdir/sub/a.txt testdir/b.txt
+> cat testdir/b.txt
+hello-disk
+> rm testdir/b.txt
+> rmdir testdir/sub
+> rmdir testdir
+> cd ..
+> pwd
+/
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K    132K   1914K    6%  /
+entries: 22/64 (files 18, dirs 4), file data: 135345 bytes
+fat32         64496K      3K  64492K    0%  /disk
+disk: 128992 clusters (128985 free, 512 B each), label 'KOSDISK', ide0 master
+> 

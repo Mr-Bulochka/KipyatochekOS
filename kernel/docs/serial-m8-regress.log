@@ -1,0 +1,255 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> version
+kOS kernel 0.8 (milestone 8)
+> uname -a
+kOS kos 0.8 i686 (Rust no_std, milestone 8)
+> help
+kOS shell commands (146):
+
+[files]
+  ls           list directory contents
+  cd           change current directory
+  pwd          print current directory
+  mkdir        create directories
+  rmdir        remove empty directories
+  rm           remove files or directories
+  cp           copy files or directories
+  mv           move or rename files
+  touch        create empty file if missing
+  stat         show file status
+  tree         show directory tree
+  find         find files by glob pattern
+  du           show disk usage of files
+  df           show ramfs, heap and disk usage
+  cat          print files or stdin
+  head         print first N lines (10)
+  tail         print last N lines (10)
+  wc           count lines, words, bytes
+  more         page through text 20 lines at a time
+  less         alias for more
+  write        create/overwrite file with text
+  append       append text to file
+  file         guess file type
+  basename     strip directory from path
+  dirname      strip last component from path
+  realpath     resolve path to canonical form
+  mkfile       create file filled with zeros
+  cmp          compare two files byte by byte
+  pushd        push directory on stack and cd
+  popd         pop directory from stack and cd
+  dirs         show directory stack
+
+[text]
+  echo         print text
+  printf       formatted output (%s %d %x ...)
+  grep         search lines (^ $ . *)
+  sort         sort lines
+  uniq         filter adjacent duplicate lines
+  cut          select fields or characters
+  tr           translate or delete characters
+  rev          reverse characters in each line
+  tac          reverse line order
+  nl           number lines
+  tee          copy stdin to file and stdout
+  hexdump      hex dump
+  od           alias for hexdump
+  xxd          alias for hexdump
+  base64       base64 encode/decode
+  md5sum       MD5 checksum
+  sha1sum      SHA-1 checksum
+  sha256sum    SHA-256 checksum
+  crc32        CRC-32 checksum
+  strings      print printable strings
+  upper        convert ASCII to uppercase
+  lower        convert ASCII to lowercase
+  rot13        ROT13 cipher
+  fold         wrap lines at width N
+  sed          simple substitution
+
+[math]
+  calc         integer calculator (+ - * / % ** & | ^ << >>)
+  expr         alias for calc
+  seq          print number sequence
+  rand         random number in 0..max (100)
+  yes          repeat text (default 10 lines)
+  true         return success status 0
+  false        return failure status 1
+  test         evaluate file/string/number test
+  [            alias for test with closing ]
+  base         convert between bases 2..36
+  hex          print number in hex
+  bin          print number in binary
+  oct          print number in octal
+  dec          parse number (0x/0b/0o) as decimal
+  sleep        sleep using PIT timer
+  time         measure command time
+  factor       prime factorization
+  gcd          greatest common divisor
+  lcm          least common multiple
+  prime        check if number is prime
+  primes       list primes up to max (10000)
+  uuid         generate random UUID v4
+  sum          sum numbers from args or stdin
+  roman        convert number to Roman numerals
+  dice         roll a die
+  coin         flip a coin
+
+[system]
+  uptime       time since boot
+  ticks        PIT timer ticks
+  mem          RAM, paging, heap, ramfs
+  free         memory usage summary
+  lsmem        memory details
+  ps           list scheduler tasks and user processes
+  kill         send a signal to a user process (default SIGTERM)
+  run          run a ring 3 user program (hello, echo, counter, bad, spin, forkdemo, sigtest, execdemo)
+  exec         alias for run
+  wait         wait for a child process (POSIX status, -n = WNOHANG)
+  jobs         list background and stopped jobs
+  fg           bring a job to the foreground
+  bg           continue a stopped job in the background
+  layout       show or switch keyboard layout (Ctrl+Shift toggles)
+  color        set VGA colors (0-15 or names)
+  cpuid        CPU vendor/model/features
+  lscpu        alias for cpuid
+  date         CMOS RTC date/time (UTC)
+  uname        system information
+  whoami       print current user
+  hostname     show or set hostname
+  id           print uid/gid
+  tty          print console name
+  disks        list ATA disks and sizes
+  mount        show or mount filesystems (ramfs, FAT32)
+  sysinfo      system summary
+  history      show or clear command history
+  alias        show or set aliases
+  unalias      remove aliases
+  env          list environment variables
+  set          list or set variables
+  export       list or set variables
+  unset        remove variables
+  about        kernel information
+  help         list commands or show command help
+  man          alias for help <command>
+  which        locate a command or alias
+  type         alias for which
+  clear        clear the screen
+  version      kernel version
+  motd         message of the day
+  acpi         show ACPI tables and SLP_TYP/reset info
+  reboot       reboot the machine (ACPI reset)
+  shutdown     power off (ACPI port)
+  halt         alias for shutdown
+  poweroff     alias for shutdown
+  beep         PC speaker beep
+  fault        test CPU exception handler
+  panic        test kernel panic handler
+
+[network]
+  ifconfig     show network interface (MAC/IP/link)
+  ip           show network interface or routes
+  arp          show or clear ARP table
+  ping         send ICMP echo requests
+  netstat      show network statistics and ARP table
+  dhcp         run DHCP client (DISCOVER/OFFER/REQUEST/ACK)
+  dns          resolve A record via DNS
+  nslookup     resolve A record via DNS
+  tcp          TCP client: connect, send, receive
+  udp          UDP request/reply client
+
+[fun]
+  banner       big ASCII banner
+  cowsay       cow says something
+  coffee       ASCII coffee cup
+  fortune      random quote
+  logo         kOS ASCII logo
+
+Use 'help <command>' for usage. Pipes: cmd1 | cmd2, redirect: > file, >> file, < file
+> ls /
+bin/  etc/  hello.txt  home/  readme.txt  tmp/
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K    132K   1914K    6%  /
+entries: 22/64 (files 18, dirs 4), file data: 135345 bytes
+> mount
+ramfs on / type ramfs (rw, 64 entries, 2048 KiB heap)
+fat32: no disk attached
+> run hello
+hello: Hello from ring 3! pid=3, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> echo regress-ok
+regress-ok
+> run execdemo
+execdemo: pid=4, about to exec /bin/hello
+hello: Hello from ring 3! pid=4, argc=3
+hello: argv[0]=hello
+hello: argv[1]=from-execdemo
+hello: argv[2]=arg2
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: execdemo exited with code 0
+> run forkdemo
+forkdemo: parent pid=5, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=6
+forkdemo: child pid=6, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 6, POSIX status=0x00002a00, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 7 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000041
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> run -b counter
+run: started counter as pid 3 [job 1]
+> counter: pid=3, counting 1..10
+counter: 1
+counter: 2
+counter: 3
+counter: 4
+counter: 5
+counter: 6
+counter: 7
+counter: 8
+counter: 9
+counter: 10
+wcounter: done
+ait
+wait: pid 3 exited with code 0 (status 0x0000)
+> jobs
+no jobs
+> ps
+PID  NAME     TYPE   STATE    SWITCHES PGID EXIT
+0    shell    kernel running  1410     0    -
+1    idle     kernel ready    1411     0    -
+2    demo     kernel ready    1411     0    -
+3    counter  user   zombie   11       3    0
+4    hello    user   zombie   1        4    0
+5    forkdemo user   zombie   2        5    0
+6    forkdemo user   zombie   1        5    42
+7    bad      user   zombie   1        7    142
+demo task counter: 1411
+> shutdown
+Shutting down (ACPI)...

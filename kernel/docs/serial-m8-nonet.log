@@ -1,0 +1,32 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2323 FACP 0x1ffe21d7 DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 8
+146 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32
+Type 'help' for commands.
+
+> ifconfig
+eth0: no network interface (e1000 not found)
+hint: run QEMU with -netdev user,id=n0 -device e1000,netdev=n0
+> netstat
+netstat: network interface is not initialized
+> ping -c 1 10.0.2.2
+ping: network interface is not initialized
+> dns example.com
+dns: network interface is not initialized
+> ls
+bin/  etc/  hello.txt  home/  readme.txt  tmp/
+> run hello
+hello: Hello from ring 3! pid=3, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> shutdown
+Shutting down (ACPI)...

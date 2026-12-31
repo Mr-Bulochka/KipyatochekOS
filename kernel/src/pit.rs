@@ -31,13 +31,10 @@ pub fn uptime_ms() -> u32 {
     ticks().wrapping_mul(1000 / TICK_HZ)
 }
 
-/// Ждёт указанное число миллисекунд, отдавая управление планировщику.
+/// Ждёт указанное число миллисекунд, переводя задачу в состояние sleeping.
 pub fn sleep_ms(ms: u32) {
-    let start = ticks();
     let need = (ms + (1000 / TICK_HZ) - 1) / (1000 / TICK_HZ);
-    while ticks().wrapping_sub(start) < need {
-        crate::sched::yield_now();
-    }
+    crate::sched::sleep_ticks(need);
 }
 
 /// Короткий звук через PC speaker (канал 2 PIT).

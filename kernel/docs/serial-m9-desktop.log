@@ -1,0 +1,46 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 22 entries (18 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 9
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> version
+kOS kernel 0.9 (milestone 9)
+> uname -a
+kOS kos 0.9 i686 (Rust no_std, milestone 9)
+> ifconfig
+eth0: e1000 (PCI 00:03.0, 8086:100e) link up
+    MAC: 52:54:00:12:34:56
+    IP:  10.0.2.15
+    Mask: 255.255.255.0
+    GW:  10.0.2.2
+    DNS: 10.0.2.3
+    DHCP: bound via 10.0.2.2 lease 86400s
+    RX: 2 frames, TX: 2 frames, errors: rx=0 tx=0
+> cd /disk
+> ls
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  hello.txt  readme.txt
+> run forkdemo
+forkdemo: parent pid=3, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=4
+forkdemo: child pid=4, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 4, POSIX status=0x00002a00, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> gfx status
+gfx: VBE 1024x768x32 LFB phys=0xfd000000 virt=0xe2000000 active=yes
+gfx: font bytes nonzero=2080, terminal 80x25, focus=none, mouse=(512, 384) clicks=0 last=(-1, -1)
+> 
