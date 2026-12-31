@@ -1,0 +1,136 @@
+"""Проверка гигиены репозитория: нет .agents и ИИ-трейлеров в коммитах."""
+
+from __future__ import annotations
+
+import os
+import re
+import unittest
+from pathlib import Path
+
+import common
+
+AI_TOOL_RE = re.compile(
+    r"(?i)(?:\bcapy\b|\bclaude\b|\banthropic\b|\bchatgpt\b|\bopenai\b|\bcopilot\b|"
+    r"\bcursor\b|\bgemini\b|\bdeepseek\b|\bcodex\b|\baider\b|\bwindsurf\b|\bdevin\b|"
+    r"\bqwen\b|\bllama\b|\bmistral\b|\bllm\b|noreply@anthropic\.com|capy\.ai|claude\.com|"
+    r"openai\.com|🤖)"
+)
+TRAILER_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*:\s*(.+?)\s*$")
+AI_STRICT_KEYS = {"generated-by", "ai-generated-by", "ai-assisted-by", "ai-trailer", "ai-tool"}
+AI_VALUE_KEYS = {"co-authored-by", "assisted-by", "made-with", "written-by", "generator", "tool"}
+AI_PHRASE_RE = re.compile(
+    r"(?i)(?:generated|made|created|powered|written)\s+(?:with|by)\s+[^\n]*(?:\bcapy\b|\bclaude\b|"
+    r"\banthropic\b|\bchatgpt\b|\bopenai\b|\bcopilot\b|\bcursor\b|\bgemini\b|\bdeepseek\b|\bcodex\b|"
+    r"\bai\b|\bllm\b|claude\.com|capy\.ai|openai\.com|🤖)|🤖"
+)
+PRUNE_DIRS = {
+    ".git",
+    "build/out",
+    "build/pkgs",
+    "build/cache",
+    "kosb/runtime",
+    "rust/target",
+    "node_modules",
+}
+
+
+def find_ai_trailers(message: str) -> list[str]:
+    hits: list[str] = []
+    for raw_line in message.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        trailer = TRAILER_RE.match(raw_line)
+        if trailer:
+            key = trailer.group(1).lower()
+            value = trailer.group(2)
+            if key in AI_STRICT_KEYS:
+                hits.append(line)
+                continue
+            if key in AI_VALUE_KEYS and AI_TOOL_RE.search(value):
+                hits.append(line)
+                continue
+            if key.endswith("-by") and AI_TOOL_RE.search(value):
+                hits.append(line)
+                continue
+        if AI_PHRASE_RE.search(raw_line):
+            hits.append(line)
+    return hits
+
+
+class TestRepoHygiene(unittest.TestCase):
+    def test_ai_trailer_detector(self) -> None:
+        bad_messages = [
+            "feat: x\n\nCo-authored-by: Capy <bot@capy.ai>",
+            "fix: y\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+            "feat: z\n\nGenerated-by: SomeTool",
+            "feat: w\n\nAssisted-by: GitHub Copilot",
+            "feat: v\n\nGenerated with [Claude Code](https://claude.com/claude-code)",
+            "feat: u\n\nMade with Capy",
+            "feat: t\n\n🤖 Generated with something",
+        ]
+        for message in bad_messages:
+            with self.subTest(message=message):
+                self.assertTrue(find_ai_trailers(message), f"не распознан ИИ-трейлер: {message!r}")
+
+        good_messages = [
+            "Pixel app menu in Rust SDL2 (kos-menu)",
+            "Docs: update README, CHANGELOG and guides",
+            "kernel: milestone 5 - ring 3 user programs and syscalls",
+            "feat: x\n\nCo-authored-by: Mr-Bulochka <205314486+Mr-Bulochka@users.noreply.github.com>",
+            "fix: y\n\nSigned-off-by: Alex <alex@example.com>",
+        ]
+        for message in good_messages:
+            with self.subTest(message=message):
+                self.assertEqual([], find_ai_trailers(message), f"ложное срабатывание: {message!r}")
+
+    def test_no_agents_entries(self) -> None:
+        issues: list[str] = []
+        for rel in common.repo_files():
+            if ".agents" in rel.split("/"):
+                issues.append(f"git: {rel}")
+
+        root = common.ROOT
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = Path(dirpath).relative_to(root).as_posix()
+            keep = []
+            for dirname in dirnames:
+                rel = dirname if rel_dir == "." else f"{rel_dir}/{dirname}"
+                if rel in PRUNE_DIRS:
+                    continue
+                if dirname == ".agents":
+                    issues.append(f"dir: {rel}")
+                    continue
+                keep.append(dirname)
+            dirnames[:] = keep
+            for filename in filenames:
+                if filename == ".agents":
+                    rel = filename if rel_dir == "." else f"{rel_dir}/{filename}"
+                    issues.append(f"file: {rel}")
+
+        history = common.run_git(["log", "--all", "--name-only", "--format="]).stdout
+        for line in history.decode("utf-8", "replace").splitlines():
+            if ".agents" in line.split("/"):
+                issues.append(f"history: {line}")
+
+        self.assertEqual([], sorted(set(issues)), "В репозитории найден .agents:\n" + "\n".join(sorted(set(issues))))
+
+    def test_no_ai_trailers_in_git_history(self) -> None:
+        res = common.run_git(["log", "--all", "--format=%H%x1f%B%x1e"])
+        records = [rec for rec in res.stdout.split(b"\x1e") if rec.strip()]
+        self.assertTrue(records, "git log не вернул ни одного коммита")
+        issues = []
+        for record in records:
+            if b"\x1f" not in record:
+                continue
+            commit_raw, message_raw = record.split(b"\x1f", 1)
+            commit = commit_raw.decode("ascii", "replace").strip()
+            message = message_raw.decode("utf-8", "replace")
+            hits = find_ai_trailers(message)
+            if hits:
+                issues.append(f"{commit}: {hits}")
+        self.assertEqual([], issues, "В истории git найдены ИИ-трейлеры:\n" + "\n".join(issues))
+
+
+if __name__ == "__main__":
+    unittest.main()
