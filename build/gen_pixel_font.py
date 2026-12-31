@@ -23,6 +23,38 @@ OUT = os.path.join(ROOT, "rootfs-gfx", "usr", "share", "fonts", "kos", "kos-pixe
 PX = 100  # единиц на пиксель глифа
 UPEM = 1000
 
+# Знаки, которых нет в шрифте «Косынки», но которые встречаются в именах
+# файлов и путях (SDL_ttf не делает fallback и рисует .notdef).
+EXTRA_GLYPHS = {
+    "#": [
+        "..#.#",
+        "..#.#",
+        "#####",
+        "..#.#",
+        "#####",
+        "..#.#",
+        "..#.#",
+    ],
+    "@": [
+        ".###.",
+        "#...#",
+        "#.###",
+        "#.#.#",
+        "#.###",
+        "#....",
+        ".###.",
+    ],
+    "&": [
+        ".##..",
+        "#..#.",
+        "#..#.",
+        ".##..",
+        "#.#.#",
+        "#..#.",
+        ".##.#",
+    ],
+}
+
 
 def parse_font():
     text = open(SRC, encoding="utf-8").read()
@@ -35,6 +67,10 @@ def parse_font():
         if len(rows) != 7:
             raise SystemExit("глиф %r: %d строк" % (ch, len(rows)))
         glyphs[ch] = rows
+    for ch, rows in EXTRA_GLYPHS.items():
+        if len(rows) != 7 or any(len(row) != 5 for row in rows):
+            raise SystemExit("глиф %r: неверный размер" % ch)
+        glyphs.setdefault(ch, rows)
     return glyphs
 
 

@@ -30,6 +30,8 @@ SYSLINUX_ZIP = os.path.join(CACHE, "syslinux.zip")
 KERNEL = os.environ.get("KOS_KERNEL", os.path.join(OUT, "vmlinuz"))
 INITRD = os.environ.get("KOS_INITRD", os.path.join(OUT, "kOS-alpha-initramfs.cpio.gz"))
 ISO = os.environ.get("KOS_ISO", os.path.join(OUT, "kOS-alpha.iso"))
+VOL_ID = os.environ.get("KOS_VOL_ID", "KOS_ALPHA").upper()
+VOL_ID = "".join(c if ("A" <= c <= "Z") or ("0" <= c <= "9") or c == "_" else "_" for c in VOL_ID)[:16] or "KOS_ALPHA"
 
 # tty0 последним: /dev/console смотрит на экран, поэтому анимация загрузки
 # видна и на реальном железе, и в QEMU без serial.
@@ -140,7 +142,7 @@ def main():
 
     iso = pycdlib.PyCdlib()
     iso.new(interchange_level=3, joliet=3, rock_ridge="1.09",
-            vol_ident="KOS_ALPHA", sys_ident="LINUX")
+            vol_ident=VOL_ID, sys_ident="LINUX")
 
     # Каталоги (ISO-имена 8.3 + длинные имена через Rock Ridge/Joliet).
     iso.add_directory("/BOOT", rr_name="boot", joliet_path="/boot")

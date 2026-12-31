@@ -83,6 +83,8 @@ ROOTS = [
     # Классика для терминала (SDL-игра kos-snake лежит в rootfs-gfx/usr/bin).
     "nethack",
     "sdl2_net",                    # сетевые функции SDL2 (Doom)
+    "glycin-loaders-all",          # загрузчики картинок для gdk-pixbuf (Waybar, swaybg)
+    "mount",                       # util-linux mount: rbind/move для bwrap в initramfs
 ]
 
 

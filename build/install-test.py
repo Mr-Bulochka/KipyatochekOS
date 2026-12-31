@@ -315,10 +315,13 @@ def main():
     ap.add_argument("--memory", type=int, default=3584)
     ap.add_argument("--install-memory", type=int, default=3584)
     ap.add_argument("--disk", default="")
+    ap.add_argument("--iso", default="")
     args = ap.parse_args()
-    global DISK_OVERRIDE
+    global DISK_OVERRIDE, ISO
     if args.disk:
         DISK_OVERRIDE = os.path.abspath(args.disk)
+    if args.iso:
+        ISO = os.path.abspath(args.iso)
 
     if not os.path.exists(QEMU):
         raise SystemExit("QEMU не найден: %s" % QEMU)
