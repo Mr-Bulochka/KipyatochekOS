@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Собирает частично загруженные ассеты релиза в целые файлы и загружает их в черновик."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+REPO = os.environ.get("GITHUB_REPOSITORY", "Mr-Bulochka/KipyatochekOS")
+RELEASE_ID = "504851801"
+TOKEN = os.environ["GH_TOKEN"]
+
+TARGETS = {
+    "kOS-newyear.iso": {
+        "size": 598816768,
+        "sha256": "eb8c7de86247a8453aec50c50520b9c7ea804ca877e80b57a95b008b12171632",
+    },
+    "kOS-beta-initramfs.cpio.gz": {
+        "size": 585127216,
+        "sha256": "75d365c183b107a34da2ab9699637066ea38f1a966228b7598c9c2edb286972e",
+    },
+    "kOS-newyear-initramfs.cpio.gz": {
+        "size": 585127779,
+        "sha256": "d3a359d0c5c7e8af77ad1e58551c2d3eea71031339f573eb43b3730ba4641024",
+    },
+}
+
+API = "https://api.github.com/repos/" + REPO
+HEADERS = {
+    "Authorization": "Bearer " + TOKEN,
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "kos-assemble",
+}
+
+
+def api(method, url, data=None):
+    body = json.dumps(data).encode() if data is not None else None
+    h = dict(HEADERS)
+    if body is not None:
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=h, method=method)
+    with urllib.request.urlopen(req, timeout=120) as r:
+        raw = r.read().decode()
+        return json.loads(raw) if raw.strip() else None
+
+
+def release():
+    return api("GET", "%s/releases/%s" % (API, RELEASE_ID))
+
+
+def curl(args, timeout=900):
+    return subprocess.run(["curl", "-sS", "--fail", "--retry", "3", "--retry-delay", "2"] + args, timeout=timeout)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    for name, meta in TARGETS.items():
+        rel = release()
+        assets = rel.get("assets", [])
+        final = next((a for a in assets if a["name"] == name), None)
+        if final and final.get("state") == "uploaded" and final.get("size") == meta["size"]:
+            print("already uploaded:", name, final["size"], flush=True)
+            continue
+        if final:
+            print("deleting old asset:", name, final["id"], flush=True)
+            api("DELETE", "%s/releases/assets/%s" % (API, final["id"]))
+        parts = sorted(
+            [a for a in assets if a["name"].startswith("part-" + name + ".")],
+            key=lambda a: a["name"],
+        )
+        if not parts:
+            print("no parts for", name, flush=True)
+            continue
+        print("assembling", name, "from", len(parts), "parts", flush=True)
+        tmp = "/tmp/part.bin"
+        out = "/tmp/" + name
+        with open(out, "wb") as dst:
+            for a in parts:
+                r = curl([
+                    "-L",
+                    "-H", "Authorization: Bearer " + TOKEN,
+                    "-H", "Accept: application/octet-stream",
+                    "-o", tmp,
+                    "%s/releases/assets/%s" % (API, a["id"]),
+                ])
+                if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) != a["size"]:
+                    raise SystemExit("download failed for %s (rc %s size %s expected %s)" % (
+                        a["name"], r.returncode, os.path.getsize(tmp) if os.path.exists(tmp) else -1, a["size"]))
+                with open(tmp, "rb") as src:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+        size = os.path.getsize(out)
+        digest = sha256(out)
+        print("assembled", name, "size", size, "sha256", digest, flush=True)
+        if size != meta["size"] or digest != meta["sha256"]:
+            raise SystemExit("hash mismatch for %s: got %s/%s" % (name, size, digest))
+        for a in parts:
+            api("DELETE", "%s/releases/assets/%s" % (API, a["id"]))
+            print("deleted part", a["name"], flush=True)
+        r = curl([
+            "-X", "POST",
+            "-H", "Authorization: Bearer " + TOKEN,
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "Content-Type: application/octet-stream",
+            "--data-binary", "@" + out,
+            "https://uploads.github.com/repos/%s/releases/%s/assets?name=%s" % (REPO, RELEASE_ID, name),
+        ], timeout=1200)
+        if r.returncode != 0:
+            raise SystemExit("upload failed for %s" % name)
+        rel2 = release()
+        up = next((a for a in rel2.get("assets", []) if a["name"] == name), None)
+        if not up or up.get("size") != meta["size"] or up.get("state") != "uploaded":
+            raise SystemExit("uploaded asset not found or wrong size for %s" % name)
+        print("uploaded", name, up["size"], up["id"], flush=True)
+        os.remove(out)
+    rel = release()
+    print("final assets:", flush=True)
+    for a in sorted(rel.get("assets", []), key=lambda x: x["name"]):
+        print(" ", a["name"], a["size"], a["state"], flush=True)
+
+
+if __name__ == "__main__":
+    main()
