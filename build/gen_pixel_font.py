@@ -166,6 +166,7 @@ def make_ttf(glyphs):
         sCapHeight=7 * PX,
     )
     fb.setupPost()
+    fb.updateHead(created=1704067200, modified=1704067200)
     fb.save(OUT)
     print("font ->", OUT, "(%d глифов)" % len(order))
     return glyphs
