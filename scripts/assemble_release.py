@@ -115,9 +115,6 @@ def main():
         print("assembled", name, "size", size, "sha256", digest, flush=True)
         if size != meta["size"] or digest != meta["sha256"]:
             raise SystemExit("hash mismatch for %s: got %s/%s" % (name, size, digest))
-        for a in parts:
-            api("DELETE", "%s/releases/assets/%s" % (API, a["id"]))
-            print("deleted part", a["name"], flush=True)
         r = curl([
             "-X", "POST",
             "-H", "Authorization: Bearer " + TOKEN,
@@ -134,6 +131,12 @@ def main():
             raise SystemExit("uploaded asset not found or wrong size for %s" % name)
         print("uploaded", name, up["size"], up["id"], flush=True)
         os.remove(out)
+        for a in parts:
+            try:
+                api("DELETE", "%s/releases/assets/%s" % (API, a["id"]))
+                print("deleted part", a["name"], flush=True)
+            except Exception as e:
+                print("part delete skipped", a["name"], repr(e), flush=True)
     rel = release()
     print("final assets:", flush=True)
     for a in sorted(rel.get("assets", []), key=lambda x: x["name"]):
