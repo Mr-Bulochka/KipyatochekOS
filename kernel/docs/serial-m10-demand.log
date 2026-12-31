@@ -1,0 +1,41 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2323 FACP 0x1ffe21d7 DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 25 entries (21 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 10
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> version
+kOS kernel 0.10 (milestone 10)
+> uname -a
+kOS kos 0.10 i686 (Rust no_std, milestone 10)
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 164480 bytes used, 1932320 bytes free (7%)
+ramfs: 25 entries (21 files, 4 dirs), 163789 bytes data
+user pool: 0/1024 pages (0 KiB), peak 0 pages, shared 0 (peak 0), cow faults 0 (copies 0, reuse 0), fork shared 0, demand faults 0
+> run demanddemo
+demanddemo: pid=3 starting demand paging test
+demanddemo: mmap 64 pages at 0x60000000 (no pages touched yet)
+demanddemo: page0=0x12345678 page63=0x87654321 untouched32=0x00000000
+demanddemo: child ok=1
+demanddemo: child status=0x00000900 ok=1
+demanddemo: parent page0=0x12345678 page40=0x00000000 page41=0x7777bbbb
+demanddemo: brk first=0xaaaa0001 middle=0x00000000 last=0xaaaa0002
+demanddemo: done
+run: demanddemo exited with code 0
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 164480 bytes used, 1932320 bytes free (7%)
+ramfs: 25 entries (21 files, 4 dirs), 163789 bytes data
+user pool: 0/1024 pages (0 KiB), peak 20 pages, shared 0 (peak 9), cow faults 3 (copies 2, reuse 1), fork shared 9, demand faults 9
+> 

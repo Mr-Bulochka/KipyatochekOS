@@ -1,4 +1,4 @@
-# kOS kernel — экспериментальное ядро на Rust (milestone 9)
+# kOS kernel — экспериментальное ядро на Rust (milestone 10)
 
 Это отдельная экспериментальная ветка «своё ядро kOS на Rust». Она живёт в папке `kernel/`
 и никак не связана с альфой в `rootfs/`, `build/` и `kosb/` — те файлы не менялись.
@@ -42,6 +42,12 @@
   (с сохранением текста, восстановлением VGA-регистров и шрифта) и обратно `gfx`;
   при отсутствии VBE — честный fallback в VGA-текст. Команды `gfx`, `text`;
   всего **148 команд**.
+- **Milestone 10** — память: **copy-on-write `fork`** (счётчики ссылок на страницы
+  пула, PTE-биты COW/demand, обработка `#PF` из ring 3 с возвратом через `iret`),
+  **demand-zero** для `brk`/`mmap` (страницы выделяются по первому обращению),
+  **`mprotect`** (`PROT_NONE`/`READ`/`WRITE`/`EXEC`, приватная копия расшаренных
+  страниц при выдаче записи), syscall 33 `mprotect`, статистика пула в `mem`/`lsmem`;
+  программы `cowdemo`, `protdemo`, `demanddemo`.
 
 ## Что работает
 
@@ -73,7 +79,7 @@
   восстанавливается в plane 2 (линейный фреймбуфер использует ту же VRAM и затирает
   его). Кириллица: прописные в строках 2..9, строчные — 6 строк в строках 4..9.
 - **Рабочий стол**: вертикальный градиентный фон; верхняя панель (30 px) с надписями
-  `kOS 0.9`, `GRAPHICS`, `FOCUS: NONE|TERMINAL`, `LAYOUT: EN|RU`, `CAPS`, часами
+  `kOS 0.10`, `GRAPHICS`, `FOCUS: NONE|TERMINAL`, `LAYOUT: EN|RU`, `CAPS`, часами
   `HH:MM:SS` из CMOS RTC (обновляются в `gfx::poll_ui` раз в секунду) и кнопкой
   `TEXT`; окно-терминал `kOS Terminal - shell` (648x432) с рамкой, заголовком
   (`CLICK TO FOCUS` / `FOCUSED`), клиентской областью 80x25 (8x16) и подчёркнутым
@@ -127,7 +133,7 @@
   F5/F12 переключение раскладки, F6 jobs, F7 df, F8 mount, F9 free, F10 uptime,
   F11 version.
 
-### Память
+### Память (milestone 8 + 10)
 - Страничная адресация включена: identity map 0..64 МиБ страницами по 4 КиБ
   (16 таблиц по 1024 записи), CR0.PG и CR0.WP.
 - Размер оперативной памяти читается из multiboot info (`mem_lower` + `mem_upper`).
@@ -135,12 +141,44 @@
   разделением и склеиванием блоков.
 - Окно физической памяти `0xE1000000` (до 256 страниц) для чтения ACPI-таблиц;
   MMIO PCI-устройств отображается на `0xE0000000` (uncached). В пользовательские
-  каталоги страниц копируются только supervisor-PDE (identity map, MMIO, окно);
-  `copy_user_space` при `fork` копирует только пользовательские PDE (U/S=1).
-- Пользовательская память: `brk` (рост/уменьшение кучи процесса постранично),
-  `mmap`/`munmap` (регионы с `0x60000000`, до 16 регионов на процесс, страницы
-  из статического пула 4 МиБ). Пул — 1024 страницы; copy-on-write и demand paging нет.
-- Команды `mem`, `free`, `lsmem` показывают RAM, paging, кучу и ramfs.
+  каталоги страниц копируются только supervisor-PDE (identity map, MMIO, окно).
+- Пул пользовательских страниц — 1024 страницы (4 МиБ) в `.bss`, из него же
+  берутся каталоги и таблицы страниц процессов. Для каждой физической страницы
+  хранится счётчик ссылок `POOL_REFS`; `alloc_page` ставит 1, `free_page`
+  уменьшает и возвращает страницу в пул только при нуле.
+- **Copy-on-write `fork`** (`clone_user_space_cow` + `mark_parent_cow`): таблицы
+  страниц копируются, физические страницы расшариваются (refcount +1), а
+  записываемые пользовательские PTE в ребёнке и (после успешного `spawn_forked`)
+  в родителе переводятся в read-only с программным битом `PTE_COW` (0x200);
+  страницы данных не копируются. Родительский TLB сбрасывается перезагрузкой CR3.
+  При записи в такую страницу `#PF` из ring 3 обрабатывается в ядре: если
+  `refs > 1`, выделяется новая страница и содержимое копируется, иначе (последний
+  владелец) просто возвращается writable-бит; PTE обновляется, `invlpg`, возврат
+  через `iret` повторяет инструкцию. Read-only страницы при `fork` расшариваются
+  без COW-бита и становятся writable только через приватную копию при `mprotect`.
+- **Demand-zero**: рост `brk` и `mmap` создают PTE без present-бита с маркером
+  `PTE_DEMAND` (0x400) и логическими правами user/writable. Первое обращение из
+  ring 3 (`#PF` с `P=0`) или доступ ядра через `translate`/`copy_*_user`
+  материализует нулевую страницу с сохранением прав; `munmap`/уменьшение `brk`/
+  `free_user_space` корректно снимают как present, так и demand-заготовки.
+  Загрузчик ELF и стек по-прежнему отображаются сразу.
+- **`mprotect(addr, len, prot)`** (syscall 33): `PROT_NONE` оставляет страницу
+  present, но supervisor-only (user-бит снят — ring 3 получает `#PF`, а
+  `copy_from_user`/`check_user_range` отклоняют буфер); `PROT_READ`/`PROT_EXEC`
+  дают read-only user-страницу и снимают COW (расшаренные страницы остаются
+  read-only благодаря refcount); `PROT_WRITE` при `refs > 1` или COW создаёт
+  приватную копию (`mprotect_make_writable`), иначе ставит writable. Demand-заготовки
+  обновляются на месте. Проверяются выравнивание адреса, диапазон
+  `[0x40000000, 0x80000000)`, отображённость всех страниц и валидность `prot`;
+  `len == 0` возвращает 0, ошибки — `-1`. `PROT_EXEC` не даёт аппаратного NX
+  (32-битный paging без PAE его не имеет).
+- **Запись ядра в пользовательскую память**: `check_user_range` допускает
+  COW-страницы и demand-заготовки для записи, а `copy_to_user` перед записью
+  ломает CoW (чтобы syscall/доставка сигнала не испортили страницу другого
+  процесса через identity map).
+- **Статистика**: `mem` и `lsmem` показывают пул (`used/1024`, peak, shared/peak,
+  `cow faults`/`copies`/`reuse`, `fork shared`, `demand faults`), а также RAM,
+  paging, кучу и ramfs.
 
 ### Планировщик и job control
 - Состояния задач: `Ready`, `Running`, `Sleeping`, `Blocked`, `Stopped`, `Zombie`.
@@ -170,13 +208,14 @@
   user data `0x23`, TSS `0x28`; TSS.esp0 обновляется при переключении на процесс.
 - **Адресные пространства**: ядро identity-map 0..64 МиБ supervisor-only; у каждого
   процесса свой каталог страниц (копии supervisor-PDE + пользовательские страницы
-  U/S=1). Код/данные грузятся на `0x40000000`, стек — 16 КиБ на `0x7FFEC000..0x7FFF0000`.
+  U/S=1); при `fork` страницы расшариваются по CoW, `brk`/`mmap` растут лениво
+  (demand-zero). Код/данные грузятся на `0x40000000`, стек — 16 КиБ на `0x7FFEC000..0x7FFF0000`.
 - **Загрузчик ELF32** (`src/user.rs`): `ELF32`, little-endian, i386, `ET_EXEC`,
   `PT_LOAD` (`p_filesz` копируется, `p_memsz - p_filesz` обнуляется), стек, проверка входа.
 - **Программы в `/bin`** (ramfs, встроены через `include_bytes!`): `hello`, `echo`,
   `counter`, `bad`, `spin`, `forkdemo`, `sigtest`, `execdemo`, `showargs`, `heapdemo`,
-  `pipedemo`, `sigchld`, `groupdemo`; скрипты `/bin/script.ksh` и `/tmp/script.ksh`
-  (`#!/bin/showargs script-opt`).
+  `pipedemo`, `sigchld`, `groupdemo`, `cowdemo`, `protdemo`, `demanddemo`;
+  скрипты `/bin/script.ksh` и `/tmp/script.ksh` (`#!/bin/showargs script-opt`).
 - **Запуск по shebang и PATH**: `exec`/`run` читает первую строку `#!интерпретатор [arg]`,
   подставляет интерпретатор (с поиском в PATH), аргумент и путь к скрипту:
   `run script.ksh alpha beta` → `argv = [/bin/showargs, script-opt, /bin/script.ksh, alpha, beta]`.
@@ -197,7 +236,8 @@
   22 `stat` (64-байтная структура `Stat`), 23 `lseek`, 24 `unlink`,
   25 `chdir`, 26 `getcwd`, 27 `time`, 28 `getppid`, 29 `sigaction`,
   30 `sigprocmask` (`SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`),
-  31 `setpgid`, 32 `getpgid`.
+  31 `setpgid`, 32 `getpgid`, 33 `mprotect(addr, len, prot)`
+  (`PROT_NONE=0`, `PROT_READ=1`, `PROT_WRITE=2`, `PROT_EXEC=4`).
 - **Сигналы**: `SIGHUP=1`, `SIGINT=2`, `SIGQUIT=3`, `SIGKILL=9`, `SIGUSR1=10`,
   `SIGUSR2=12`, `SIGPIPE=13`, `SIGALRM=14`, `SIGTERM=15`, `SIGCHLD=17`,
   `SIGCONT=18`, `SIGSTOP=19`, `SIGTSTP=20`. Очередь на 16 сигналов, маска
@@ -206,8 +246,12 @@
   `SIGCHLD` при exit/stop/continue, `SIGSTOP`/`SIGTSTP` останавливают процесс,
   `SIGCONT` продолжает, `SIGKILL` не перехватывается. Действия по умолчанию:
   завершить (код `128+sig`), остановить или игнорировать.
-- **Исключения из ring 3**: ядро печатает `[user] pid ... killed by exception ...`
-  (для `#PF` — CR2) и завершает только процесс; исключения ring 0 останавливают ядро.
+- **Исключения из ring 3**: `#PF` (вектор 14) сначала пытается обработать
+  `user::handle_user_page_fault` (demand-zero или CoW) и при успехе возвращается
+  через `iret`; неразрешённые исключения ядро печатает как `[user] pid ... killed
+  by exception ...` (для `#PF` — CR2 и пометка `user protection violation` /
+  `kernel memory is protected`) и завершает только процесс (код `128+vector`,
+  для `#PF` — 142); исключения ring 0 останавливают ядро.
 - **Программы**:
   - `hello` — приветствие, PID, argc/argv, env, чтение `/hello.txt`.
   - `echo` — читает строку с клавиатуры через `read(0)` до Enter; `EINTR` → код 130.
@@ -225,6 +269,18 @@
   - `sigchld` — маска `SIGUSR1`, вложенный `SIGUSR2` (depth=2), `SIGCHLD`,
     `waitpid` с `WNOHANG`, `WUNTRACED` (stop 19, статус `0x0000137f`), `SIGCONT` → exit 5.
   - `groupdemo` — родитель и ребёнок в одной группе; `Ctrl+C` завершает обоих (130).
+  - `cowdemo` — `mmap` (4 страницы) + `brk` + локальная переменная на стеке;
+    `fork`, ребёнок пишет свои значения (CoW-копии), родитель пишет страницу 0,
+    пока ребёнок жив (копия при `refs > 1`), после `waitpid` пишет страницу 1
+    (reuse без копии); проверяет, что данные родителя и ребёнка изолированы.
+  - `protdemo` — `mprotect`: ошибки аргументов (unaligned/unmapped/len 0),
+    `PROT_READ` (запись из ring 3 → `#PF`, код 142), `PROT_NONE` (ядро отклоняет
+    `write()` с `-1`, чтение из ring 3 → `#PF`), `mprotect(PROT_READ)` +
+    `mprotect(PROT_WRITE)` на CoW-странице (приватная копия, родитель не меняется),
+    запись после `mprotect(PROT_READ)` на CoW-странице → `#PF`.
+  - `demanddemo` — `mmap` 64 страницы без выделения физических страниц; трогает
+    только 0/32/63, проверяет нули в нетронутой странице, `fork` + CoW страницы 0
+    + demand-страницы 40/41 в ребёнке и родителе, ленивый `brk` (3 страницы).
 
 ### Сеть (milestone 8)
 - Драйвер **Intel e1000** (`src/e1000.rs`): PCI 0, MMIO на `0xE0000000`, кольца
@@ -372,14 +428,19 @@
 ### Ядро, планировщик и память
 - Планировщик вытесняет все задачи по кванту 5 тиков, но нет приоритетов,
   реального времени, SMP и блокировок; таблица задач — 8 слотов (3 ядра + 5 процессов).
-- Пул пользовательских страниц — 4 МиБ (1024 страницы); нет copy-on-write,
-  demand paging, swap и освобождения страниц при `exec` старого образа (старые
-  страницы освобождаются, но фрагментация возможна).
+- Пул пользовательских страниц — 4 МиБ (1024 страницы, из них же выделяются
+  каталоги и таблицы страниц процессов); нет swap/вытеснения и OOM-killer: при
+  исчерпании пула `fork`/`mmap`/`brk`/demand-fault возвращают ошибку или завершают
+  процесс; фрагментация возможна.
 - Paging ядра — identity map только 0..64 МиБ плюс MMIO/окно физпамяти;
   всей RAM ядро не отображает.
-- Нет `mmap` с файлами, `mprotect`, `munmap` части региона (регион освобождается
-  целиком), защиты кода от записи; `brk` ограничен пулом страниц.
-- `fork` копирует все страницы целиком; при нехватке пула возвращает `-1`.
+- Нет `mmap` с файлами и `munmap` части региона (регион освобождается целиком);
+  demand-zero работает для `brk`/`mmap`, но ELF-сегменты и стек отображаются
+  сразу; `mprotect` не делит регионы mmap и при нехватке страниц может применить
+  изменения частично; `PROT_EXEC` не имеет аппаратного NX (32-битный paging без
+  PAE), код ELF по-прежнему загружается writable (защитить можно через `mprotect`).
+- `fork` по-прежнему копирует таблицы страниц (одна PT-страница на каждые 4 МиБ
+  адресного пространства) и обновляет refcount; при нехватке пула возвращает `-1`.
 
 ### Процессы, сигналы, job control
 - 13 сигналов (список выше); нет `SIGALRM`-таймера (константа есть, `alarm` нет),
@@ -552,6 +613,9 @@ python qmp_session.py --cmds "dhcp|ifconfig|ping -c 2 10.0.2.2|dns example.com|t
 # ACPI reboot и shutdown
 python qmp_session.py --cmds "acpi|reboot|@wait 3.0|acpi|shutdown" --no-shot
 
+# milestone 10: память — demand paging, CoW fork, mprotect
+python qmp_session.py --no-net --cmds "mem|run demanddemo|mem|run cowdemo|mem|run protdemo|mem" --shot out\mem.png
+
 # milestone 9: графический рабочий стол, мышь, переключение в VGA-текст
 python qmp_session.py --no-net --cmds "version|gfx status" --shot out\gfx.png
 python qmp_session.py --no-net --cmds "@mouse -162 -194|@wait 0.3|@click|@wait 0.4|gfx status" --shot out\mouse.png
@@ -576,6 +640,64 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 ## Доказательства, что оно работает
 
 Все логи и скриншоты лежат в `docs/`.
+
+### Milestone 10 (CoW fork, demand paging, mprotect)
+- `docs/screen-m10-demand.png`, `docs/serial-m10-demand.log` — demand-zero:
+  `version`/`uname -a` → 0.10 (milestone 10), `mem` до запуска — `user pool:
+  0/1024 pages ... demand faults 0`; `run demanddemo`: `mmap 64 pages at
+  0x60000000`, `page0=0x12345678 page63=0x87654321 untouched32=0x00000000`,
+  `child ok=1`, `child status=0x00000900 ok=1`, `parent page0=0x12345678
+  page40=0x00000000 page41=0x7777bbbb`, ленивый `brk`: `first=0xaaaa0001
+  middle=0x00000000 last=0xaaaa0002`, `run: demanddemo exited with code 0`.
+  `mem` после: `peak 20 pages` (64-страничный mmap не выделен целиком),
+  `shared 0 (peak 9), cow faults 3 (copies 2, reuse 1), fork shared 9,
+  demand faults 9`. На скриншоте — графический рабочий стол 1024x768 с окном
+  терминала и выводом shell.
+- `docs/screen-m10-cow.png`, `docs/serial-m10-cow.log` — copy-on-write `fork`:
+  `run cowdemo` — `mmap=0x60000000`, `child sees parent data=ok`,
+  `child own writes=ok`, `parent wrote page0 while child alive`, `child done`,
+  `waitpid=4 status=0x00002a00 code=42`, `parent data intact=ok`, `run: cowdemo
+  exited with code 0`; `mem` после: `peak 25 pages, shared 0 (peak 11), cow
+  faults 9 (copies 6, reuse 3), fork shared 11, demand faults 5` (копии при
+  `refs > 1`, reuse после выхода ребёнка). На скриншоте — `kOS 0.10` в панели и
+  вывод обеих команд `mem`/`run cowdemo` в терминале.
+- `docs/screen-m10-prot.png`, `docs/serial-m10-prot.log` — `mprotect`:
+  `bad args unaligned=-1 unmapped=-1 len0=0`; `mprotect(page0, READ)=0`;
+  child1 пишет в read-only страницу → `[user] pid 4 (protdemo) killed by
+  exception 14 (page fault) error=0x7 ... [user] page fault at CR2=0x60000000
+  (user protection violation)`, `child1 status=0x00008e00 killed_by_pf=1`;
+  `mprotect(all, RW)=0`; `mprotect(page0, NONE)=0`, `write(PROT_NONE)=-1`,
+  child2 убит `error=0x5`, `status=0x00008e00 killed_by_pf=1`;
+  `child3 mprotect=0/0 saw=0x44440001 now=0x55550001`, `child3 status=0x00000700
+  ok=1`, `parent page0=0x44440001` (CoW-изоляция после mprotect READ→RW);
+  child4 после `mprotect(READ)` на CoW-странице убит `error=0x7`,
+  `status=0x00008e00 killed_by_pf=1`; `run: protdemo exited with code 0`.
+  `mem` после: `peak 19 pages, shared 0 (peak 9), cow faults 8 (copies 5,
+  reuse 6), fork shared 15, demand faults 3`. На скриншоте — вывод protdemo.
+- `docs/screen-m10-regress.png`, `docs/serial-m10-regress.log` — регрессия
+  milestone 1–9 с сетью выключенной и FAT32-диском `out/disk.img`:
+  `version`/`uname -a` (0.10/milestone 10), `gfx status` (VBE 1024x768x32
+  active, LFB `0xfd000000`→`0xe2000000`), `layout` (en, caps off), `ls /`,
+  `df`, `cd /disk` (`pwd` → `/disk`, `ls`, `cat readme.txt`), `cd /`,
+  `run hello`, `run forkdemo` (статус `0x00002a00`), `run execdemo`,
+  `run heapdemo` (`chdir(/disk)=0`, `brk`/`mmap`/`munmap`, `open O_CREAT`),
+  `run pipedemo` (pipe 147 байт), `run sigchld` (вложенные сигналы, `SIGCHLD`,
+  `WUNTRACED` `0x0000137f`, `SIGCONT` → 5), `run script.ksh alpha beta`
+  (shebang), `run bad` (код 142), `run -b spin` → `jobs` → `kill -STOP 3` →
+  `bg 1` → `fg 1` + `Ctrl+C` (`killed by signal 2`), `ps`, затем
+  `demanddemo`/`cowdemo`/`protdemo` (все exit 0), `mem` (`peak 25 pages,
+  cow faults 28 (copies 18, reuse 13), fork shared 56, demand faults 21`).
+  На скриншоте — графический рабочий стол с результатами регрессии.
+- `docs/screen-m10-net.png`, `docs/serial-m10-net.log` — сеть milestone 8 не
+  сломана (QEMU user-mode + локальные echo-серверы на 127.0.0.1:7777/9999):
+  DHCP `10.0.2.15/24` gw `10.0.2.2` dns `10.0.2.3` lease 86400s, `ping -c 2
+  10.0.2.2` (2/2), `dns example.com` (A-запись получена), `tcp 10.0.2.2 7777
+  hello-tcp` → `ECHO:hello-tcp` (14 байт), `udp 10.0.2.2 9999 hello-udp` →
+  `UDP-ECHO:hello-udp` (18 байт), `netstat` (ARP rep=2, UDP rx/tx=6/6, TCP
+  segments rx/tx=5/6, ARP-таблица `10.0.2.2`/`10.0.2.3`).
+- Дополнительно проверено (без сохранения отдельных логов): fallback `-vga
+  cirrus` с новыми программами (`gfx: VBE unavailable, staying in VGA text
+  mode`, `run cowdemo` → exit 0) и `shutdown` в прогонах без скриншота.
 
 ### Milestone 9 (VBE-графика, рабочий стол, мышь)
 - `docs/screen-m9-desktop.png`, `docs/serial-m9-desktop.log` — загрузка с сетью и
@@ -689,8 +811,9 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 - `src/main.rs` — `_start`, `kmain`, порядок инициализации (memory, ACPI, gdt, allocator,
   state, ramfs, user, interrupts, sched, job, vfs, net, ata, fat32, shell), паника, макросы.
 - `src/gdt.rs` — GDT ring 0/3, TSS, `set_kernel_stack`.
-- `src/interrupts.rs` — IDT, исключения, IRQ, `int 0x80`, `TrapFrame`, вытеснение по
-  таймеру, доставка сигналов перед возвратом в ring 3.
+- `src/interrupts.rs` — IDT, исключения (включая возврат через `iret` после
+  обработанного `#PF`), IRQ, `int 0x80`, `TrapFrame`, вытеснение по таймеру,
+  доставка сигналов перед возвратом в ring 3.
 - `src/pic.rs`, `src/pit.rs` — PIC 8259 (включая `unmask` для IRQ2/IRQ12) и PIT 100 Гц
   (`ticks`, `uptime_ms`, `sleep_ms`, `beep`).
 - `src/keyboard.rs` — PS/2 IRQ1: EN/RU ЙЦУКЕН, Shift/Ctrl/Alt/Caps, E0-клавиши,
@@ -725,9 +848,13 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 - `src/sched.rs` — задачи, состояния, `BlockKind`, `on_tick` (сон + вытеснение всех),
   `sleep_ticks`, `block_current`, `wake`, `wake_kind`, `wait_pid`, `spawn_forked`,
   `pgid`, `FOREGROUND_PGID`, POSIX-статусы, `ps`/`kill`/`wait`.
-- `src/user.rs` — пул страниц, ELF32, адресные пространства, fork/exec/shebang/PATH,
-  brk/mmap/munmap, CWD, syscall'ы 1–32, сигналы (очередь, маски, `sigaction`,
-  вложенные кадры, SIGCHLD/STOP/CONT), `on_ctrl_c`/`on_ctrl_z`, `run`/`wait`.
+- `src/user.rs` — пул страниц со счётчиками ссылок, ELF32, адресные пространства,
+  CoW-fork (`clone_user_space_cow`/`mark_parent_cow`/`break_cow_page`),
+  demand-zero (`map_user_page_lazy`), обработчик `#PF` (`handle_user_page_fault`),
+  `mprotect` (`sys_mprotect`/`mprotect_make_writable`), fork/exec/shebang/PATH,
+  brk/mmap/munmap, CWD, syscall'ы 1–33, сигналы (очередь, маски, `sigaction`,
+  вложенные кадры, SIGCHLD/STOP/CONT), `on_ctrl_c`/`on_ctrl_z`, `run`/`wait`,
+  статистика пула для `mem`/`lsmem`.
 - `src/state.rs` — переменные/алиасы, PATH `/bin:/`, `envp`.
 - `src/shell.rs` — редактор строки (UTF-8, стрелки, история, F-клавиши, Tab),
   разбор (пайпы, редиректы, `;`/`&&`/`||`, `&`), задания, запуск программ.
@@ -736,13 +863,15 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 - `src/cmd_text.rs`, `src/cmd_math.rs`, `src/hash.rs`, `src/calc.rs`, `src/rng.rs`,
   `src/textutil.rs` — текстовые фильтры, математика, хеши, утилиты.
 - `src/cmd_sys.rs` — система, процессы (`ps`, `kill`, `run`, `wait`, `jobs`, `fg`, `bg`),
-  `layout`, `gfx`/`text`, `acpi`, `reboot`/`shutdown`, `version`/`uname`, прочее.
+  `layout`, `gfx`/`text`, `acpi`, `reboot`/`shutdown`, `version`/`uname`,
+  `mem`/`lsmem` (включая статистику пула страниц), прочее.
 - `src/cmd_net.rs` — `ifconfig`/`ip`, `arp`, `ping`, `netstat`, `dhcp`, `dns`/`nslookup`,
   `tcp`, `udp`.
 - `src/rtc.rs`, `src/cpuid.rs`, `src/out.rs` — RTC, CPUID, вывод команд (пайпы/редиректы).
 - `user/` — `Cargo.toml`, `.cargo/config.toml`, `user.ld`, `build.ps1`, `src/lib.rs`
-  (обёртки syscall'ов, `Stat`, `SigAction`, `pipe`/`dup`/`fcntl`, `brk`/`mmap`,
-  `sigaction`/`sigprocmask`, `wait`-макросы, `print_hex`), `src/bin/{hello,echo,counter,bad,spin,forkdemo,sigtest,execdemo,showargs,heapdemo,pipedemo,sigchld,groupdemo}.rs`.
+  (обёртки syscall'ов, `Stat`, `SigAction`, `pipe`/`dup`/`fcntl`, `brk`/`mmap`/`munmap`/
+  `mprotect`, `sigaction`/`sigprocmask`, `wait`-макросы, `print_hex`),
+  `src/bin/{hello,echo,counter,bad,spin,forkdemo,sigtest,execdemo,showargs,heapdemo,pipedemo,sigchld,groupdemo,cowdemo,protdemo,demanddemo}.rs`.
 - `build.ps1`, `run.ps1`, `qmp_shot.py`, `qmp_session.py` (`@ctrl-c`, `@wait`, `@key`,
   `@type`, `@mouse`, `@click`, `--no-net`, `--disk`, `--vga`), `mkdisk.py` — сборка,
   запуск, скриншоты, FAT32-образ.
@@ -750,8 +879,10 @@ QMP `input-send-event` rel), `@click [left|right|middle]` (нажатие/отп
 
 ## Что дальше
 
-- Copy-on-write и demand paging для `fork`, отображение всей RAM, buddy/slab-аллокатор,
-  read-only/exec-only страницы кода, `mprotect`, файловый `mmap`.
+- Отображение всей RAM, buddy/slab-аллокатор, swap/OOM, read-only/exec-only
+  сегменты ELF (`p_flags`), файловый `mmap`, `munmap` части региона, `mremap`,
+  `PROT_EXEC` через PAE/NX или программную защиту, VMA-регионы с правами и
+  разбиением, COW для `exec` больших процессов.
 - Пользовательские socket-syscall'ы (`socket`/`connect`/`send`/`recv`), серверный TCP
   (`bind`/`listen`/`accept`), несколько соединений, скользящее окно, TIME_WAIT,
   UDP-сокеты, IPv6, фрагментация IP, ICMP-ошибки, DNS AAAA/MX/SRV, DHCP renew,

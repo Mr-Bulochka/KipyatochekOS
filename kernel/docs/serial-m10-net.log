@@ -1,0 +1,57 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2329 FACP 0x1ffe21dd DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+net: dhcp bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 lease 86400s
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 25 entries (21 files, 4 dirs)
+net: e1000 link up MAC 52:54:00:12:34:56, IP 10.0.2.15/24 gw 10.0.2.2
+
+kOS experimental kernel (Rust) - milestone 10
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> dhcp
+dhcp: bound 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3 server 10.0.2.2 lease 86400s
+> ifconfig
+eth0: e1000 (PCI 00:03.0, 8086:100e) link up
+    MAC: 52:54:00:12:34:56
+    IP:  10.0.2.15
+    Mask: 255.255.255.0
+    GW:  10.0.2.2
+    DNS: 10.0.2.3
+    DHCP: bound via 10.0.2.2 lease 86400s
+    RX: 4 frames, TX: 4 frames, errors: rx=0 tx=0
+> ping -c 2 10.0.2.2
+PING 10.0.2.2 (56 bytes of data)
+64 bytes from 10.0.2.2: icmp_seq=1 ttl=255 time=0 ms
+64 bytes from 10.0.2.2: icmp_seq=2 ttl=255 time=0 ms
+--- 10.0.2.2 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss
+> dns example.com
+dns: example.com -> 8.47.69.5
+> tcp 10.0.2.2 7777 hello-tcp
+tcp: connected to 10.0.2.2:7777
+tcp: sent 9 bytes
+tcp: recv 14 bytes: ECHO:hello-tcp
+tcp: total received 14 bytes
+> udp 10.0.2.2 9999 hello-udp
+udp: sent 9 bytes to 10.0.2.2:9999, got 18 bytes: UDP-ECHO:hello-udp
+> netstat
+Network statistics:
+  eth0: e1000 link up, MAC 52:54:00:12:34:56
+  RX frames: 15 (e1000 rx=15, errors=0)
+  TX frames: 16 (e1000 tx=16, errors=0)
+  ARP: rx req=0 rep=2, tx req=2 rep=0
+  IPv4: rx=13 tx=14 dropped=0
+  ICMP: rx req=0 rep=2, tx req=2 rep=0
+  UDP: rx=6 tx=6
+  TCP: rx segments=5 tx segments=6
+  Config: ip 10.0.2.15 gw 10.0.2.2 dns 10.0.2.3 dhcp bound
+ARP table:
+Address          HWtype  HWaddress           Flags
+10.0.2.2  ether   52:55:0a:00:02:02  complete
+10.0.2.3  ether   52:55:0a:00:02:03  complete
+> 

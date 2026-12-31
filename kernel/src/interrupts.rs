@@ -68,10 +68,14 @@ isr_common:
     mov %ax, %gs
     push %esp
     call exception_handler
-1:
-    cli
-    hlt
-    jmp 1b
+    add $4, %esp
+    pop %gs
+    pop %fs
+    pop %es
+    pop %ds
+    popa
+    add $8, %esp
+    iret
 
 .macro IRQ num, vec
 .global irq_\num
@@ -328,7 +332,7 @@ pub fn exception_name(vector: u32) -> &'static str {
 }
 
 #[no_mangle]
-pub extern "C" fn exception_handler(frame: *mut TrapFrame) -> ! {
+pub extern "C" fn exception_handler(frame: *mut TrapFrame) {
     let f = unsafe { &*frame };
     let vector = f.vector;
     let error = f.error;
@@ -344,8 +348,12 @@ pub extern "C" fn exception_handler(frame: *mut TrapFrame) -> ! {
         0
     };
 
-    // Исключение в ring 3: завершаем только процесс, ядро продолжает работу.
+    // Исключение в ring 3: page fault может быть обработан (demand paging /
+    // copy-on-write) и тогда возвращаемся в iret, иначе завершаем только процесс.
     if cs & 3 == 3 {
+        if vector == 14 && crate::user::handle_user_page_fault(error, cr2) {
+            return;
+        }
         crate::user::handle_user_exception(vector, error, eip, cr2);
     }
 

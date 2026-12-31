@@ -1,0 +1,49 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2323 FACP 0x1ffe21d7 DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+ata: no ATA drives found
+fat32: no disk attached
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 25 entries (21 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 10
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> version
+kOS kernel 0.10 (milestone 10)
+> run protdemo
+protdemo: pid=3 starting mprotect test
+protdemo: bad args unaligned=-1 unmapped=-1 len0=0
+protdemo: mprotect(page0, READ)=0
+protdemo: child1 writes read-only page...
+
+[user] pid 4 (protdemo) killed by exception 14 (page fault) error=0x7 eip=0x400003a8
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child1 status=0x00008e00 killed_by_pf=1
+protdemo: mprotect(all, RW)=0
+protdemo: mprotect(page0, NONE)=0
+protdemo: write(PROT_NONE)=-1
+
+[user] pid 5 (protdemo) killed by exception 14 (page fault) error=0x5 eip=0x400006d5
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child2(NONE) status=0x00008e00 killed_by_pf=1
+protdemo: child3 mprotect=0/0 saw=0x44440001 now=0x55550001
+protdemo: child3 status=0x00000700 ok=1
+protdemo: parent page0=0x44440001
+protdemo: child4 mprotect(READ)=0
+
+[user] pid 7 (protdemo) killed by exception 14 (page fault) error=0x7 eip=0x40000af9
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child4 status=0x00008e00 killed_by_pf=1
+protdemo: done
+run: protdemo exited with code 0
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 164480 bytes used, 1932320 bytes free (7%)
+ramfs: 25 entries (21 files, 4 dirs), 163789 bytes data
+user pool: 0/1024 pages (0 KiB), peak 19 pages, shared 0 (peak 9), cow faults 8 (copies 5, reuse 6), fork shared 15, demand faults 3
+> 

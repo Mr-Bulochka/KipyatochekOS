@@ -37,6 +37,7 @@ pub const SYS_SIGACTION: u32 = 29;
 pub const SYS_SIGPROCMASK: u32 = 30;
 pub const SYS_SETPGID: u32 = 31;
 pub const SYS_GETPGID: u32 = 32;
+pub const SYS_MPROTECT: u32 = 33;
 
 pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
@@ -416,6 +417,11 @@ pub fn mmap(addr: u32, len: u32, prot: u32, flags: u32) -> i32 {
 
 pub fn munmap(addr: u32, len: u32) -> i32 {
     unsafe { syscall3(SYS_MUNMAP, addr, len, 0) }
+}
+
+/// mprotect(addr, len, prot): меняет права доступа к страницам.
+pub fn mprotect(addr: u32, len: u32, prot: u32) -> i32 {
+    unsafe { syscall3(SYS_MPROTECT, addr, len, prot) }
 }
 
 // --- файлы и окружение ---

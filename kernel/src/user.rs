@@ -51,6 +51,20 @@ pub const SYS_SIGACTION: u32 = 29;
 pub const SYS_SIGPROCMASK: u32 = 30;
 pub const SYS_SETPGID: u32 = 31;
 pub const SYS_GETPGID: u32 = 32;
+pub const SYS_MPROTECT: u32 = 33;
+
+// Биты PTE, которые использует ядро (младшие 12 бит — флаги, старшие — физический адрес).
+const PTE_PRESENT: u32 = 0x001;
+const PTE_WRITABLE: u32 = 0x002;
+const PTE_USER: u32 = 0x004;
+const PTE_COW: u32 = 0x200; // страница расшарена при fork, запись требует копии
+const PTE_DEMAND: u32 = 0x400; // страница ещё не выделена (demand-zero)
+const PTE_FLAGS_MASK: u32 = 0xFFF;
+
+const PROT_READ: u32 = 1;
+const PROT_WRITE: u32 = 2;
+const PROT_EXEC: u32 = 4;
+const PROT_VALID_MASK: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
 
 pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
@@ -83,6 +97,48 @@ struct PagePool([u8; POOL_PAGES * PAGE_SIZE as usize]);
 
 static mut POOL: PagePool = PagePool([0; POOL_PAGES * PAGE_SIZE as usize]);
 static mut POOL_USED: [bool; POOL_PAGES] = [false; POOL_PAGES];
+static mut POOL_REFS: [u16; POOL_PAGES] = [0; POOL_PAGES];
+static mut POOL_USED_COUNT: u32 = 0;
+static mut POOL_PEAK_USED: u32 = 0;
+static mut SHARED_COUNT: u32 = 0;
+static mut SHARED_PEAK: u32 = 0;
+static mut COW_FAULTS: u32 = 0;
+static mut COW_COPIES: u32 = 0;
+static mut COW_REUSE: u32 = 0;
+static mut FORK_SHARED: u32 = 0;
+static mut DEMAND_FAULTS: u32 = 0;
+
+/// Статистика пула пользовательских страниц для команды `mem`.
+#[derive(Clone, Copy)]
+pub struct PoolStats {
+    pub used: u32,
+    pub total: u32,
+    pub peak: u32,
+    pub shared: u32,
+    pub shared_peak: u32,
+    pub cow_faults: u32,
+    pub cow_copies: u32,
+    pub cow_reuse: u32,
+    pub fork_shared: u32,
+    pub demand_faults: u32,
+}
+
+pub fn pool_stats() -> PoolStats {
+    unsafe {
+        PoolStats {
+            used: *core::ptr::addr_of!(POOL_USED_COUNT),
+            total: POOL_PAGES as u32,
+            peak: *core::ptr::addr_of!(POOL_PEAK_USED),
+            shared: *core::ptr::addr_of!(SHARED_COUNT),
+            shared_peak: *core::ptr::addr_of!(SHARED_PEAK),
+            cow_faults: *core::ptr::addr_of!(COW_FAULTS),
+            cow_copies: *core::ptr::addr_of!(COW_COPIES),
+            cow_reuse: *core::ptr::addr_of!(COW_REUSE),
+            fork_shared: *core::ptr::addr_of!(FORK_SHARED),
+            demand_faults: *core::ptr::addr_of!(DEMAND_FAULTS),
+        }
+    }
+}
 
 // --- состояние процессов: cwd, куча brk, mmap ---
 
@@ -557,6 +613,9 @@ static PIPEDEMO_ELF: &[u8] = include_bytes!("../user/bin/pipedemo.elf");
 static SIGCHLD_ELF: &[u8] = include_bytes!("../user/bin/sigchld.elf");
 static SHOWARGS_ELF: &[u8] = include_bytes!("../user/bin/showargs.elf");
 static GROUPDEMO_ELF: &[u8] = include_bytes!("../user/bin/groupdemo.elf");
+static COWDEMO_ELF: &[u8] = include_bytes!("../user/bin/cowdemo.elf");
+static PROTDEMO_ELF: &[u8] = include_bytes!("../user/bin/protdemo.elf");
+static DEMANDDEMO_ELF: &[u8] = include_bytes!("../user/bin/demanddemo.elf");
 
 pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "hello", data: HELLO_ELF },
@@ -572,6 +631,9 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "sigchld", data: SIGCHLD_ELF },
     Builtin { name: "showargs", data: SHOWARGS_ELF },
     Builtin { name: "groupdemo", data: GROUPDEMO_ELF },
+    Builtin { name: "cowdemo", data: COWDEMO_ELF },
+    Builtin { name: "protdemo", data: PROTDEMO_ELF },
+    Builtin { name: "demanddemo", data: DEMANDDEMO_ELF },
 ];
 
 fn bin_path<'a>(name: &str, buf: &'a mut [u8; 64]) -> &'a str {
@@ -600,14 +662,39 @@ fn pool_base() -> u32 {
     unsafe { (&mut *core::ptr::addr_of_mut!(POOL)).0.as_mut_ptr() as u32 }
 }
 
+fn pool_index(addr: u32) -> Option<usize> {
+    let base = pool_base();
+    if addr < base {
+        return None;
+    }
+    let diff = addr - base;
+    if diff % PAGE_SIZE != 0 {
+        return None;
+    }
+    let idx = (diff / PAGE_SIZE) as usize;
+    if idx < POOL_PAGES {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
 fn alloc_page() -> Option<u32> {
     unsafe {
         let used = &mut *core::ptr::addr_of_mut!(POOL_USED);
+        let refs = &mut *core::ptr::addr_of_mut!(POOL_REFS);
         for i in 0..POOL_PAGES {
             if !used[i] {
                 used[i] = true;
+                refs[i] = 1;
                 let addr = pool_base() + (i as u32) * PAGE_SIZE;
                 core::ptr::write_bytes(addr as *mut u8, 0, PAGE_SIZE as usize);
+                let count = &mut *core::ptr::addr_of_mut!(POOL_USED_COUNT);
+                *count += 1;
+                let peak = &mut *core::ptr::addr_of_mut!(POOL_PEAK_USED);
+                if *count > *peak {
+                    *peak = *count;
+                }
                 return Some(addr);
             }
         }
@@ -615,20 +702,65 @@ fn alloc_page() -> Option<u32> {
     }
 }
 
+/// Освобождает одну ссылку на страницу; физическая страница возвращается в пул,
+/// только когда счётчик ссылок (CoW-расшаривание) доходит до нуля.
 fn free_page(addr: u32) {
-    let base = pool_base();
-    if addr < base {
-        return;
-    }
-    let diff = addr - base;
-    if diff % PAGE_SIZE != 0 {
-        return;
-    }
-    let idx = (diff / PAGE_SIZE) as usize;
-    if idx < POOL_PAGES {
-        unsafe {
-            (*core::ptr::addr_of_mut!(POOL_USED))[idx] = false;
+    let idx = match pool_index(addr) {
+        Some(i) => i,
+        None => return,
+    };
+    unsafe {
+        let used = &mut *core::ptr::addr_of_mut!(POOL_USED);
+        let refs = &mut *core::ptr::addr_of_mut!(POOL_REFS);
+        if !used[idx] || refs[idx] == 0 {
+            return;
         }
+        let old = refs[idx];
+        refs[idx] = old - 1;
+        if old == 2 {
+            let sc = &mut *core::ptr::addr_of_mut!(SHARED_COUNT);
+            if *sc > 0 {
+                *sc -= 1;
+            }
+        }
+        if refs[idx] == 0 {
+            used[idx] = false;
+            let count = &mut *core::ptr::addr_of_mut!(POOL_USED_COUNT);
+            if *count > 0 {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+fn page_ref_inc(addr: u32) {
+    let idx = match pool_index(addr) {
+        Some(i) => i,
+        None => return,
+    };
+    unsafe {
+        let used = &mut *core::ptr::addr_of_mut!(POOL_USED);
+        let refs = &mut *core::ptr::addr_of_mut!(POOL_REFS);
+        if !used[idx] || refs[idx] == 0 {
+            return;
+        }
+        let old = refs[idx];
+        refs[idx] = old.saturating_add(1);
+        if old == 1 {
+            let sc = &mut *core::ptr::addr_of_mut!(SHARED_COUNT);
+            *sc += 1;
+            let peak = &mut *core::ptr::addr_of_mut!(SHARED_PEAK);
+            if *sc > *peak {
+                *peak = *sc;
+            }
+        }
+    }
+}
+
+fn page_refs(addr: u32) -> u16 {
+    match pool_index(addr) {
+        Some(i) => unsafe { (*core::ptr::addr_of!(POOL_REFS))[i] },
+        None => 0,
     }
 }
 
@@ -638,14 +770,16 @@ fn free_user_space(page_dir: u32) {
     }
     for pdi in 16..1024 {
         let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
-        if pde & 1 == 0 || pde & 0x04 == 0 {
+        if pde & PTE_PRESENT == 0 || pde & PTE_USER == 0 {
             continue;
         }
-        let pt = pde & !0xFFF;
+        let pt = pde & !PTE_FLAGS_MASK;
         for pti in 0..1024 {
             let pte = unsafe { *((pt as *const u32).add(pti)) };
-            if pte & 1 != 0 {
-                free_page(pte & !0xFFF);
+            if pte & PTE_PRESENT != 0 {
+                // free_page уменьшает счётчик ссылок: расшаренные CoW-страницы
+                // останутся живы, пока на них ссылается другой процесс.
+                free_page(pte & !PTE_FLAGS_MASK);
             }
         }
         free_page(pt);
@@ -660,115 +794,219 @@ fn create_user_space() -> Option<u32> {
     Some(dir)
 }
 
-/// Копирует пользовательское адресное пространство (для fork): новые таблицы
-/// страниц и новые физические страницы с тем же содержимым и флагами.
-fn copy_user_space(src_dir: u32) -> Option<u32> {
+/// Создаёт адресное пространство ребёнка при fork по технологии copy-on-write:
+/// таблицы страниц копируются, а физические страницы расшариваются с ростом
+/// счётчика ссылок; записываемые страницы помечаются PTE_COW и становятся
+/// read-only в обоих процессах. Сами страницы не копируются до первой записи.
+fn clone_user_space_cow(src_dir: u32) -> Option<u32> {
     let dst_dir = create_user_space()?;
     let ok = (|| -> Option<()> {
         for pdi in 16..1024 {
             let pde = unsafe { *((src_dir as *const u32).add(pdi)) };
-            if pde & 1 == 0 || pde & 0x04 == 0 {
+            if pde & PTE_PRESENT == 0 || pde & PTE_USER == 0 {
                 continue;
             }
-            let src_pt = pde & !0xFFF;
+            let src_pt = pde & !PTE_FLAGS_MASK;
             let dst_pt = alloc_page()?;
             unsafe {
-                *((dst_dir as *mut u32).add(pdi)) = dst_pt | (pde & 0xFFF);
-            }
-            for pti in 0..1024 {
-                let pte = unsafe { *((src_pt as *const u32).add(pti)) };
-                if pte & 1 == 0 {
-                    continue;
-                }
-                let src_phys = pte & !0xFFF;
-                let dst_phys = alloc_page()?;
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        src_phys as *const u8,
-                        dst_phys as *mut u8,
-                        PAGE_SIZE as usize,
-                    );
-                    *((dst_pt as *mut u32).add(pti)) = dst_phys | (pte & 0xFFF);
+                *((dst_dir as *mut u32).add(pdi)) = dst_pt | (pde & PTE_FLAGS_MASK);
+                let src_tbl = src_pt as *const u32;
+                let dst_tbl = dst_pt as *mut u32;
+                for pti in 0..1024 {
+                    let pte = *src_tbl.add(pti);
+                    if pte & PTE_PRESENT != 0 {
+                        page_ref_inc(pte & !PTE_FLAGS_MASK);
+                        let mut child_pte = pte;
+                        if pte & PTE_WRITABLE != 0 && pte & PTE_USER != 0 {
+                            // В ребёнке записываемая страница тоже read-only + COW.
+                            child_pte = (pte & !PTE_WRITABLE) | PTE_COW;
+                        }
+                        *dst_tbl.add(pti) = child_pte;
+                    } else {
+                        // Demand-zero заготовка или пустая запись: копируем как есть,
+                        // физической страницы ещё нет и расшаривать нечего.
+                        *dst_tbl.add(pti) = pte;
+                    }
                 }
             }
         }
         Some(())
     })();
     if ok.is_none() {
+        // Откат: free_user_space уменьшит счётчики уже расшаренных страниц.
         free_user_space(dst_dir);
         return None;
     }
     Some(dst_dir)
 }
 
-/// Отображает страницу пользователя. Возвращает (физический адрес, новая ли страница).
-fn map_user_page(page_dir: u32, vaddr: u32, flags: u32) -> Option<(u32, bool)> {
-    let pdi = (vaddr >> 22) as usize;
-    let pti = ((vaddr >> 12) & 0x3FF) as usize;
-    let pde_ptr = (page_dir as *mut u32).wrapping_add(pdi);
-    let mut pde = unsafe { *pde_ptr };
-    if pde & 1 == 0 {
-        let pt = alloc_page()?;
-        pde = pt | 0x07; // present + writable + user
-        unsafe {
-            *pde_ptr = pde;
+/// Переводит записываемые страницы родителя в read-only + COW после успешного
+/// клонирования. Возвращает число расшаренных страниц.
+fn mark_parent_cow(src_dir: u32) -> u32 {
+    let mut shared = 0u32;
+    for pdi in 16..1024 {
+        let pde = unsafe { *((src_dir as *const u32).add(pdi)) };
+        if pde & PTE_PRESENT == 0 || pde & PTE_USER == 0 {
+            continue;
+        }
+        let pt = pde & !PTE_FLAGS_MASK;
+        for pti in 0..1024 {
+            let ptr = unsafe { (pt as *mut u32).add(pti) };
+            let pte = unsafe { *ptr };
+            if pte & PTE_PRESENT != 0 && pte & PTE_WRITABLE != 0 && pte & PTE_USER != 0 {
+                unsafe {
+                    *ptr = (pte & !PTE_WRITABLE) | PTE_COW;
+                }
+                shared += 1;
+            }
         }
     }
-    let pt = pde & !0xFFF;
-    let pte_ptr = (pt as *mut u32).wrapping_add(pti);
-    let pte = unsafe { *pte_ptr };
-    if pte & 1 != 0 {
-        return Some((pte & !0xFFF, false));
-    }
-    let phys = alloc_page()?;
     unsafe {
-        *pte_ptr = phys | flags;
+        *core::ptr::addr_of_mut!(FORK_SHARED) += shared;
     }
-    Some((phys, true))
+    shared
 }
 
-/// Снимает отображение пользовательской страницы и освобождает её физическую страницу.
-fn unmap_user_page(page_dir: u32, vaddr: u32) -> bool {
-    let pdi = (vaddr >> 22) as usize;
-    let pti = ((vaddr >> 12) & 0x3FF) as usize;
-    let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
-    if pde & 1 == 0 {
-        return false;
-    }
-    let pt = pde & !0xFFF;
-    let pte_ptr = (pt as *mut u32).wrapping_add(pti);
-    let pte = unsafe { *pte_ptr };
-    if pte & 1 == 0 {
-        return false;
-    }
-    unsafe {
-        *pte_ptr = 0;
-        core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
-    }
-    free_page(pte & !0xFFF);
-    true
-}
-
-/// Переводит пользовательский виртуальный адрес в физический.
-fn translate(page_dir: u32, vaddr: u32) -> Option<(u32, u32)> {
+/// Возвращает указатель на PTE пользовательской страницы (PDE обязан быть
+/// present+user). Для PROT_NONE PTE может быть present без user-бита.
+fn pte_ptr_user(page_dir: u32, vaddr: u32) -> Option<*mut u32> {
     if page_dir == 0 {
         return None;
     }
     let pdi = (vaddr >> 22) as usize;
-    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    if pdi < 16 || pdi >= 1024 {
+        return None;
+    }
     let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
-    if pde & 1 == 0 {
+    if pde & (PTE_PRESENT | PTE_USER) != (PTE_PRESENT | PTE_USER) {
         return None;
     }
-    let pt = pde & !0xFFF;
-    let pte = unsafe { *((pt as *const u32).add(pti)) };
-    if pte & 1 == 0 {
-        return None;
-    }
-    Some((pte & !0xFFF, pte))
+    let pt = pde & !PTE_FLAGS_MASK;
+    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    Some((pt as *mut u32).wrapping_add(pti))
 }
 
-/// Проверяет, что диапазон лежит в пользовательском пространстве и отображён.
+fn ensure_user_pt(page_dir: u32, pdi: usize) -> Option<u32> {
+    if pdi < 16 || pdi >= 1024 {
+        return None;
+    }
+    let pde_ptr = (page_dir as *mut u32).wrapping_add(pdi);
+    let pde = unsafe { *pde_ptr };
+    if pde & PTE_PRESENT != 0 {
+        if pde & PTE_USER == 0 {
+            return None;
+        }
+        return Some(pde & !PTE_FLAGS_MASK);
+    }
+    let pt = alloc_page()?;
+    unsafe {
+        *pde_ptr = pt | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+    }
+    Some(pt)
+}
+
+/// Отображает страницу пользователя сразу (используется загрузчиком ELF и стеком).
+/// Возвращает (физический адрес, новая ли страница).
+fn map_user_page(page_dir: u32, vaddr: u32, flags: u32) -> Option<(u32, bool)> {
+    let pdi = (vaddr >> 22) as usize;
+    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    let pt = ensure_user_pt(page_dir, pdi)?;
+    let pte_ptr = (pt as *mut u32).wrapping_add(pti);
+    let pte = unsafe { *pte_ptr };
+    if pte & PTE_PRESENT != 0 {
+        return Some((pte & !PTE_FLAGS_MASK, false));
+    }
+    let phys = alloc_page()?;
+    unsafe {
+        *pte_ptr = phys | (flags & PTE_FLAGS_MASK) | PTE_PRESENT;
+    }
+    Some((phys, true))
+}
+
+/// Создаёт demand-zero заготовку: PTE без present-бита, но с PTE_DEMAND и
+/// логическими правами (user/writable). Физическая страница выделяется при
+/// первом обращении (page fault или доступ ядра через translate).
+fn map_user_page_lazy(page_dir: u32, vaddr: u32, flags: u32) -> Option<()> {
+    let pdi = (vaddr >> 22) as usize;
+    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    let pt = ensure_user_pt(page_dir, pdi)?;
+    let pte_ptr = (pt as *mut u32).wrapping_add(pti);
+    let pte = unsafe { *pte_ptr };
+    if pte & (PTE_PRESENT | PTE_DEMAND) != 0 {
+        return None;
+    }
+    unsafe {
+        *pte_ptr = (flags & PTE_FLAGS_MASK & !PTE_PRESENT) | PTE_DEMAND;
+    }
+    Some(())
+}
+
+fn is_page_mapped(page_dir: u32, vaddr: u32) -> bool {
+    if page_dir == 0 {
+        return false;
+    }
+    let pdi = (vaddr >> 22) as usize;
+    if pdi < 16 || pdi >= 1024 {
+        return false;
+    }
+    let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
+    if pde & (PTE_PRESENT | PTE_USER) != (PTE_PRESENT | PTE_USER) {
+        return false;
+    }
+    let pt = pde & !PTE_FLAGS_MASK;
+    let pti = ((vaddr >> 12) & 0x3FF) as usize;
+    let pte = unsafe { *((pt as *const u32).add(pti)) };
+    pte & (PTE_PRESENT | PTE_DEMAND) != 0
+}
+
+/// Снимает отображение пользовательской страницы: освобождает физическую
+/// страницу (если она была выделена) или demand-заготовку.
+fn unmap_user_page(page_dir: u32, vaddr: u32) -> bool {
+    let ptr = match pte_ptr_user(page_dir, vaddr) {
+        Some(p) => p,
+        None => return false,
+    };
+    let pte = unsafe { *ptr };
+    if pte == 0 {
+        return false;
+    }
+    if pte & PTE_PRESENT != 0 {
+        free_page(pte & !PTE_FLAGS_MASK);
+    }
+    unsafe {
+        *ptr = 0;
+        core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+    }
+    true
+}
+
+/// Переводит пользовательский виртуальный адрес в физический. Demand-zero
+/// страница материализуется здесь же (для системных вызовов, копирующих данные
+/// в/из пользовательской памяти).
+fn translate(page_dir: u32, vaddr: u32) -> Option<(u32, u32)> {
+    let ptr = pte_ptr_user(page_dir, vaddr)?;
+    let pte = unsafe { *ptr };
+    if pte & PTE_PRESENT != 0 {
+        if pte & PTE_USER == 0 {
+            return None;
+        }
+        return Some((pte & !PTE_FLAGS_MASK, pte));
+    }
+    if pte & (PTE_DEMAND | PTE_USER) == (PTE_DEMAND | PTE_USER) {
+        let phys = alloc_page()?;
+        let new_pte = phys | (pte & PTE_FLAGS_MASK & !PTE_DEMAND) | PTE_PRESENT;
+        unsafe {
+            *ptr = new_pte;
+            core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            *core::ptr::addr_of_mut!(DEMAND_FAULTS) += 1;
+        }
+        return Some((phys, new_pte));
+    }
+    None
+}
+
+/// Проверяет, что диапазон лежит в пользовательском пространстве и отображён
+/// (включая demand-zero заготовки). Для записи допускает COW-страницы.
 fn check_user_range(page_dir: u32, addr: u32, len: u32, write: bool) -> bool {
     if len == 0 {
         return true;
@@ -786,16 +1024,27 @@ fn check_user_range(page_dir: u32, addr: u32, len: u32, write: bool) -> bool {
         let pdi = (page >> 22) as usize;
         let pti = ((page >> 12) & 0x3FF) as usize;
         let pde = unsafe { *((page_dir as *const u32).add(pdi)) };
-        if pde & 0x05 != 0x05 {
+        if pde & (PTE_PRESENT | PTE_USER) != (PTE_PRESENT | PTE_USER) {
             return false;
         }
-        let pt = pde & !0xFFF;
+        let pt = pde & !PTE_FLAGS_MASK;
         let pte = unsafe { *((pt as *const u32).add(pti)) };
-        if pte & 0x05 != 0x05 {
+        if pte & PTE_USER == 0 {
             return false;
         }
-        if write && pte & 0x02 == 0 {
+        let present = pte & PTE_PRESENT != 0;
+        let demand = pte & PTE_DEMAND != 0;
+        if !present && !demand {
             return false;
+        }
+        if write {
+            if present {
+                if pte & PTE_WRITABLE == 0 && pte & PTE_COW == 0 {
+                    return false;
+                }
+            } else if pte & PTE_WRITABLE == 0 {
+                return false;
+            }
         }
         if page == last {
             break;
@@ -837,10 +1086,21 @@ fn copy_to_user(page_dir: u32, user_addr: u32, src: &[u8]) -> bool {
     let mut off = 0usize;
     while off < src.len() {
         let va = user_addr.wrapping_add(off as u32);
-        let (phys, _) = match translate(page_dir, va) {
+        let (mut phys, pte) = match translate(page_dir, va) {
             Some(v) => v,
             None => return false,
         };
+        if pte & PTE_WRITABLE == 0 {
+            // Запись ядра в CoW-страницу должна сначала сделать её приватной,
+            // иначе мы испортили бы страницу другого процесса через identity map.
+            if pte & PTE_COW == 0 || !break_cow_page(page_dir, va) {
+                return false;
+            }
+            phys = match translate(page_dir, va) {
+                Some((p, _)) => p,
+                None => return false,
+            };
+        }
         let page_off = (va & 0xFFF) as usize;
         let chunk = ((PAGE_SIZE as usize) - page_off).min(src.len() - off);
         unsafe {
@@ -853,6 +1113,136 @@ fn copy_to_user(page_dir: u32, user_addr: u32, src: &[u8]) -> bool {
         off += chunk;
     }
     true
+}
+
+/// Ломает CoW для страницы: если на неё есть другие ссылки, копирует содержимое
+/// в новую физическую страницу, иначе просто возвращает writable-бит.
+fn break_cow_page(page_dir: u32, vaddr: u32) -> bool {
+    let ptr = match pte_ptr_user(page_dir, vaddr) {
+        Some(p) => p,
+        None => return false,
+    };
+    let pte = unsafe { *ptr };
+    if pte & (PTE_PRESENT | PTE_USER | PTE_COW) != (PTE_PRESENT | PTE_USER | PTE_COW) {
+        return false;
+    }
+    let old_phys = pte & !PTE_FLAGS_MASK;
+    let flags = pte & PTE_FLAGS_MASK & !PTE_COW;
+    if page_refs(old_phys) > 1 {
+        let new_phys = match alloc_page() {
+            Some(p) => p,
+            None => return false,
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                old_phys as *const u8,
+                new_phys as *mut u8,
+                PAGE_SIZE as usize,
+            );
+            *ptr = new_phys | flags | PTE_WRITABLE;
+            core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            *core::ptr::addr_of_mut!(COW_COPIES) += 1;
+        }
+        free_page(old_phys);
+    } else {
+        unsafe {
+            *ptr = (pte & !PTE_COW) | PTE_WRITABLE;
+            core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            *core::ptr::addr_of_mut!(COW_REUSE) += 1;
+        }
+    }
+    true
+}
+
+/// Делает страницу доступной для записи по mprotect(PROT_WRITE): если страница
+/// расшарена (refs > 1) или была COW, создаёт приватную копию.
+fn mprotect_make_writable(ptr: *mut u32, pte: u32, vaddr: u32) -> bool {
+    let old_phys = pte & !PTE_FLAGS_MASK;
+    let base_flags = (pte & PTE_FLAGS_MASK & !(PTE_COW | PTE_WRITABLE)) | PTE_USER;
+    let was_cow = pte & PTE_COW != 0;
+    if page_refs(old_phys) > 1 {
+        let new_phys = match alloc_page() {
+            Some(p) => p,
+            None => return false,
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                old_phys as *const u8,
+                new_phys as *mut u8,
+                PAGE_SIZE as usize,
+            );
+            *ptr = new_phys | base_flags | PTE_WRITABLE;
+            core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            *core::ptr::addr_of_mut!(COW_COPIES) += 1;
+        }
+        free_page(old_phys);
+    } else {
+        unsafe {
+            // Физический адрес страницы сохраняем, меняем только флаги PTE.
+            *ptr = old_phys | base_flags | PTE_WRITABLE;
+            core::arch::asm!("invlpg [{}]", in(reg) vaddr, options(nostack, preserves_flags));
+            if was_cow {
+                *core::ptr::addr_of_mut!(COW_REUSE) += 1;
+            }
+        }
+    }
+    true
+}
+
+/// Обработчик page fault из ring 3: demand-zero и copy-on-write.
+/// Возвращает true, если исключение обработано и инструкцию нужно повторить.
+pub fn handle_user_page_fault(error: u32, cr2: u32) -> bool {
+    let pid = sched::current_pid();
+    if pid < 3 || !sched::task_is_user(pid) || sched::task_is_zombie(pid) {
+        return false;
+    }
+    if cr2 < USER_BASE || cr2 >= USER_LIMIT {
+        return false;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    let ptr = match pte_ptr_user(page_dir, cr2) {
+        Some(p) => p,
+        None => return false,
+    };
+    let pte = unsafe { *ptr };
+    if error & 0x01 == 0 {
+        // Demand-zero: страница ещё не выделена.
+        if error & 0x04 == 0 {
+            return false;
+        }
+        if pte & (PTE_DEMAND | PTE_USER) != (PTE_DEMAND | PTE_USER) {
+            return false;
+        }
+        if error & 0x02 != 0 && pte & PTE_WRITABLE == 0 {
+            return false;
+        }
+        let phys = match alloc_page() {
+            Some(p) => p,
+            None => return false,
+        };
+        let new_pte = phys | (pte & PTE_FLAGS_MASK & !PTE_DEMAND) | PTE_PRESENT;
+        unsafe {
+            *ptr = new_pte;
+            core::arch::asm!("invlpg [{}]", in(reg) cr2, options(nostack, preserves_flags));
+            *core::ptr::addr_of_mut!(DEMAND_FAULTS) += 1;
+        }
+        return true;
+    }
+    // Copy-on-write: запись в присутствующую read-only страницу с битом COW.
+    if error & 0x02 == 0 || error & 0x04 == 0 {
+        return false;
+    }
+    if pte & (PTE_PRESENT | PTE_USER | PTE_COW) != (PTE_PRESENT | PTE_USER | PTE_COW) {
+        return false;
+    }
+    if break_cow_page(page_dir, cr2) {
+        unsafe {
+            *core::ptr::addr_of_mut!(COW_FAULTS) += 1;
+        }
+        true
+    } else {
+        false
+    }
 }
 
 fn zero_user_bytes(page_dir: u32, vaddr: u32, len: usize) -> bool {
@@ -1893,8 +2283,9 @@ fn sys_brk(pid: usize, addr: u32) -> i32 {
     if new_end > old_end {
         let mut page = old_end;
         while page < new_end {
-            if map_user_page(page_dir, page, 0x07).is_none() {
-                // Откатываем уже отображённые страницы.
+            // brk растёт лениво: физические страницы выделяются по первому обращению.
+            if map_user_page_lazy(page_dir, page, PTE_USER | PTE_WRITABLE).is_none() {
+                // Откатываем уже созданные demand-заготовки.
                 let mut undo = old_end;
                 while undo < page {
                     unmap_user_page(page_dir, undo);
@@ -1930,11 +2321,14 @@ fn sys_mmap(pid: usize, args_ptr: u32) -> i32 {
     let len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
     let prot = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
     let flags = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
-    let _ = (prot, flags);
-    if len == 0 {
+    let _ = flags;
+    if len == 0 || prot & !PROT_VALID_MASK != 0 {
         return -1;
     }
-    let plen = (len + 0xFFF) & !0xFFF;
+    let plen = match len.checked_add(0xFFF) {
+        Some(v) => v & !0xFFF,
+        None => return -1,
+    };
     let page_dir = sched::task_page_dir(pid);
     let mmaps = unsafe { &mut (*core::ptr::addr_of_mut!(MMAPS))[pid] };
     let slot = match mmaps.iter().position(|m| !m.used) {
@@ -1950,7 +2344,7 @@ fn sys_mmap(pid: usize, args_ptr: u32) -> i32 {
         let mut free = true;
         let mut p = addr_hint;
         while p < addr_hint + plen {
-            if translate(page_dir, p).is_some() {
+            if is_page_mapped(page_dir, p) {
                 free = false;
                 break;
             }
@@ -1965,10 +2359,16 @@ fn sys_mmap(pid: usize, args_ptr: u32) -> i32 {
     }
     let mut page = addr;
     while page < addr + plen {
-        if translate(page_dir, page).is_some() {
+        if is_page_mapped(page_dir, page) {
             return -1;
         }
-        if map_user_page(page_dir, page, 0x07).is_none() {
+        page += PAGE_SIZE;
+    }
+    let pte_flags = prot_to_flags(prot);
+    page = addr;
+    while page < addr + plen {
+        // mmap тоже ленивый: создаём demand-zero заготовки с правами из prot.
+        if map_user_page_lazy(page_dir, page, pte_flags).is_none() {
             let mut undo = addr;
             while undo < page {
                 unmap_user_page(page_dir, undo);
@@ -2011,6 +2411,90 @@ fn sys_munmap(pid: usize, addr: u32, len: u32) -> i32 {
         }
     }
     -1
+}
+
+/// Права mmap/mprotect -> биты PTE (без present). PROT_NONE оставляет страницу
+/// present, но supervisor-only, чтобы любое обращение ring 3 давало #PF.
+fn prot_to_flags(prot: u32) -> u32 {
+    if prot == 0 {
+        return 0;
+    }
+    let mut f = PTE_USER;
+    if prot & PROT_WRITE != 0 {
+        f |= PTE_WRITABLE;
+    }
+    f
+}
+
+/// mprotect(addr, len, prot): меняет права страниц (PROT_NONE/READ/WRITE/EXEC).
+/// При выдаче PROT_WRITE расшаренные CoW-страницы копируются приватно.
+fn sys_mprotect(pid: usize, addr: u32, len: u32, prot: u32) -> i32 {
+    if prot & !PROT_VALID_MASK != 0 {
+        return -1;
+    }
+    if len == 0 {
+        return 0;
+    }
+    if addr & 0xFFF != 0 {
+        return -1;
+    }
+    let plen = match len.checked_add(0xFFF) {
+        Some(v) => v & !0xFFF,
+        None => return -1,
+    };
+    let end = match addr.checked_add(plen) {
+        Some(e) => e,
+        None => return -1,
+    };
+    if addr < USER_BASE || end > USER_LIMIT {
+        return -1;
+    }
+    let page_dir = sched::task_page_dir(pid);
+    if page_dir == 0 {
+        return -1;
+    }
+    // Сначала проверяем, что весь диапазон отображён (present или demand).
+    let mut page = addr;
+    while page < end {
+        if !is_page_mapped(page_dir, page) {
+            return -1;
+        }
+        page = page.wrapping_add(PAGE_SIZE);
+    }
+    let new_flags = prot_to_flags(prot);
+    page = addr;
+    while page < end {
+        let ptr = match pte_ptr_user(page_dir, page) {
+            Some(p) => p,
+            None => return -1,
+        };
+        let pte = unsafe { *ptr };
+        if pte & PTE_PRESENT == 0 {
+            if pte & PTE_DEMAND == 0 {
+                return -1;
+            }
+            // Demand-zero заготовка: физической страницы ещё нет, меняем только права.
+            unsafe {
+                *ptr = (pte & !(PTE_WRITABLE | PTE_USER | PTE_COW)) | new_flags | PTE_DEMAND;
+            }
+        } else if new_flags & PTE_WRITABLE != 0 {
+            if !mprotect_make_writable(ptr, pte, page) {
+                return -1;
+            }
+        } else {
+            // Снимаем запись/COW и при необходимости user-бит (PROT_NONE);
+            // страница может остаться расшаренной read-only, счётчик ссылок
+            // защитит её от освобождения.
+            let npte =
+                (pte & !(PTE_WRITABLE | PTE_COW | PTE_USER)) | (new_flags & PTE_USER);
+            unsafe {
+                *ptr = npte;
+                core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
+            }
+        }
+        page = page.wrapping_add(PAGE_SIZE);
+    }
+    0
 }
 
 fn write_user_u32(page_dir: u32, ptr: u32, value: u32) -> bool {
@@ -2355,7 +2839,7 @@ fn sys_fork(pid: usize, frame: *mut TrapFrame) -> i32 {
     if parent_dir == 0 {
         return -1;
     }
-    let child_dir = match copy_user_space(parent_dir) {
+    let child_dir = match clone_user_space_cow(parent_dir) {
         Some(d) => d,
         None => return -1,
     };
@@ -2367,6 +2851,10 @@ fn sys_fork(pid: usize, frame: *mut TrapFrame) -> i32 {
             return -1;
         }
     };
+    // Только после успешного создания ребёнка переводим страницы родителя в COW.
+    mark_parent_cow(parent_dir);
+    // Сбрасываем TLB родителя: его записываемые страницы стали read-only.
+    memory::switch_page_dir(parent_dir);
     fd::clone_task(child_pid, pid);
     copy_proc_state(child_pid, pid);
     copy_signal_state(child_pid, pid);
@@ -2648,6 +3136,7 @@ pub fn syscall_dispatch(frame: *mut TrapFrame) {
                 -1
             }
         }
+        SYS_MPROTECT => sys_mprotect(pid, a1, a2, a3),
         _ => -1,
     };
     unsafe {
@@ -2670,10 +3159,17 @@ pub fn handle_user_exception(vector: u32, error: u32, eip: u32, cr2: u32) -> ! {
         eip
     );
     if vector == 14 {
-        crate::kprintln!(
-            "[user] page fault at CR2=0x{:08x} (kernel memory is protected)",
-            cr2
-        );
+        if cr2 >= USER_BASE && cr2 < USER_LIMIT {
+            crate::kprintln!(
+                "[user] page fault at CR2=0x{:08x} (user protection violation)",
+                cr2
+            );
+        } else {
+            crate::kprintln!(
+                "[user] page fault at CR2=0x{:08x} (kernel memory is protected)",
+                cr2
+            );
+        }
     }
     terminate_current(128 + vector as i32);
 }
@@ -2698,6 +3194,9 @@ fn program_name(arg: &str) -> &'static str {
         "pipedemo" => "pipedemo",
         "sigchld" => "sigchld",
         "showargs" => "showargs",
+        "cowdemo" => "cowdemo",
+        "protdemo" => "protdemo",
+        "demanddemo" => "demanddemo",
         "tcpdemo" => "tcpdemo",
         "udpdemo" => "udpdemo",
         _ => "user",
@@ -2707,7 +3206,7 @@ fn program_name(arg: &str) -> &'static str {
 fn print_usage() {
     oprintln!("usage: run [-b] <program> [args]...");
     oprintln!("programs in /bin: hello, echo, counter, bad, spin, forkdemo, sigtest, execdemo,");
-    oprintln!("  heapdemo, pipedemo, sigchld, showargs");
+    oprintln!("  heapdemo, pipedemo, sigchld, showargs, groupdemo, cowdemo, protdemo, demanddemo");
 }
 
 fn prepare_run_args(prog: &str, extra: &[&str]) -> bool {

@@ -1,0 +1,217 @@
+kOS kernel: booted via multiboot (magic=0x2badb002, info=0x00009500)
+gfx: VBE 1024x768x32 linear framebuffer active (F1 or 'text' for VGA text)
+acpi: RSDP 0xf52e0 rev 0 RSDT 0x1ffe2323 FACP 0x1ffe21d7 DSDT 0x1ffe0040 (4 tables)
+acpi: PM1a_CNT=0x604 PM1b_CNT=0x0 SLP_TYP=0 reset=0:0x0/0x0
+mouse: PS/2 initialized (IRQ12)
+ata: ide0 master: QEMU HARDDISK (131072 sectors, 64 MiB, LBA28)
+fat32: mounted on /disk (ide0 master: 64 MiB, 128992 clusters x 512 B, label 'KOSDISK')
+memory: 511 MiB RAM, paging on, heap 2048 KiB, ramfs 25 entries (21 files, 4 dirs)
+net: no e1000 NIC found (run QEMU with -netdev user,id=n0 -device e1000,netdev=n0)
+
+kOS experimental kernel (Rust) - milestone 10
+148 commands, job control, signals, heap/mmap, keyboard layouts, network, FAT32, VBE graphics
+Type 'help' for commands.
+
+> version
+kOS kernel 0.10 (milestone 10)
+> uname -a
+kOS kos 0.10 i686 (Rust no_std, milestone 10)
+> gfx status
+gfx: VBE 1024x768x32 LFB phys=0xfd000000 virt=0xe2000000 active=yes
+gfx: font bytes nonzero=2080, terminal 80x25, focus=none, mouse=(512, 384) clicks=0 last=(-1, -1)
+> layout
+keyboard layout: en (caps lock off)
+> ls /
+bin/  etc/  hello.txt  home/  readme.txt  tmp/
+> df
+Filesystem      Size    Used   Avail  Use%  Mounted on
+ramfs          2048K    160K   1887K    7%  /
+entries: 25/64 (files 21, dirs 4), file data: 163789 bytes
+fat32         64496K      3K  64492K    0%  /disk
+disk: 128992 clusters (128985 free, 512 B each), label 'KOSDISK', ide0 master
+> cd /disk
+> pwd
+/disk
+> ls
+MixedCase-Long-Name.txt  a-very-long-file-name-for-lfn-test.txt  docs/  empty.txt  hello.txt  readme.txt
+> cat readme.txt
+kOS FAT32 test disk
+===================
+This file lives on the ATA disk (FAT32), not in ramfs.
+Try: disks, mount, ls /disk, cat /disk/readme.txt, df.
+> cd /
+> run hello
+hello: Hello from ring 3! pid=3, argc=1
+hello: argv[0]=hello
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: hello exited with code 0
+> run forkdemo
+forkdemo: parent pid=4, opening /hello.txt before fork
+forkdemo: forking...
+forkdemo: parent got child pid=5
+forkdemo: child pid=5, fork returned 0, reading inherited fd
+forkdemo: child inherited fd says: Hello from kOS ramfs!
+forkdemo: child exiting with code 42
+forkdemo: waitpid returned 5, POSIX status=0x00002a00, child exit code=42
+forkdemo: parent fd still says: Hello from kOS ramfs!
+forkdemo: parent done
+run: forkdemo exited with code 0
+> run execdemo
+execdemo: pid=6, about to exec /bin/hello
+hello: Hello from ring 3! pid=6, argc=3
+hello: argv[0]=hello
+hello: argv[1]=from-execdemo
+hello: argv[2]=arg2
+hello: env USER=root
+hello: /hello.txt says: Hello from kOS ramfs!
+hello: exiting with code 0
+run: execdemo exited with code 0
+> run heapdemo
+heapdemo: pid=7 ppid=0
+heapdemo: brk start=0x40003000
+heapdemo: brk(+8192)=0x40005000heapdemo: brk memory rw=ok
+heapdemo: brk shrink=0x40003000
+heapdemo: mmap=0x60000000heapdemo: mmap rw=ok
+heapdemo: munmap=0
+heapdemo: stat(/hello.txt)=0 size=22 reg=1
+heapdemo: stat(/bin) dir=1
+heapdemo: lseek end=22 pos=6 read=16 text=from kOS ramfs!
+heapdemo: time=1798700660 t=1798700660
+heapdemo: cwd before=/
+heapdemo: chdir(/disk)=0 cwd=/disk
+heapdemo: stat(relative readme.txt)=0 size=150
+heapdemo: cwd after=/
+heapdemo: open O_CREAT=3
+heapdemo: unlink=0 stat after unlink=-1
+heapdemo: done
+run: heapdemo exited with code 0
+> run pipedemo
+pipedemo: pipe rfd=3 wfd=4
+pipedemo: rfd FD_CLOEXEC=1 dup(wfd)=5 dup FD_CLOEXEC=0
+pipedemo: child pid=4 exited=1 code=0
+pipedemo: read 147 bytes from pipe:
+showargs: pid=4 ppid=3 argc=3
+showargs: argv[0]=showargs
+showargs: argv[1]=from-pipe
+showargs: argv[2]=child
+showargs: PATH=/bin:/
+showargs: cwd=/
+pipedemo: done
+run: pipedemo exited with code 0
+> run sigchld
+sigchld: pid=3
+sigchld: blocked mask=0x00000000sigchld: while blocked handler count=0
+sigchld: SIGUSR1 handler ran
+sigchld: after unblock handler count=1
+sigchld: SIGUSR2 depth=1
+sigchld: SIGUSR2 depth=2
+sigchld: nested max depth=2
+sigchld: waitpid WNOHANG before exit=0
+sigchld: SIGCHLD handler count=1
+sigchld: waitpid=4 status=0x00000700 exited=1 code=7
+sigchld: waitpid WUNTRACED=4 stopped=1 stopsig=19 status=0x0000137f
+sigchld: child2 resumed by SIGCONT
+sigchld: after SIGCONT waitpid=4 exited=1 code=5
+sigchld: done
+run: sigchld exited with code 0
+> run script.ksh alpha beta
+showargs: pid=3 ppid=0 argc=5
+showargs: argv[0]=/bin/showargs
+showargs: argv[1]=script-opt
+showargs: argv[2]=/bin/script.ksh
+showargs: argv[3]=alpha
+showargs: argv[4]=beta
+showargs: PATH=/bin:/
+showargs: cwd=/
+run: showargs exited with code 0
+> run bad
+bad: trying to read kernel memory at 0x00100000...
+
+[user] pid 3 (bad) killed by exception 14 (page fault) error=0x5 eip=0x40000041
+[user] page fault at CR2=0x00100000 (kernel memory is protected)
+run: bad exited with code 142
+> run -b spin
+run: started spin as pid 3 [job 1]
+> spin: pid=3, busy loop in ring 3 (timer preemption keeps shell alive)
+jobs
+[1] 3 Running  spin
+> kill -STOP 3
+kill: sent SIGSTOP to pid 3
+> jobs
+[1] 3 Stopped (signal 19)  spin
+> bg 1
+[1] spin &
+> jobs
+[1] 3 Running  spin
+> fg 1
+^C
+fg: spin killed by signal 2 (status 0x0002)
+> jobs
+no jobs
+> ps
+PID  NAME     TYPE   STATE    SWITCHES PGID EXIT
+0    shell    kernel running  2119     0    -
+1    idle     kernel ready    2154     0    -
+2    demo     kernel ready    2154     0    -
+3    spin     user   zombie   65       3    130
+4    sigchld  user   zombie   2        3    5
+5    forkdemo user   zombie   1        4    42
+6    hello    user   zombie   1        6    0
+7    heapdemo user   zombie   2        7    0
+demo task counter: 2155
+> run demanddemo
+demanddemo: pid=3 starting demand paging test
+demanddemo: mmap 64 pages at 0x60000000 (no pages touched yet)
+demanddemo: page0=0x12345678 page63=0x87654321 untouched32=0x00000000
+demanddemo: child ok=1
+demanddemo: child status=0x00000900 ok=1
+demanddemo: parent page0=0x12345678 page40=0x00000000 page41=0x7777bbbb
+demanddemo: brk first=0xaaaa0001 middle=0x00000000 last=0xaaaa0002
+demanddemo: done
+run: demanddemo exited with code 0
+> run cowdemo
+cowdemo: pid=3 starting CoW test
+cowdemo: mmap=0x60000000
+cowdemo: child sees parent data=ok
+cowdemo: child own writes=ok
+cowdemo: parent wrote page0 while child alive
+cowdemo: child done
+cowdemo: waitpid=4 status=0x00002a00 code=42
+cowdemo: parent data intact=ok
+cowdemo: done
+run: cowdemo exited with code 0
+> run protdemo
+protdemo: pid=3 starting mprotect test
+protdemo: bad args unaligned=-1 unmapped=-1 len0=0
+protdemo: mprotect(page0, READ)=0
+protdemo: child1 writes read-only page...
+
+[user] pid 4 (protdemo) killed by exception 14 (page fault) error=0x7 eip=0x400003a8
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child1 status=0x00008e00 killed_by_pf=1
+protdemo: mprotect(all, RW)=0
+protdemo: mprotect(page0, NONE)=0
+protdemo: write(PROT_NONE)=-1
+
+[user] pid 4 (protdemo) killed by exception 14 (page fault) error=0x5 eip=0x400006d5
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child2(NONE) status=0x00008e00 killed_by_pf=1
+protdemo: child3 mprotect=0/0 saw=0x44440001 now=0x55550001
+protdemo: child3 status=0x00000700 ok=1
+protdemo: parent page0=0x44440001
+protdemo: child4 mprotect(READ)=0
+
+[user] pid 4 (protdemo) killed by exception 14 (page fault) error=0x7 eip=0x40000af9
+[user] page fault at CR2=0x60000000 (user protection violation)
+protdemo: child4 status=0x00008e00 killed_by_pf=1
+protdemo: done
+run: protdemo exited with code 0
+> mem
+RAM total: 511 MiB (523775 KiB, from multiboot)
+paging: enabled (identity map 0..64 MiB, 4 KiB pages)
+heap: 2048 KiB total, 164480 bytes used, 1932320 bytes free (7%)
+ramfs: 25 entries (21 files, 4 dirs), 163789 bytes data
+user pool: 0/1024 pages (0 KiB), peak 25 pages, shared 0 (peak 11), cow faults 28 (copies 18, reuse 13), fork shared 56, demand faults 21
+> 

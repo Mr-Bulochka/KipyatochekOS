@@ -62,6 +62,18 @@ path = "src/bin/showargs.rs"
 name = "groupdemo"
 path = "src/bin/groupdemo.rs"
 
+[[bin]]
+name = "cowdemo"
+path = "src/bin/cowdemo.rs"
+
+[[bin]]
+name = "protdemo"
+path = "src/bin/protdemo.rs"
+
+[[bin]]
+name = "demanddemo"
+path = "src/bin/demanddemo.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

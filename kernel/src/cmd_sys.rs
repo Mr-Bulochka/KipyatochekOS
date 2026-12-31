@@ -59,6 +59,21 @@ pub fn mem(_args: &[&str]) -> i32 {
         ramfs::dir_count(),
         ramfs::data_bytes()
     );
+    let ps = user::pool_stats();
+    oprintln!(
+        "user pool: {}/{} pages ({} KiB), peak {} pages, shared {} (peak {}), cow faults {} (copies {}, reuse {}), fork shared {}, demand faults {}",
+        ps.used,
+        ps.total,
+        ps.used * 4,
+        ps.peak,
+        ps.shared,
+        ps.shared_peak,
+        ps.cow_faults,
+        ps.cow_copies,
+        ps.cow_reuse,
+        ps.fork_shared,
+        ps.demand_faults
+    );
     0
 }
 
@@ -99,6 +114,20 @@ pub fn lsmem(_args: &[&str]) -> i32 {
         ramfs::entry_count(),
         ramfs::MAX_ENTRIES,
         ramfs::data_bytes()
+    );
+    let ps = user::pool_stats();
+    oprintln!(
+        "User pool: {}/{} pages, peak {}, shared {} (peak {}), CoW faults {} (copies {}, reuse {}), fork shared {}, demand faults {}",
+        ps.used,
+        ps.total,
+        ps.peak,
+        ps.shared,
+        ps.shared_peak,
+        ps.cow_faults,
+        ps.cow_copies,
+        ps.cow_reuse,
+        ps.fork_shared,
+        ps.demand_faults
     );
     0
 }
@@ -418,15 +447,15 @@ pub fn uname(args: &[&str]) -> i32 {
     let mut first = true;
     for &a in args {
         if a == "-a" {
-            oprintln!("kOS {} 0.9 i686 (Rust no_std, milestone 9)", state::get("HOSTNAME").unwrap_or("kos"));
+            oprintln!("kOS {} 0.10 i686 (Rust no_std, milestone 10)", state::get("HOSTNAME").unwrap_or("kos"));
             return 0;
         }
         let part = match a {
             "-s" | "-o" => "kOS",
             "-n" => state::get("HOSTNAME").unwrap_or("kos"),
-            "-r" => "0.9",
+            "-r" => "0.10",
             "-m" => "i686",
-            "-v" => "milestone 9",
+            "-v" => "milestone 10",
             _ => {
                 errln!("uname: unknown option {}", a);
                 return 2;
@@ -578,7 +607,7 @@ pub fn unset(args: &[&str]) -> i32 {
 }
 
 pub fn about(_args: &[&str]) -> i32 {
-    oprintln!("kOS experimental kernel, milestone 9");
+    oprintln!("kOS experimental kernel, milestone 10");
     oprintln!("Rust no_std, x86 32-bit protected mode, multiboot1");
     oprintln!("PIC 8259, PIT 100 Hz, IRQ1 keyboard, paging (identity 64 MiB)");
     oprintln!("Heap allocator (2 MiB), ramfs (64 entries, dirs), scheduler with ring 3 tasks");
@@ -673,7 +702,7 @@ pub fn panic_cmd(_args: &[&str]) -> i32 {
 }
 
 pub fn version(_args: &[&str]) -> i32 {
-    oprintln!("kOS kernel 0.9 (milestone 9)");
+    oprintln!("kOS kernel 0.10 (milestone 10)");
     0
 }
 
@@ -685,7 +714,7 @@ pub fn motd(_args: &[&str]) -> i32 {
                 oprintln!();
             }
         }
-        None => oprintln!("Welcome to kOS kernel milestone 9!"),
+        None => oprintln!("Welcome to kOS kernel milestone 10!"),
     }
     0
 }
@@ -734,7 +763,7 @@ pub fn tty(_args: &[&str]) -> i32 {
 
 pub fn sysinfo(_args: &[&str]) -> i32 {
     let ms = pit::uptime_ms();
-    oprintln!("kOS 0.9 (milestone 9)");
+    oprintln!("kOS 0.10 (milestone 10)");
     oprintln!("uptime: {}.{:02} s", ms / 1000, (ms % 1000) / 10);
     oprintln!(
         "RAM: {} MiB, heap: {} KiB used / {} KiB, ramfs: {} entries",
