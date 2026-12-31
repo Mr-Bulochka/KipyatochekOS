@@ -52,7 +52,15 @@ def release():
 
 
 def release_assets():
-    return api("GET", "%s/releases/%s/assets?per_page=100" % (API, RELEASE_ID))
+    out = []
+    page = 1
+    while True:
+        batch = api("GET", "%s/releases/%s/assets?per_page=100&page=%d" % (API, RELEASE_ID, page))
+        if not batch:
+            break
+        out.extend(batch)
+        page += 1
+    return out
 
 
 def curl(args, timeout=900):
