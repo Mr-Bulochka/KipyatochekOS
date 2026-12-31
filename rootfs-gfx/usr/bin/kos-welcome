@@ -34,6 +34,9 @@ SECURITY_BIN="${KOS_SECURITY_BIN:-/usr/bin/kos-security}"
 SETTINGS_BIN="${KOS_SETTINGS_BIN:-/usr/bin/kos-settings}"
 FLAG_FILE="$PERSIST_DIR/kos-welcome.done"
 
+KOS_I18N_DOMAIN=welcome
+[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+
 persist_ready() {
     [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]
 }
@@ -43,7 +46,7 @@ kos_version() {
         _v=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null)
         [ -n "$_v" ] && { printf '%s' "$_v"; return; }
     fi
-    printf 'неизвестна'
+    t misc_unknown
 }
 
 theme_value() {
@@ -64,7 +67,7 @@ cpu_name() {
     _cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
     case "$_cores" in ''|*[!0-9]*) _cores="" ;; esac
     if [ -n "$_cores" ] && [ "$_cores" -gt 1 ] 2>/dev/null; then
-        printf '%s × %s ядер' "$_cn" "$_cores"
+        tf cpu_cores "$_cn" "$_cores"
     else
         printf '%s' "$_cn"
     fi
@@ -74,16 +77,16 @@ mem_info() {
     _mt=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
     _ma=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
     if [ -z "$_mt" ]; then
-        printf 'нет данных'
+        t misc_no_data
         return
     fi
     _mtt=$((_mt / 1024))
     if [ -n "$_ma" ]; then
         _maa=$((_ma / 1024))
         if [ "$_mtt" -ge 1024 ] 2>/dev/null; then
-            printf '%s МБ всего, %s МБ свободно' "$_mtt" "$_maa"
+            tf mem_total_free "$_mtt" "$_maa"
         else
-            printf '%s МБ всего, %s МБ свободно' "$_mtt" "$_maa"
+            tf mem_total_free "$_mtt" "$_maa"
         fi
     else
         printf '%s МБ' "$_mtt"
@@ -91,53 +94,58 @@ mem_info() {
 }
 
 disk_info() {
-    _d=$(df -h / 2>/dev/null | awk 'NR==2 {print $3 " из " $2 " (" $5 ")"}')
-    [ -n "$_d" ] || _d="нет данных"
+    _d=$(df -h / 2>/dev/null | awk 'NR==2 {print $3 "|" $2 "|" $5}')
+    if [ -n "$_d" ]; then
+        _d1=${_d%%|*}; _dr=${_d#*|}; _d2=${_dr%%|*}; _d3=${_dr#*|}
+        _d=$(tf disk_usage "$_d1" "$_d2" "$_d3")
+    else
+        _d=$(t misc_no_data)
+    fi
     printf '%s' "$_d"
 }
 
 net_info() {
     if [ -r /proc/net/route ]; then
         if awk 'NR>1 && $2 == "00000000" {found=1} END {exit !found}' /proc/net/route 2>/dev/null; then
-            printf 'есть маршрут по умолчанию'
+            t net_route
             return
         fi
     fi
     if ip route 2>/dev/null | grep -q '^default'; then
-        printf 'есть маршрут по умолчанию'
+        t net_route
     else
-        printf 'нет сети (маршрут по умолчанию не найден)'
+        t net_none
     fi
 }
 
 apk_state() {
     if command -v apk >/dev/null 2>&1; then
-        printf 'apk доступен'
+        t apk_ok
     else
-        printf 'apk недоступен'
+        t apk_no
     fi
 }
 
 show_status() {
-    echo "kOS — сводка"
-    echo "Версия kOS:       $(kos_version)"
-    echo "Хост:             $(uname -n 2>/dev/null || echo '?')"
-    echo "Ядро:             $(uname -sr 2>/dev/null || echo '?')"
-    echo "Процессор:        $(cpu_name)"
-    echo "Память:           $(mem_info)"
-    echo "Диск /:           $(disk_info)"
+    t status_title; echo
+    tf st_version "$(kos_version)"; echo
+    tf st_host "$(uname -n 2>/dev/null || echo '?')"; echo
+    tf st_kernel "$(uname -sr 2>/dev/null || echo '?')"; echo
+    tf st_cpu "$(cpu_name)"; echo
+    tf st_mem "$(mem_info)"; echo
+    tf st_disk "$(disk_info)"; echo
     if persist_ready; then
-        echo "Постоянный диск:  $PERSIST_DIR доступен"
+        tf st_persist_ok "$PERSIST_DIR"; echo
     else
-        echo "Постоянный диск:  $PERSIST_DIR недоступен (live-режим: изменения до перезагрузки)"
+        tf st_persist_off "$PERSIST_DIR"; echo
     fi
-    echo "Тема:             режим $(theme_value mode), пояс $(theme_value timezone)"
-    echo "Сеть:             $(net_info)"
-    echo "Пакеты:           $(apk_state)"
+    tf st_theme "$(theme_value mode)" "$(theme_value timezone)"; echo
+    tf st_net "$(net_info)"; echo
+    tf st_pkg "$(apk_state)"; echo
     if [ -f "$FLAG_FILE" ]; then
-        echo "Приветствие:      отключено ($FLAG_FILE)"
+        tf st_welcome_on "$FLAG_FILE"; echo
     else
-        echo "Приветствие:      будет показано при входе"
+        t st_welcome_off; echo
     fi
     return 0
 }
@@ -163,14 +171,14 @@ EOF
 dismiss() {
     if persist_ready; then
         if : > "$FLAG_FILE" 2>/dev/null; then
-            echo "Готово: приветствие больше не будет показываться ($FLAG_FILE)."
+            tf dismiss_done "$FLAG_FILE"; echo
             return 0
         fi
-        echo "Не удалось записать $FLAG_FILE."
+        tf dismiss_fail "$FLAG_FILE"; echo
         return 1
     fi
-    echo "Постоянный диск $PERSIST_DIR недоступен — некуда сохранить флаг."
-    echo "В live-режиме приветствие появится снова после перезагрузки."
+    tf dismiss_nopersist "$PERSIST_DIR"; echo
+    t dismiss_live; echo
     return 1
 }
 
@@ -309,7 +317,7 @@ select_from_list() {
 }
 
 press_enter() {
-    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    printf '\n%s%s%s' "$DIM" "$(t press_enter)" "$RST"
     if [ -t 0 ]; then
         IFS= read -r _pe || true
     else
@@ -330,7 +338,7 @@ open_bin() {
     _ob_name="$2"
     if [ ! -x "$_ob" ]; then
         tui_leave
-        echo "$_ob_name недоступен в этой сборке ($_ob)."
+        tf bin_missing "$_ob_name" "$_ob"; echo
         press_enter
         tui_enter
         return 0
@@ -355,13 +363,14 @@ menu_theme() {
         _cur=$(theme_value mode)
         [ -n "$_cur" ] || _cur="auto"
         {
-            printf 'set:auto|Авто — по времени суток\n'
-            printf 'set:day|День — дневная палитра\n'
-            printf 'set:night|Ночь — ночная палитра\n'
-            printf 'set:off|Выключить автопереключение\n'
-            printf 'back|Назад\n'
+            printf 'set:auto|%s\n' "$(t t_auto)"
+            printf 'set:day|%s\n' "$(t t_day)"
+            printf 'set:night|%s\n' "$(t t_night)"
+            printf 'set:off|%s\n' "$(t t_off)"
+            printf 'back|%s\n' "$(t back)"
+
         } > "$_mt_file"
-        if ! select_from_list "$_mt_file" "Тема «день/ночь» (сейчас: $_cur)" 1 "↑↓ выбор · Enter применить · q назад"; then
+        if ! select_from_list "$_mt_file" "$(tf t_title "$_cur")" 1 "$(t hint_apply)"; then
             rm -f "$_mt_file" 2>/dev/null
             return 0
         fi
@@ -382,7 +391,7 @@ menu_timezone() {
         _cur=$(theme_value timezone)
         [ -n "$_cur" ] || _cur="Asia/Yekaterinburg"
         {
-            printf 'now|Показать текущие дату и время\n'
+            printf 'now|%s\n' "$(t tz_now)"
             printf 'tz:Asia/Yekaterinburg|Asia/Yekaterinburg (UTC+5)\n'
             printf 'tz:Europe/Moscow|Europe/Moscow (UTC+3)\n'
             printf 'tz:Europe/Kaliningrad|Europe/Kaliningrad (UTC+2)\n'
@@ -390,9 +399,9 @@ menu_timezone() {
             printf 'tz:Asia/Novosibirsk|Asia/Novosibirsk (UTC+7)\n'
             printf 'tz:Asia/Vladivostok|Asia/Vladivostok (UTC+10)\n'
             printf 'tz:UTC|UTC\n'
-            printf 'back|Назад\n'
+            printf 'back|%s\n' "$(t tz_back)"
         } > "$_tz_file"
-        if ! select_from_list "$_tz_file" "Время и часовой пояс (сейчас: $_cur)" 1 "↑↓ выбор · Enter применить · q назад"; then
+        if ! select_from_list "$_tz_file" "$(tf tz_title "$_cur")" 1 "$(t hint_apply)"; then
             rm -f "$_tz_file" 2>/dev/null
             return 0
         fi
@@ -410,15 +419,20 @@ menu_timezone() {
 }
 
 show_time() {
-    echo "Сейчас: $(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
-    echo "Часовой пояс в настройках: $(theme_value timezone)"
+    if [ "$KOS_LANG" = "en" ]; then
+        echo "Now: $(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
+        echo "Timezone in settings: $(theme_value timezone)"
+    else
+        echo "Сейчас: $(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
+        echo "Часовой пояс в настройках: $(theme_value timezone)"
+    fi
     return 0
 }
 
 show_docs() {
     tui_leave
     if [ ! -r "$DOC_FILE" ]; then
-        echo "Документация не найдена: $DOC_FILE"
+        tf docs_missing "$DOC_FILE"; echo
         press_enter
         tui_enter
         return 0
@@ -432,41 +446,97 @@ show_docs() {
     tui_enter
 }
 
+place_welcome_art() {
+    # Окно kos-welcome центрируется Sway (1084x648); спрайт ставим у правого
+    # края окна под текущее разрешение экрана.
+    (
+        sleep 1
+        _out=$(swaymsg -t get_outputs -r 2>/dev/null)
+        _w=$(printf '%s' "$_out" | grep -o '"width": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        _h=$(printf '%s' "$_out" | grep -o '"height": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        [ -n "$_w" ] || _w=1280
+        [ -n "$_h" ] || _h=800
+        swaymsg "[app_id=\"kos-newyear-welcome\"] move absolute position $((_w / 2 + 202)) $((_h / 2 - 120))" >/dev/null 2>&1
+    ) &
+}
+
 run_tui() {
     if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
-        echo "kos-welcome: для меню нужен терминал (запустите в kos-term или foot)." >&2
+        echo "kos-welcome: menu requires a terminal (run it in kos-term or foot)." >&2
         usage >&2
         exit 2
     fi
     setup_colors
     _menu="${TMPDIR:-/tmp}/kos-welcome.$$"
+    _art_pid=""
+    if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1 \
+        && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x /usr/bin/kos-newyear-art ]; then
+        /usr/bin/kos-newyear-art welcome >/dev/null 2>&1 &
+        _art_pid=$!
+        place_welcome_art
+    fi
     tui_enter
     while :; do
         if persist_ready; then _mode_s="диск"; else _mode_s="live"; fi
         _hint="kOS $(kos_version) · $_mode_s · $(cpu_name) · память $(mem_info)"
+        _festive_on=0
+        if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
+            _festive_on=1
+        fi
         {
-            printf 'theme|Сменить тему «день/ночь» (сейчас: %s)\n' "$(theme_value mode)"
-            printf 'tz|Время и часовой пояс (сейчас: %s)\n' "$(theme_value timezone)"
-            printf 'store|Магазин приложений kOS\n'
-            printf 'update|Центр обновлений kOS\n'
-            printf 'backup|Резервные копии и восстановление\n'
-            printf 'security|Безопасность (kos-security)\n'
-            printf 'settings|Настройки (kos-settings)\n'
-            printf 'docs|Документация kOS\n'
-            printf 'dismiss|Больше не показывать при входе\n'
-            printf 'quit|Выход\n'
+            printf 'theme|%s\n' "$(tf m_theme "$(theme_value mode)")"
+            printf 'tz|%s\n' "$(tf m_tz "$(theme_value timezone)")"
+            if [ "$_festive_on" = "1" ]; then
+                printf 'festive|%s\n' "$(t m_festive_on)"
+            else
+                printf 'festive|%s\n' "$(t m_festive_off)"
+            fi
+            printf 'salute|%s\n' "$(t m_salute)"
+            printf 'store|%s\n' "$(t m_store)"
+            printf 'update|%s\n' "$(t m_update)"
+            printf 'backup|%s\n' "$(t m_backup)"
+            printf 'security|%s\n' "$(t m_security)"
+            printf 'settings|%s\n' "$(t m_settings)"
+            printf 'docs|%s\n' "$(t m_docs)"
+            printf 'lang|%s\n' "$(tf m_language "$(t language_value)")"
+            printf 'dismiss|%s\n' "$(t m_dismiss)"
+            printf 'quit|%s\n' "$(t m_quit)"
         } > "$_menu"
-        if ! select_from_list "$_menu" "Добро пожаловать в kOS" 1 "$_hint"; then
+        _title=$(t title)
+        [ "$_festive_on" = "1" ] && _title=$(t title_ny)
+        if ! select_from_list "$_menu" "$_title" 1 "$_hint"; then
             break
         fi
         case "$SEL_KEY" in
             theme) menu_theme ;;
             tz) menu_timezone ;;
+            festive)
+                tui_run_op /usr/bin/kos-festive toggle
+                if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x /usr/bin/kos-newyear-art ]; then
+                    if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
+                        if [ -z "$_art_pid" ] || ! kill -0 "$_art_pid" 2>/dev/null; then
+                            /usr/bin/kos-newyear-art welcome >/dev/null 2>&1 &
+                            _art_pid=$!
+                            place_welcome_art
+                        fi
+                    else
+                        [ -n "$_art_pid" ] && kill "$_art_pid" 2>/dev/null
+                        _art_pid=""
+                    fi
+                fi
+                ;;
+            salute)
+                tui_run_op /usr/bin/kos-salute
+                ;;
             store) open_bin "$STORE_BIN" "Магазин приложений" ;;
             update) open_bin "$UPDATE_BIN" "Центр обновлений" ;;
             backup) open_bin "$BACKUP_BIN" "Резервные копии" ;;
             security) open_bin "$SECURITY_BIN" "Безопасность" ;;
             settings) open_bin "$SETTINGS_BIN" "Настройки" ;;
+            lang)
+                tui_run_op /usr/bin/kos-lang toggle
+                [ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+                ;;
             docs) show_docs ;;
             dismiss)
                 tui_leave
@@ -477,6 +547,7 @@ run_tui() {
             quit|q) break ;;
         esac
     done
+    [ -n "$_art_pid" ] && kill "$_art_pid" 2>/dev/null
     return 0
 }
 

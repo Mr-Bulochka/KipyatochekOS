@@ -169,5 +169,10 @@ unset _kos_line _kos_key _kos_val _kos_v _kos_out _kos_u _kos_bs _kos_next _kos_
 : "${KOS_MOON:=#dbe7f5}"
 : "${KOS_MOON_RGB:=219;231;245}"
 
+# Язык интерфейса и функция перевода t() (см. /usr/bin/kos-lang-env).
+if [ -r /usr/bin/kos-lang-env ]; then
+    . /usr/bin/kos-lang-env
+fi
+
 _kos_apply_tz
 unset _kos_tz _kos_sign _kos_rest _kos_hh _kos_mm _kos_inv

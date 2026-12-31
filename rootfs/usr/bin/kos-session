@@ -103,9 +103,11 @@ EOF
 fi
 
 # Лог в консоль — если что-то падает, это видно в serial/консоли.
-if ! sway --config /etc/kos/sway/config -d >/dev/console 2>&1; then
+# Pixman по умолчанию: надёжнее на live-USB и в QEMU (GLES2 на virtio-gpu
+# отрисовывает lock-surface swaylock только части экрана).
+if ! WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1; then
     # Запасной вариант 1: встроенный seat.
-    LIBSEAT_BACKEND=builtin sway --config /etc/kos/sway/config -d >/dev/console 2>&1 && exit 0
-    # Запасной вариант 2: программный рендерер без GL.
-    LIBSEAT_BACKEND=builtin WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1
+    LIBSEAT_BACKEND=builtin WLR_RENDERER=pixman sway --config /etc/kos/sway/config -d >/dev/console 2>&1 && exit 0
+    # Запасной вариант 2: GLES2, если pixman недоступен.
+    LIBSEAT_BACKEND=builtin sway --config /etc/kos/sway/config -d >/dev/console 2>&1
 fi

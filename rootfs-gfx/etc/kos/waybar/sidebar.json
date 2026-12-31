@@ -7,6 +7,7 @@
   "margin-bottom": 52,
   "exclusive": false,
   "modules-left": [
+    "custom/festive-side",
     "custom/side-home",
     "custom/side-term",
     "custom/side-files",
@@ -16,6 +17,13 @@
     "custom/side-trash",
     "custom/side-doom"
   ],
+  "custom/festive-side": {
+    "exec": "/usr/bin/kos-festive side",
+    "interval": 20,
+    "format": "{}",
+    "tooltip": false,
+    "on-click": "foot -c /run/kos/foot/menu.ini -a kos-salute -e /usr/bin/kos-salute"
+  },
   "custom/side-home": {
     "format": "   Дом",
     "tooltip": false,

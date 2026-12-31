@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Защита
+Name[ru]=Защита
+Name[en]=Security
 Exec=/usr/bin/kos-term -e /usr/bin/kos-security
 Icon=shield
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

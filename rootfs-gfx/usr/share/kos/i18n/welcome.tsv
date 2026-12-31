@@ -1,0 +1,58 @@
+title	Добро пожаловать в kOS	Welcome to kOS
+title_ny	С Новым годом.	Happy New Year.
+hint	↑↓ выбор · Enter открыть · q назад	↑↓ select · Enter open · q back
+hint_apply	↑↓ выбор · Enter применить · q назад	↑↓ select · Enter apply · q back
+mode_disk	диск	disk
+m_theme	Сменить тему «день/ночь» (сейчас: %s)	Change day/night theme (now: %s)
+m_tz	Время и часовой пояс (сейчас: %s)	Time and timezone (now: %s)
+m_festive_on	Праздничный режим: включён	Holiday mode: on
+m_festive_off	Праздничный режим: выключен	Holiday mode: off
+m_salute	Салют 1 января в 00:00 (авто)	Fireworks on Jan 1 at 00:00 (auto)
+m_store	Магазин приложений kOS	kOS App Store
+m_update	Центр обновлений kOS	kOS Update Center
+m_backup	Резервные копии и восстановление	Backups and restore
+m_security	Безопасность (kos-security)	Security (kos-security)
+m_settings	Настройки (kos-settings)	Settings (kos-settings)
+m_docs	Документация kOS	kOS documentation
+m_dismiss	Больше не показывать при входе	Don't show on login again
+m_quit	Выход	Quit
+m_language	Язык интерфейса (сейчас: %s)	Interface language (now: %s)
+t_title	Тема «день/ночь» (сейчас: %s)	Day/night theme (now: %s)
+t_auto	Авто — по времени суток	Auto — by time of day
+t_day	День — дневная палитра	Day — daytime palette
+t_night	Ночь — ночная палитра	Night — night palette
+t_off	Выключить автопереключение	Disable auto switching
+tz_title	Время и часовой пояс (сейчас: %s)	Time and timezone (now: %s)
+tz_now	Показать текущие дату и время	Show current date and time
+tz_back	Назад	Back
+press_enter	Нажмите Enter…	Press Enter…
+docs_missing	Документация не найдена: %s	Documentation not found: %s
+bin_missing	%s недоступен в этой сборке (%s).	%s is not available in this build (%s).
+status_title	kOS — сводка	kOS — summary
+st_version	Версия kOS:       %s	kOS version:       %s
+st_host	Хост:             %s	Host:              %s
+st_kernel	Ядро:             %s	Kernel:            %s
+st_cpu	Процессор:        %s	CPU:               %s
+st_mem	Память:           %s	Memory:            %s
+st_disk	Диск /:           %s	Disk /:            %s
+st_persist_ok	Постоянный диск:  %s доступен	Persistent disk:   %s available
+st_persist_off	Постоянный диск:  %s недоступен (live-режим: изменения до перезагрузки)	Persistent disk:   %s unavailable (live mode: changes lost on reboot)
+st_theme	Тема:             режим %s, пояс %s	Theme:             mode %s, timezone %s
+st_net	Сеть:             %s	Network:           %s
+st_pkg	Пакеты:           %s	Packages:          %s
+st_welcome_on	Приветствие:      отключено (%s)	Welcome:           disabled (%s)
+st_welcome_off	Приветствие:      будет показано при входе	Welcome:           will be shown on login
+misc_unknown	неизвестна	unknown
+misc_no_data	нет данных	no data
+cpu_cores	%s × %s ядер	%s × %s cores
+mem_total_free	%s МБ всего, %s МБ свободно	%s MB total, %s MB free
+disk_usage	%s из %s (%s)	%s of %s (%s)
+net_route	есть маршрут по умолчанию	default route present
+net_none	нет сети (маршрут по умолчанию не найден)	no network (no default route)
+apk_ok	apk доступен	apk available
+apk_no	apk недоступен	apk unavailable
+dismiss_done	Готово: приветствие больше не будет показываться (%s).	Done: welcome will no longer be shown (%s).
+dismiss_fail	Не удалось записать %s.	Failed to write %s.
+dismiss_nopersist	Постоянный диск %s недоступен — некуда сохранить флаг.	Persistent disk %s is unavailable — nowhere to save the flag.
+dismiss_live	В live-режиме приветствие появится снова после перезагрузки.	In live mode welcome will appear again after reboot.
+lang_set	Язык интерфейса: %s	Interface language: %s

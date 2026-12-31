@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Настройки
+Name[ru]=Настройки
+Name[en]=Settings
 Exec=/usr/bin/kos-settings
 Icon=settings
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

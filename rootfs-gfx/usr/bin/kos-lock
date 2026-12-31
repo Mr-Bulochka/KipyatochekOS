@@ -1,4 +1,6 @@
 #!/bin/sh
+KOS_I18N_DOMAIN=lock
+[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
 # ==============================================================================
 # kOS — блокировка экрана/консоли паролем
 # ==============================================================================
@@ -190,26 +192,26 @@ set_password() {
         pw2="$pw1"
     else
         [ -t 0 ] || { echo "kos-lock: нужен терминал или --stdin" >&2; return 1; }
-        printf 'Новый пароль блокировки: '
+        printf '%s' "$(t new_password)"
         stty -echo 2>/dev/null
         IFS= read -r pw1 || pw1=""
         stty echo 2>/dev/null
         printf '\n'
         pw1="${pw1%"$cr"}"
-        printf 'Повтори пароль: '
+        printf '%s' "$(t repeat_password)"
         stty -echo 2>/dev/null
         IFS= read -r pw2 || pw2=""
         stty echo 2>/dev/null
         printf '\n'
         pw2="${pw2%"$cr"}"
         if [ "$pw1" != "$pw2" ]; then
-            echo "Пароли не совпадают." >&2
+            t mismatch >&2; echo >&2
             return 1
         fi
     fi
     min_len=$(min_password_len)
     if [ "${#pw1}" -lt "$min_len" ]; then
-        echo "Слишком короткий пароль: минимум $min_len символов." >&2
+        tf too_short "$min_len" >&2; echo >&2
         return 1
     fi
     salt=$(random_salt)
@@ -239,10 +241,10 @@ set_password() {
     case "$conf" in
         /persist/*) sync 2>/dev/null || true ;;
     esac
-    echo "Пароль блокировки сохранён: $conf (права 600)"
+    tf saved "$conf"; echo
     case "$conf" in
         "$RUN_DIR"/*|/run/*)
-            echo "Внимание: /persist не смонтирован — пароль действует до перезагрузки."
+            t saved_live; echo
             ;;
     esac
     return 0
@@ -252,7 +254,7 @@ clear_password() {
     if [ -f "$STATE_FILE" ]; then
         pid=$(awk '{print $1}' "$STATE_FILE" 2>/dev/null)
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            echo "Экран сейчас заблокирован (pid $pid) — сначала разблокируй его." >&2
+            tf locked_now "$pid" >&2; echo >&2
             return 1
         fi
     fi
@@ -262,9 +264,9 @@ clear_password() {
         case "$conf" in
             /persist/*) sync 2>/dev/null || true ;;
         esac
-        echo "Пароль блокировки удалён: $conf"
+        tf removed "$conf"; echo
     else
-        echo "Пароль блокировки не задан."
+        t not_set; echo
     fi
     return 0
 }
@@ -334,11 +336,11 @@ lock_screen() {
         printf '\033[2J\033[H'
         printf '\n\n'
         printf '   ╔════════════════════════════════════════════════╗\n'
-        printf '   ║              kOS — экран заблокирован          ║\n'
+        printf '   ║%s║\n' "$(t lock_box)"
         printf '   ╚════════════════════════════════════════════════╝\n\n'
         printf '   %s   %s\n\n' "$(date '+%H:%M' 2>/dev/null)" "$(date '+%d.%m.%Y' 2>/dev/null)"
-        printf '   Введи пароль для разблокировки.\n\n'
-        printf '   Пароль: '
+        printf '   %s\n\n' "$(t unlock_hint)"
+        printf '   %s' "$(t prompt)"
         stty -echo 2>/dev/null
         if ! IFS= read -r pw; then
             pw=""
@@ -351,14 +353,14 @@ lock_screen() {
         stty echo 2>/dev/null
         printf '\n'
         if verify_password "$pw"; then
-            printf '\n   Разблокировано.\n'
+            printf '\n   %s\n' "$(t screen_unlocked)"
             sleep 0.4 2>/dev/null || true
             cleanup_lock
             trap - EXIT
             return 0
         fi
         attempts=$((attempts + 1))
-        printf '\n   Неверный пароль (попытка %s).\n' "$attempts"
+        printf '\n   %s (%s)\n' "$(t wrong_password)" "$attempts"
         sleep 1 2>/dev/null || true
     done
 }
@@ -398,7 +400,7 @@ case "$cmd" in
             pw="${pw%"$cr"}"
         else
             [ -t 0 ] || { echo "kos-lock: нужен терминал или --stdin" >&2; exit 1; }
-            printf 'Пароль: '
+            printf '%s' "$(t prompt)"
             stty -echo 2>/dev/null
             IFS= read -r pw || pw=""
             stty echo 2>/dev/null

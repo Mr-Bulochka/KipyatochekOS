@@ -40,3 +40,10 @@ Thumbs.db
 /rust/*/target/
 /rootfs-gfx/usr/share/kos/repo/
 /.work/
+
+# Separate website project and its source assets
+/website/
+/website-assets/
+
+# Temporary marker baked only into the New Year edition initramfs
+/rootfs-gfx/etc/kos/festive.conf

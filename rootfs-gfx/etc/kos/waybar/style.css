@@ -51,3 +51,8 @@ window#waybar {
 #custom-power:hover {
     color: #e7bc97;
 }
+
+/* Новогодняя гирлянда (kos-festive on): PNG-спрайт по нижнему краю панели. */
+window#waybar.top {
+    
+}

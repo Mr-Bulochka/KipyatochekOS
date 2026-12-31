@@ -1,0 +1,20 @@
+title	kOS — горячие клавиши	kOS — keyboard shortcuts
+k_menu	меню (e — вторая страница)	menu (e — second page)
+k_term	терминал	terminal
+k_files	файловый менеджер	file manager
+k_browser	браузер kOSb	kOSb browser
+k_music	музыка	music
+k_monitor	системный монитор	system monitor
+k_games	меню игр	games menu
+k_desktop	рабочий стол	desktop
+k_lock	заблокировать экран	lock the screen
+k_help	эта шпаргалка	this cheat sheet
+k_fullscreen	полный экран / закрыть окно	fullscreen / close window
+k_console	выйти в консоль	exit to console
+k_workspaces	рабочие столы / перенести окно	workspaces / move window
+k_next	следующее окно	next window
+k_focus	фокус на окно (с Shift — перенести)	focus window (Shift — move)
+k_pin	закрепить поверх окон	pin above other windows
+k_power	меню питания / перечитать Sway	power menu / reload Sway
+hint_close	закрыть	close
+hint_any	любая клавиша	any key

@@ -1,0 +1,28 @@
+title_menu	kOS · меню	kOS · menu
+title_more	kOS · ещё	kOS · more
+home	Главная     	Home        
+term	Терминал    	Terminal    
+files	Файлы       	Files       
+browser	Браузер     	Browser     
+music	Музыка      	Music       
+games	Игры        	Games       
+monitor	Монитор     	Monitor     
+settings	Настройки   	Settings    
+install	Установка   	Install     
+exit	Выход       	Exit        
+store	Магазин     	Store       
+security	Безопасность	Security    
+anon	Анонимность 	Anonymity   
+pentest	Пентест     	Pentest     
+updates	Обновления  	Updates     
+notes	Заметки     	Notes       
+calc	Калькулятор 	Calculator  
+welcome	Приветствие 	Welcome     
+backup	Бэкапы      	Backups     
+back	Назад       	Back        
+hint_close	закрыть	close
+hint_more	ещё	more
+hint_back	назад	back
+hint_menu	меню	menu
+swaynag_exit	Выйти из kOS в консоль?	Exit kOS to console?
+swaynag_exit_yes	Да, выйти	Yes, exit

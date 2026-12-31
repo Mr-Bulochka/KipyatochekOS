@@ -13,6 +13,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 . /usr/bin/kos-icons
+KOS_I18N_DOMAIN=keys
 . /usr/bin/kos-theme-env
 
 row() {
@@ -28,30 +29,25 @@ DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
 RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_PANEL_ALT_RGB")
 
 printf '\033[48;2;%sm\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
-printf '  %s%s%s %skOS — горячие клавиши%s\n\n' "$ACC2" "$I_KEYBOARD" "$RST" "$ACC" "$RST"
-row "Super+Space" "меню (e — вторая страница)"
-row "Super+Return" "терминал"
-row "Super+E" "файловый менеджер"
-row "Super+B" "браузер kOSb"
-row "Super+M" "музыка"
-row "Super+S" "системный монитор"
-row "Super+G" "меню игр"
-row "Super+D" "рабочий стол"
-row "Super+L" "заблокировать экран"
-row "Super+F1" "эта шпаргалка"
-row "Super+F" "полноэкранный режим"
-row "Super+Q" "закрыть окно"
-row "Super+Shift+Q" "выйти в консоль"
-row "Super+1..7" "рабочие столы"
-row "Super+Shift+1..7" "перенести окно на стол"
-row "Super+Tab / Alt+Tab" "следующее окно"
-row "Super+H/J/K/→" "фокус на окно"
-row "Super+Shift+H/J/K/→" "перенести окно"
-row "Super+Ctrl+T" "закрепить поверх окон"
-row "Super+Shift+P" "меню питания"
-row "Super+R" "перечитать настройки Sway"
-printf '\n  %s%s%s %sзакрыть%s  %s·%s  %s%s%s %sлюбая клавиша%s\n' \
-    "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST"
-printf '  %sKipyatochekOS%s\n' "$DIM" "$RST"
+printf '  %s%s%s %s%s%s\n' "$ACC2" "$I_KEYBOARD" "$RST" "$ACC" "$(t title)" "$RST"
+row "Super+Space" "$(t k_menu)"
+row "Super+Return" "$(t k_term)"
+row "Super+E" "$(t k_files)"
+row "Super+B" "$(t k_browser)"
+row "Super+M" "$(t k_music)"
+row "Super+S" "$(t k_monitor)"
+row "Super+G" "$(t k_games)"
+row "Super+D" "$(t k_desktop)"
+row "Super+L" "$(t k_lock)"
+row "Super+F1" "$(t k_help)"
+row "Super+F / Super+Q" "$(t k_fullscreen)"
+row "Super+Shift+Q" "$(t k_console)"
+row "Super+1..7 / Shift" "$(t k_workspaces)"
+row "Super+Tab / Alt+Tab" "$(t k_next)"
+row "Super+H/J/K/→" "$(t k_focus)"
+row "Super+Ctrl+T" "$(t k_pin)"
+row "Super+Shift+P / Super+R" "$(t k_power)"
+printf '  %s%s%s %s%s%s  %s·%s  %s%s%s %s%s%s\n' \
+    "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_close)" "$RST" "$DIM" "$RST" "$ACC2" "$I_TERM" "$RST" "$MUTE" "$(t hint_any)" "$RST"
 printf '\033[?25h'
 /usr/bin/kos-readkey >/dev/null 2>&1 || true

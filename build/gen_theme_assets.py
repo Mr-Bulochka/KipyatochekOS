@@ -20,9 +20,28 @@ import kos_theme  # noqa: E402
 ROOT = os.path.dirname(HERE)
 TEMPLATES = os.path.join(ROOT, "rootfs-gfx", "etc", "kos", "templates", "waybar")
 OUT = os.path.join(ROOT, "rootfs-gfx", "etc", "kos", "waybar")
+I18N = os.path.join(ROOT, "rootfs-gfx", "usr", "share", "kos", "i18n", "waybar.tsv")
+
+
+def load_translations():
+    result = {}
+    if not os.path.isfile(I18N):
+        return result
+    with open(I18N, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                result[parts[0]] = parts[1]
+    return result
 
 
 def render(text, pal):
+    text = text.replace("@FESTIVE_GARLAND@", "")
+    for key, value in load_translations().items():
+        text = text.replace("@T_%s@" % key.upper(), value)
     tokens = {
         "@BG@": pal["bg"],
         "@BG_DEEP@": pal["bg_deep"],

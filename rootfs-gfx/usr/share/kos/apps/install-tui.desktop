@@ -1,7 +1,11 @@
 [Desktop Entry]
 Name=Установка (консоль)
+Name[ru]=Установка (консоль)
+Name[en]=Install (console)
 Exec=/usr/bin/kos-term -e /usr/bin/kos-install
 Icon=install
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys
 Hidden=true

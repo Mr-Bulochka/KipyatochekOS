@@ -82,12 +82,17 @@ workspace $ws1
 
 # --- окна kOS -----------------------------------------------------------------
 for_window [app_id="kos-menu"]   floating enable, border pixel 1
-for_window [app_id="kos-welcome"] floating enable, border pixel 1
+for_window [app_id="kos-welcome"] floating enable, border pixel 1, resize set 1084 648, move position center
 for_window [app_id="kos-keys"]   floating enable, border pixel 1, move position center
 for_window [app_id="kos-power"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-games"]  floating enable, border pixel 1
 for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
 for_window [app_id="kos-dash"]   floating enable, border none
+# Новогодний режим: PNG-спрайты kos-newyear-art (welcome, салют).
+# Позицию welcome-спрайта kos-welcome ставит сам под текущее разрешение.
+for_window [app_id="kos-newyear-welcome"] floating enable, border none, resize set 320 240
+no_focus [app_id="kos-newyear-welcome"]
+for_window [app_id="kos-newyear-salute"] floating enable, border pixel 1, resize set 740 550, move position center
 # Ярлыки рабочего стола — лёгкое окно kos-desktop --band (только ярлыки,
 # без обоев/чашки/карточек) поверх 1:home. Размер и место ставит
 # kos-arrange-once: 537x190 в (160,40), над прозрачным kos-dash.
@@ -124,6 +129,9 @@ exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-sys -e /usr/bin/kos-
 # легло выше него; pidof не даёт запустить второй экземпляр при reload.
 exec --no-startup-id sh -c 'sleep 3; pidof kos-desktop >/dev/null 2>&1 || exec /usr/bin/kos-desktop --band'
 exec --no-startup-id /usr/bin/kos-arrange
+# Новогодний салют 1 января 00:00 (один раз в год) и спрайтовые обои с ёлкой.
+exec --no-startup-id /usr/bin/kos-festive-auto
+exec --no-startup-id sh -c 'sleep 2; /usr/bin/kos-festive boot'
 
 # Уведомления (закрепление окна, громкость и т.п.).
 exec --no-startup-id mako -c /etc/kos/mako/config

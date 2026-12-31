@@ -19,6 +19,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 . /usr/bin/kos-icons
+KOS_I18N_DOMAIN=menu
 
 # Цвета — из /run/kos/theme.env (см. kos-theme-env).
 . /usr/bin/kos-theme-env
@@ -74,39 +75,39 @@ while :; do
     printf '\033[48;2;%sm\033[?2026h\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
 
     if [ "$page" = "1" ]; then
-        center "$ACC kOS $RST $MUTE· меню$RST" 10 "$cols"
+        center "$ACC $(t title_menu)$RST" 10 "$cols"
         printf '\n'
-        item "$I_HOME"   "Главная     " "1"
-        item "$I_TERM"   "Терминал   " "2"
-        item "$I_FOLDER" "Файлы      " "3"
-        item "$I_GLOBE"  "Браузер    " "4"
-        item "$I_MUSIC"  "Музыка     " "5"
-        item "$I_GAME"   "Игры       " "6"
-        item "$I_CHART"  "Монитор    " "7"
-        item "$I_COG"    "Настройки  " "8"
-        item "$I_HDD"    "Установка  " "9"
-        item "$I_POWER"  "Выход      " "0"
+        item "$I_HOME"   "$(t home)" "1"
+        item "$I_TERM"   "$(t term)" "2"
+        item "$I_FOLDER" "$(t files)" "3"
+        item "$I_GLOBE"  "$(t browser)" "4"
+        item "$I_MUSIC"  "$(t music)" "5"
+        item "$I_GAME"   "$(t games)" "6"
+        item "$I_CHART"  "$(t monitor)" "7"
+        item "$I_COG"    "$(t settings)" "8"
+        item "$I_HDD"    "$(t install)" "9"
+        item "$I_POWER"  "$(t exit)" "0"
         printf '\n'
-        printf '  %s%s%s %sзакрыть%s  %s%s%s %sещё%s  %s·%s  %s1–9, 0%s
+        printf '  %s%s%s %s%s%s  %s%s%s %s%s%s  %s·%s  %s1–9, 0%s
 ' \
-            "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$ACC2" "$I_ARROWS" "$RST" "$MUTE" "$RST" "$DIM" "$RST" "$MUTE" "$RST"
+            "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_close)" "$RST" "$ACC2" "$I_ARROWS" "$RST" "$MUTE" "$(t hint_more)" "$RST" "$DIM" "$RST" "$MUTE" "$RST"
     else
-        center "$ACC kOS $RST $MUTE· ещё$RST" 10 "$cols"
+        center "$ACC $(t title_more)$RST" 11 "$cols"
         printf '\n'
-        item "$I_SHOP"   "Магазин    " "1"
-        item "$I_SHIELD" "Безопасность" "2"
-        item "$I_HACKER" "Анонимность" "3"
-        item "$I_CROSS"  "Пентест    " "4"
-        item "$I_REFRESH" "Обновления" "5"
-        item "$I_NOTE"   "Заметки    " "6"
-        item "$I_CALC"   "Калькулятор" "7"
-        item "$I_STAR"   "Приветствие" "8"
-        item "$I_SAVE"   "Бэкапы     " "9"
-        item "$I_LEFT"   "Назад      " "0"
+        item "$I_SHOP"   "$(t store)" "1"
+        item "$I_SHIELD" "$(t security)" "2"
+        item "$I_HACKER" "$(t anon)" "3"
+        item "$I_CROSS"  "$(t pentest)" "4"
+        item "$I_REFRESH" "$(t updates)" "5"
+        item "$I_NOTE"   "$(t notes)" "6"
+        item "$I_CALC"   "$(t calc)" "7"
+        item "$I_STAR"   "$(t welcome)" "8"
+        item "$I_SAVE"   "$(t backup)" "9"
+        item "$I_LEFT"   "$(t back)" "0"
         printf '\n'
-        printf '  %s%s%s %sназад%s   %s%s%s %sменю%s  %s·%s  %s1–9, 0%s
+        printf '  %s%s%s %s%s%s   %s%s%s %s%s%s  %s·%s  %s1–9, 0%s
 ' \
-            "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$ACC2" "$I_ARROWS" "$RST" "$MUTE" "$RST" "$DIM" "$RST" "$MUTE" "$RST"
+            "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_back)" "$RST" "$ACC2" "$I_ARROWS" "$RST" "$MUTE" "$(t hint_menu)" "$RST" "$DIM" "$RST" "$MUTE" "$RST"
     fi
     printf '\n'
     center_last "$DIM KipyatochekOS $RST" 13 "$cols"
@@ -125,7 +126,7 @@ while :; do
             7) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e top >/dev/null 2>&1 & ;;
             8) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-settings >/dev/null 2>&1 & ;;
             9) swaymsg workspace "6:sys"   >/dev/null 2>&1; setsid /usr/bin/kos-installer-gui >/dev/null 2>&1 & ;;
-            0) setsid swaynag -t warning -m 'Выйти из kOS в консоль?' -B 'Да, выйти' 'swaymsg exit' >/dev/null 2>&1 & ;;
+            0) setsid swaynag -t warning -m "$(t swaynag_exit)" -B "$(t swaynag_exit_yes)" 'swaymsg exit' >/dev/null 2>&1 & ;;
             e|E|Tab) page=2 ;;
             ""|q) exit 0 ;;
         esac

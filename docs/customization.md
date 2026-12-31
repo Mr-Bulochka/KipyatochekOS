@@ -53,6 +53,9 @@ kos daynight reset                  # вернуть значения по ум�
 размытия; остальной кадр остаётся плавным. В системе кадры лежат в
 `/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png` и
 `/etc/kos/wallpaper.png` (в репозитории — `rootfs-gfx/etc/kos/wallpapers/`).
+Новогодние обои `kos-newyear-day.png` и `kos-newyear-night.png` (с ёлкой и
+редким снегом) рисует `build/gen_newyear.py`; они включаются режимом
+`kos-festive on` (см. [newyear.md](newyear.md)).
 
 ```
 python build/gen_wallpaper.py                 # все 24 кадра + wallpaper.png
@@ -73,17 +76,21 @@ python build/gen_wallpaper.py --config rootfs-gfx/etc/kos/theme.conf
 в `rootfs-gfx/etc/kos/templates/waybar/`:
 
 - `config` и `style.css` — верхняя панель (высота 32 px): `kOS`, кнопка
-  терминала `>_`, IP-адрес, звук, часы и выход;
+  терминала `>_`, IP-адрес, звук, часы и выход; в новогоднем режиме под
+  панелью появляется гирлянда (`@FESTIVE_GARLAND@` → `garland.png`);
 - `sidebar.json` и `sidebar.css` — левый сайдбар (ширина 150 px): Дом,
   Терминал, Файлы, Браузер, Настройки, Корзина, а также «Косынка» и Doom,
-  когда включены пасхалки;
+  когда включены пасхалки, и «Праздник» в новогоднем режиме
+  (`custom/festive-side`);
 - `bottom.json` и `bottom.css` — нижний док (высота 60 px): Терминал, Файлы,
-  Браузер, Настройки, Выход и карточка «kOS · Всё ещё кипяток».
+  Браузер, Настройки, Выход и карточка «kOS · Всё ещё кипяток»; в
+  новогоднем режиме первым идёт `custom/festive-dock` (звёздочка).
 
-В шаблонах вместо цветов стоят токены `@BG@`, `@PANEL@`, `@ACCENT@` и другие.
-Во время работы `kos-daynight --render` подставляет палитру текущей фазы в
-`/run/kos/waybar/`. Статические копии для запасного варианта в
-`rootfs-gfx/etc/kos/waybar/` обновляет:
+В шаблонах вместо цветов стоят токены `@BG@`, `@PANEL@`, `@ACCENT@` и другие,
+а вместо подписей — `@T_HOME@`, `@T_TERM@`, `@T_FILES@` и т. д. Во время
+работы `kos-daynight --render` подставляет палитру текущей фазы и строки из
+`/usr/share/kos/i18n/waybar.tsv` в `/run/kos/waybar/`. Статические копии для
+запасного варианта в `rootfs-gfx/etc/kos/waybar/` обновляет:
 
 ```
 python build/gen_theme_assets.py
@@ -129,14 +136,36 @@ python build/gen_ui_assets.py
 
 ## Горячие клавиши и рабочие столы
 
-Всё в `rootfs-gfx/etc/kos/sway/config`. Основная клавиша — `Super` (Win/Cmd):
+Всё в `rootfs-gfx/etc/kos/sway/config` и `rootfs-gfx/etc/kos/sway/lock.conf`.
+Основная клавиша — `Super` (Win/Cmd):
 
-- `Super+Return` — терминал, `Super+B` — браузер, `Super+E` — файлы,
-  `Super+M` — музыка, `Super+S` — монитор, `Super+G` — игры;
-- `Super+Space` — меню разделов, `Super+Q` — закрыть окно, `Super+D` —
-  вернуться на рабочий стол (`1:home`);
+- `Super+Return` — терминал, `Super+B` — браузер, `Super+E` — файлы
+  (`kos-files-gui`), `Super+M` — музыка, `Super+S` — монитор, `Super+G` —
+  игры;
+- `Super+Space` — меню разделов (`e`/`Tab` — вторая страница, `1`..`9`,
+  `0` — выход/назад, `q` — закрыть), `Super+Q` — закрыть окно,
+  `Super+D` — вернуться на рабочий стол (`1:home`);
+- `Super+F` — полноэкранный режим, `Super+Shift+Q` — выйти из графического
+  рабочего стола (подтверждение `swaynag`), `Super+Shift+Space` — плавающее
+  окно;
 - `Super+1..7` — рабочие столы, `Super+Shift+1..7` — перенести окно;
-- `Super+ЛКМ` — перетащить окно, `Super+ПКМ` — изменить размер.
+- `Super+Tab` / `Alt+Tab` — следующее окно, `Super+Shift+Tab` /
+  `Alt+Shift+Tab` — предыдущее;
+- `Super+H/J/K` (и `Super+Right`) — фокус на окно, `Super+Shift+H/J/K/L` —
+  перенести окно;
+- `Super+V` / `Super+Shift+V` — разделить окно вертикально / горизонтально,
+  `Super+Shift+E` — переключить разделение, `Super+Shift+T/S/D` — раскладка
+  (вкладки / стопка / обычная);
+- `Super+Ctrl+T` — закрепить окно поверх всех, `Super+R` / `Super+Shift+C` —
+  перечитать настройки Sway, `Super+Shift+I` — отладочное дерево окон;
+- `Super+ЛКМ` — перетащить окно, `Super+ПКМ` — изменить размер;
+- `Super+L` — заблокировать экран (swaylock, пароль из `kos-screenlock set-password`);
+  старая привязка `Super+L` (фокус вправо) переопределена в `lock.conf`,
+  поэтому фокус вправо — `Super+Right` или `Super+H/J/K/→`;
+- `Super+F1` — шпаргалка по горячим клавишам (`kos-keys`, переведена на ru/en);
+- `Super+Shift+P` — меню питания (`kos-power`: блокировка, выход, перезагрузка, выключение);
+- `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` / `XF86AudioMute` — громкость
+  через `amixer` (если звук есть).
 
 Чтобы добавить свою комбинацию, допиши строку:
 
@@ -144,35 +173,92 @@ python build/gen_ui_assets.py
 bindsym $mod+x exec /usr/bin/моя-программа
 ```
 
+## Новогодний режим
+
+Праздничное оформление включается командой `kos-festive on` и выключается
+`kos-festive off` (ещё есть `toggle`, `status`, `is-on`, `boot`,
+`render-wallpaper`). Состояние — `/persist/kos-festive.conf` (`enabled=1`),
+без `/persist` — `/run/kos/kos-festive.conf`; флаг `/persist/kos-festive`
+(просто файл) и `/etc/kos/festive.conf` с `enabled=1` (новогоднее издание
+`kOS-newyear`) тоже считаются включением.
+
+Что меняется: обои `kos-newyear-day.png` / `kos-newyear-night.png` (по
+времени суток, с ёлкой и редким снегом), гирлянда в верхней панели, пункт
+«Праздник» в сайдбаре, звёздочка в доке, экран блокировки
+`kos-newyear-lock.png`, спрайт в `kos-welcome` и заголовок «С Новым годом.».
+`kos-dash` в этом режиме не запускается — ёлка впечатана в обои
+(`kos-festive render-wallpaper` пересобирает их под текущее разрешение).
+Салют 1 января запускает `kos-festive-auto` (в 00:00, один раз в год, флаг
+`/persist/kos-festive-salute.done`); вручную — `kos-salute` или
+`kos-festive-auto --fire`.
+
+Свои спрайты лежат в `rootfs-gfx/usr/share/kos/festive/` (`dash-newyear.png`
+360×200, `welcome-newyear.png` 320×240, `garland.png` 168×8,
+`salute/salute-00.png` … `salute-11.png` 740×550), исходники —
+`rust/kos-newyear-art/`, генератор — `build/gen_newyear.py`. Подробности — в
+[docs/newyear.md](newyear.md).
+
+## Язык интерфейса
+
+- `kos-lang get | set ru|en | toggle | list | conf` — текущий язык и
+  переключение. По умолчанию `ru`; язык хранится в `/persist/kos-lang.conf`
+  (`KOS_LANG=ru` или `en`), без `/persist` — в `/run/kos/kos-lang.conf`.
+- Переключить язык можно в `kos-settings` (пункт `[l]` «Язык интерфейса»), в
+  `kos-welcome` (пункт «Язык интерфейса») и командой `kos-lang set en`.
+  `kos-lang set` сразу применяет язык: вызывает `kos-daynight apply`, если
+  есть Wayland-сессия (панели Waybar перерисовываются с новыми подписями).
+- Словари — `/usr/share/kos/i18n/*.tsv`, колонки `ключ<TAB>ru<TAB>en`;
+  `common.tsv` подключается всегда, остальные домены — по `KOS_I18N_DOMAIN`:
+  `menu`, `welcome`, `keys`, `power`, `store`, `settings`, `security`,
+  `waybar`, `lock`, `games`, `dash`.
+- Скрипты подключают `/usr/bin/kos-lang-env` (экспортирует `KOS_LANG`,
+  определяет `t <ключ>` и `tf <ключ> [аргументы]`). Чтобы добавить строку,
+  допишите `ключ<TAB>русский<TAB>English` в нужный `.tsv`; пустая колонка
+  `en` оставит русский вариант. Пример:
+
+```sh
+KOS_I18N_DOMAIN=menu
+. /usr/bin/kos-lang-env
+printf '%s\n' "$(t title_menu)"
+```
+
 ## Меню, сайдбар и док
 
 - `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Space`: плавающее окно foot
-  (`app_id kos-menu`), иконки Nerd Font, пункты `1`..`9`, `0` — выход,
-  `q` — закрыть. Второе меню (`0` — «Назад») открывает магазин, безопасность,
-  анонимность, пентест, обновления, заметки, калькулятор, приветствие и
-  бэкапы. Открывает и закрывает меню `kos-menu-toggle`.
+  (`app_id kos-menu`), иконки Nerd Font, пункты `1`..`9`, `0` — выход
+  (на второй странице — «Назад»), `e`/`Tab` — вторая страница, `q` —
+  закрыть. Второе меню открывает магазин, безопасность, анонимность,
+  пентест, обновления, заметки, калькулятор, приветствие и бэкапы. Подписи
+  берутся из `/usr/share/kos/i18n/menu.tsv` (`kos-lang`). Открывает и
+  закрывает меню `kos-menu-toggle`.
 - `rootfs-gfx/etc/kos/templates/waybar/sidebar.json` и `sidebar.css` — левый
   сайдбар (Дом, Терминал, Файлы, Браузер, Настройки, Корзина; «Косынка» и
-  Doom появляются, когда включены пасхалки). Он всегда на экране и не
+  Doom появляются, когда включены пасхалки; «Праздник» — в новогоднем
+  режиме, модуль `custom/festive-side`). Он всегда на экране и не
   закрепляется.
 - `rootfs-gfx/etc/kos/templates/waybar/config` и `style.css` — верхняя
-  панель (меню, терминал, IP, звук, часы, выход).
+  панель (меню, терминал, IP, звук, часы, выход; в новогоднем режиме —
+  гирлянда под панелью).
 - `rootfs-gfx/etc/kos/templates/waybar/bottom.json` и `bottom.css` — нижний
-  док и карточка «kOS · Всё ещё кипяток».
+  док и карточка «kOS · Всё ещё кипяток»; в новогоднем режиме первым идёт
+  `custom/festive-dock` (звёздочка).
 
 Пункт меню — это строка `item "иконка" "Название" "цифра"` и строка в
 `case` с командой; иконка берётся из `/usr/bin/kos-icons`. Пункт сайдбара —
-объект в `sidebar.json` с полями `format` и `on-click`.
+объект в `sidebar.json` с полями `format` и `on-click`. Шаблоны Waybar и
+их установленные копии в `rootfs-gfx/etc/kos/waybar/` должны совпадать
+(это проверяет `tests/test_templates.py`).
 
 ## Настройки и календарь
 
 - `rootfs-gfx/usr/bin/kos-settings` — текстовые настройки (TUI в терминале):
   тема и день/ночь, экран и доступность, звук, сеть, пользователи,
   приложения, обновления, безопасность, пресеты, система, нижняя полоса,
-  установка kOS на диск и секретный раздел. Открываются из меню (пункт 8),
-  из сайдбара и дока (кнопка «Настройки») или командой `kos-settings`;
-  `kos-settings --theme` (и `kos-theme`) сразу открывает раздел темы,
-  `kos-settings --status` печатает краткую сводку.
+  установка kOS на диск, язык интерфейса (`[l]`) и секретный раздел.
+  Открываются из меню (пункт 8), из сайдбара и дока (кнопка «Настройки») или
+  командой `kos-settings`; `kos-settings --theme` (и `kos-theme`) сразу
+  открывает раздел темы, `kos-settings --status` печатает краткую сводку.
+  Подписи — из `/usr/share/kos/i18n/settings.tsv`.
 - `rootfs-gfx/usr/bin/kos-cal` — текстовый календарь в окне foot
   (`app_id kos-cal`): русский месяц, сетка Пн–Вс и подсветка сегодняшнего
   дня; позицию окна задаёт `kos-arrange-once`.
@@ -292,10 +378,23 @@ kos selftest
   `apk` для терминала — `kos-pkg` (`search`, `info`, `install`, `remove`,
   `update`, `upgrade`, `list`, `clean`). Пакеты ставятся в образ: в
   live-режиме изменения живут до перезагрузки.
-- **Свой APK-репозиторий** лежит в `/usr/share/kos/repo` и подключён в
-  `/etc/apk/repositories`; его ключ — `/etc/apk/keys/kos@kipyatochek.rsa.pub`.
-  Пересобирает репозиторий `python build/kos_repo.py` (пакеты `kos-tools`,
-  `kos-games`, `kos-docs` и метапакет `kos-meta`).
+- **Свой APK-репозиторий** лежит в `/usr/share/kos/repo/x86_64`
+  (`kos-tools`, `kos-games`, `kos-docs`, `kos-meta` версии `0.2.0-r0`,
+  подписанный `APKINDEX.tar.gz` RSA256) и подключён в `/etc/apk/repositories`
+  строкой `/usr/share/kos/repo`; его ключ —
+  `/etc/apk/keys/kos@kipyatochek.rsa.pub`. Локальный репозиторий работает
+  без сети:
+
+  ```sh
+  apk update                       # обновить индексы (внешние зеркала без сети дадут предупреждения)
+  apk add --no-network kos-meta    # поставить все пакеты kOS из локального репозитория
+  apk add --no-network kos-tools   # или один пакет
+  apk info kos-tools
+  ```
+
+  Внешние `main`/`community` Alpine требуют интернет. Пересобирает
+  репозиторий `python build/kos_repo.py` (пакеты и подпись обновляются,
+  приватный ключ — `build/out/kos-repo.rsa`).
 - **Центр обновлений** — `kos-update`: `check` (apk update и список),
   `apply [--yes]` (apk upgrade), `status`, `log [N]`, `rollback` (откат
   конфигов через `kos-backup`). История пишется в `/persist/kos-update.log`
@@ -307,10 +406,14 @@ kos selftest
 - **Восстановление** — `kos-recover`: `status`, `check`, `restore [архив]`,
   `reset-config`, `fix-persist`, `hints`; запускается и из второго меню
   («Спасение»).
-- **Приветствие** — `kos-welcome`: меню первого запуска (тема, часовой
-  пояс, магазин, обновления, бэкапы, безопасность, настройки,
-  документация), флаг «больше не показывать» — `/persist/kos-welcome.done`,
-  автозапуск — `kos-welcome --if-needed`.
+- **Приветствие** — `kos-welcome`: меню первого запуска со стрелками
+  `↑↓`/`Enter`/`q` (тема, время и часовой пояс, праздничный режим, салют
+  1 января, магазин, обновления, бэкапы, безопасность, настройки,
+  документация, язык интерфейса, «больше не показывать», выход); в
+  новогоднем режиме заголовок меняется на «С Новым годом.», а рядом
+  показывается спрайт ёлки `kos-newyear-art welcome`. Флаг «больше не
+  показывать» — `/persist/kos-welcome.done`, автозапуск —
+  `kos-welcome --if-needed`. Подписи — из `/usr/share/kos/i18n/welcome.tsv`.
 
 ## Пользователи, доступность и блокировка экрана
 
@@ -327,9 +430,12 @@ kos selftest
 - **Экран блокировки** — `kos-screenlock`: `lock` (swaylock, fallback —
   TUI), `idle` (swayidle), `status`, `set-password`/`clear-password`
   (делегирует `kos-lock`), `pam-auth`. `Super+L` и автозапуск `swayidle`
-  подключены в `/etc/kos/sway/lock.conf`. Настройки — `/etc/kos/screenlock.conf`
-  и `/persist/kos-screenlock.conf`: `idle_timeout=600` (0 — выключить
-  автоблокировку), `login_lock=0` (1 — блокировать при старте сессии).
+  подключены в `/etc/kos/sway/lock.conf`. В новогоднем режиме вместо обоев
+  подставляется `/etc/kos/kos-newyear-lock.png` (1920×1080). Настройки —
+  `/etc/kos/screenlock.conf` и `/persist/kos-screenlock.conf`:
+  `idle_timeout=600` (0 — выключить автоблокировку), `login_lock=0`
+  (1 — блокировать при старте сессии). Подписи — из
+  `/usr/share/kos/i18n/lock.tsv`.
 
 ## Установка на диск и независимая загрузка
 
@@ -344,6 +450,9 @@ kos install
 спросит подтверждение, разметит диск (FAT32), скопирует ядро и систему,
 поставит загрузчик (BIOS и UEFI) и перенесёт настройки из `/persist`. Можно
 сразу указать диск: `kos install --disk /dev/vda`.
+Записать установочный ISO на флешку из Windows или Linux можно скриптом
+`python build/usb-install.py --iso build/out/kOS-beta.iso --disk N --letter F --yes`
+(копирует файлы ISO, ставит syslinux BIOS и EFI, помечает раздел `KOSBETA`).
 
 После установки система грузится сама: на разделе `KOSBOOT` лежат syslinux,
 ядро `/boot/vmlinuz` и `/boot/initrd.gz`, а на `KOSDATA` — `/persist`.
@@ -359,9 +468,13 @@ CaskaydiaCove NF) уже внутри initramfs, поэтому установщ
 alpha, версия берётся из `VERSION`): в `build/out` появятся
 `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
 `kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и `SHA256SUMS`.
-Установщик понимает и alpha-, и beta-initramfs; версия видна в `kos info`.
-Порядок сборки, проверки контрольных сумм и публикации релиза — в
-`docs/release.md`.
+Новогоднее издание собирается тем же скриптом с флагом `-Newyear`:
+получаются `kOS-newyear.iso`, `kOS-newyear-initramfs.cpio.gz`,
+`kOS-newyear-vmlinuz` и метаданные, а в образ записывается
+`/etc/kos/festive.conf` с `enabled=1` (праздничный режим включён по
+умолчанию). Установщик понимает и alpha-, и beta-initramfs; версия видна в
+`kos info`. Порядок сборки, проверки контрольных сумм и публикации релиза —
+в [release.md](release.md).
 
 ## Безопасность, анонимность и пентест
 

@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Бэкапы
+Name[ru]=Бэкапы
+Name[en]=Backups
 Exec=/usr/bin/kos-term -e /usr/bin/kos-backup
 Icon=folder
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

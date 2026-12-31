@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Монитор
+Name[ru]=Монитор
+Name[en]=Monitor
 Exec=/usr/bin/kos-term -e top
 Icon=monitor
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

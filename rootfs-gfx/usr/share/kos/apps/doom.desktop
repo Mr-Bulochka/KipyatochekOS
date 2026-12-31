@@ -1,7 +1,11 @@
 [Desktop Entry]
 Name=Doom
+Name[ru]=Doom
+Name[en]=Doom
 Exec=/usr/bin/kos-doom
 Icon=doom
 Category=Игры
+Category[ru]=Игры
+Category[en]=Games
 Workspace=7:games
 Requires=doom

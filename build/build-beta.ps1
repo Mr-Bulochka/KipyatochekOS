@@ -5,6 +5,7 @@ param(
     [string]$Version = "",
     [string]$Tag = "",
     [string]$OutDir = "",
+    [switch]$Newyear,
     [switch]$SkipIso,
     [switch]$SkipChecksums,
     [switch]$ManifestOnly
@@ -15,7 +16,7 @@ $me = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $me
 $defaultOut = Join-Path $me 'out'
 $stage = Join-Path $defaultOut 'rootfs'
-$Label = 'beta'
+$Label = if ($Newyear) { 'newyear' } else { 'beta' }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if ($OutDir) {
@@ -68,9 +69,19 @@ $versionFileOut = Join-Path $out $versionName
 $pkgCount = ""
 
 if (-not $ManifestOnly) {
-    Write-Host "[kOS] building $Label initramfs via build-alpha.ps1 -Beta..." -ForegroundColor Cyan
-    & (Join-Path $me 'build-alpha.ps1') -Beta -Version $Version
-    if (-not (Test-Path $initrd)) { throw "Missing beta initramfs: $initrd" }
+    $festiveConf = Join-Path $root 'rootfs-gfx/etc/kos/festive.conf'
+    if ($Newyear) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($festiveConf, "enabled=1`n", $utf8NoBom)
+    }
+    try {
+        Write-Host "[kOS] building $Label initramfs via build-alpha.ps1 -Beta..." -ForegroundColor Cyan
+        & (Join-Path $me 'build-alpha.ps1') -Beta -Version $Version -Label $Label
+        if ($LASTEXITCODE -ne 0) { throw "build-alpha failed" }
+    } finally {
+        if ($Newyear -and (Test-Path $festiveConf)) { Remove-Item -Force $festiveConf }
+    }
+    if (-not (Test-Path $initrd)) { throw "Missing $Label initramfs: $initrd" }
     if (-not (Test-Path (Join-Path $defaultOut 'vmlinuz'))) { throw "Missing kernel: $(Join-Path $defaultOut 'vmlinuz')" }
 
     if (-not $SkipIso) {

@@ -1,0 +1,30 @@
+title	kOS — центр безопасности	kOS — security center
+m_status	1) Статус защиты	1) Protection status
+m_audit	2) Аудит и проверка	2) Audit and checks
+m_firewall	3) Фаервол (вкл/выкл)	3) Firewall (on/off)
+m_lock	4) Пароль блокировки (задать/сменить)	4) Lock password (set/change)
+m_quit	q) Выход	q) Quit
+version	Версия: %s	Version: %s
+build	Сборка: %s	Build: %s
+fw_state	Фаервол: %s   Пароль блокировки: %s	Firewall: %s   Lock password: %s
+sec_firewall	── Фаервол ──	── Firewall ──
+sec_sysctl	── Ядро и сеть (sysctl) ──	── Kernel and network (sysctl) ──
+sec_rights	── Права и монтирования ──	── Permissions and mounts ──
+sec_browser	── Браузер kOSb ──	── kOSb browser ──
+sec_lock	── Блокировка и пароль ──	── Lock and password ──
+sec_audit	── Аудит ──	── Audit ──
+audit_title	Аудит безопасности kOS	kOS security audit
+audit_total	Итог: %s OK, %s предупреждений, %s проблем, %s инфо	Total: %s OK, %s warnings, %s problems, %s info
+more_info	Подробнее: kos security audit	Details: kos security audit
+press_enter	Нажми Enter, чтобы продолжить...	Press Enter to continue...
+rec_title	Рекомендации по безопасности kOS:	kOS security recommendations:
+not_found	kos-firewall не найден (%s)	kos-firewall not found (%s)
+m_screenlock	5) Заблокировать экран	5) Lock screen
+m_recs	6) Рекомендации	6) Recommendations
+m_sysctl	7) Применить sysctl заново	7) Re-apply sysctl
+m_exit	0) Выход	0) Quit
+choose	Выбор: 	Choice: 
+fw_on	активен	active
+fw_off	не активен	inactive
+lock_on	задан	set
+lock_off	не задан	not set

@@ -25,10 +25,25 @@
 #   KOS_PKG_BIN     путь к kos-pkg (по умолчанию /usr/bin/kos-pkg)
 # ==============================================================================
 
+KOS_I18N_DOMAIN=store
+[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+
 APK="${KOS_APK:-apk}"
 PKG_BIN="${KOS_PKG_BIN:-/usr/bin/kos-pkg}"
-CATALOG_TITLE="Магазин приложений kOS"
+CATALOG_TITLE="$(t title)"
 CATALOG_NOTE="Каталог kOS · Alpine v3.24 (main/community) · размеры установленных пакетов"
+
+cat_label() {
+    case "$1" in
+        Браузеры|Browsers) t cat_browsers ;;
+        Игры|Games) t cat_games ;;
+        Утилиты|Utilities) t cat_utils ;;
+        Сеть|Network) t cat_net ;;
+        Разработка|Development) t cat_dev ;;
+        Мультимедиа|Multimedia) t cat_media ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 
 CATALOG='firefox|Браузеры|Firefox|Веб-браузер Mozilla Firefox|277 МБ
 chromium|Браузеры|Chromium|Открытый браузер на движке Chromium|322 МБ
@@ -319,9 +334,9 @@ do_status() {
 # ------------------------------------------------------------------------------
 mark_for() {
     if is_installed "$1"; then
-        printf '● установлен'
+        printf '%s' "$(t installed_tag)"
     else
-        printf '○ доступен  '
+        printf '%s' "$(t not_installed_tag)"
     fi
 }
 
@@ -343,7 +358,7 @@ do_list_cli() {
         [ -n "$_p" ] || continue
         if [ -n "$_filter" ] && [ "$_c" != "$_filter" ]; then continue; fi
         if [ "$_shown" -eq 0 ] && [ -z "$_filter" ]; then
-            printf '%-16s %-24s %-18s %-8s %s\n' "РАЗДЕЛ" "ПАКЕТ" "НАЗВАНИЕ" "РАЗМЕР" "СТАТУС"
+            printf '%-16s %-24s %-18s %-8s %s\n' "$(t header_cat)" "$(t header_pkg)" "$(t header_name)" "$(t header_size)" "$(t header_status)"
         fi
         printf '%-16s %-24s %-18s %-8s %s\n' "$_c" "$_p" "$_t" "$_s" "$(mark_for "$_p")"
         _shown=$((_shown + 1))
@@ -365,7 +380,7 @@ do_search_cli() {
     while IFS='|' read -r _p _c _t _d _s; do
         [ -n "$_p" ] || continue
         if [ "$_shown" -eq 0 ]; then
-            printf '%-16s %-24s %-18s %-8s %s\n' "РАЗДЕЛ" "ПАКЕТ" "НАЗВАНИЕ" "РАЗМЕР" "СТАТУС"
+            printf '%-16s %-24s %-18s %-8s %s\n' "$(t header_cat)" "$(t header_pkg)" "$(t header_name)" "$(t header_size)" "$(t header_status)"
         fi
         printf '%-16s %-24s %-18s %-8s %s\n' "$_c" "$_p" "$_t" "$_s" "$(mark_for "$_p")"
         _shown=$((_shown + 1))
@@ -558,7 +573,7 @@ select_from_list() {
             sl_i=$((sl_i + 1))
         done
         if [ "$sl_count" -gt "$sl_vis" ]; then
-            printf '\n  %sстроки %s–%s из %s%s\n' "$DIM" "$sl_top" "$sl_end" "$sl_count" "$RST"
+            printf '\n  %s%s%s\n' "$DIM" "$(tf rows_range "$sl_top" "$sl_end" "$sl_count")" "$RST"
         fi
         sl_k=$(read_key)
         case "$sl_k" in
@@ -576,7 +591,7 @@ select_from_list() {
 }
 
 press_enter() {
-    printf '\n%sНажмите Enter…%s' "$DIM" "$RST"
+    printf '\n%s%s%s' "$DIM" "$(t press_enter)" "$RST"
     if [ -t 0 ]; then
         IFS= read -r _pe || true
     else
@@ -623,14 +638,14 @@ EOF
         load_installed
         printf '%s' "$CLEAR"
         printf '  %s%s%s\n' "$ACC" "$_t  ($_p)" "$RST"
-        printf '  %s%s%s\n\n' "$DIM" "Раздел: $_c · Размер: $_s" "$RST"
+        printf '  %s%s%s\n\n' "$DIM" "$(tf section "$(cat_label "$_c")" "$_s")" "$RST"
         printf '  %s%s%s\n\n' "$TXT" "$_d" "$RST"
         if is_installed "$_p"; then
-            printf '  %s● Установлен%s %s(%s)%s\n\n' "$OK" "$RST" "$DIM" "$(installed_version "$_p")" "$RST"
+            printf '  %s%s%s %s(%s)%s\n\n' "$OK" "$(t installed_tag)" "$RST" "$DIM" "$(installed_version "$_p")" "$RST"
             _action="Удалить"
             _hint="[1] Удалить · [q] Назад"
         else
-            printf '  %s○ Не установлен%s\n\n' "$WARN" "$RST"
+            printf '  %s%s%s\n\n' "$WARN" "$(t not_installed_tag)" "$RST"
             _action="Установить"
             _hint="[1] Установить · [q] Назад"
         fi
@@ -688,7 +703,7 @@ browse_category() {
         build_pkg_list "$_bc_file" "$_bc_cat"
         if [ ! -s "$_bc_file" ]; then
             tui_leave
-            echo "В разделе «$_bc_cat» пока нет приложений."
+            tf cat_empty "$(cat_label "$_bc_cat")"; echo
             press_enter
             tui_enter
             return 0
@@ -708,7 +723,7 @@ browse_installed() {
         build_pkg_list "$_bi_file" installed
         if [ ! -s "$_bi_file" ]; then
             tui_leave
-            echo "Из каталога пока ничего не установлено."
+            t none_installed; echo
             press_enter
             tui_enter
             return 0
@@ -722,7 +737,7 @@ browse_installed() {
 
 search_flow() {
     tui_leave
-    printf '\nПоиск по каталогу (пакет, название, описание): '
+    printf '\n%s' "$(t search_prompt)"
     IFS= read -r _q || _q=""
     if [ -z "$_q" ]; then
         tui_enter
@@ -739,8 +754,8 @@ search_flow() {
     if [ ! -s "$_sf" ]; then
         tui_enter
         tui_leave
-        echo "По запросу '$_q' в каталоге ничего не найдено."
-        echo "Попробуйте поиск по репозиториям: kos-pkg search $_q"
+        tf search_none "$_q"; echo
+        tf search_hint "$_q"; echo
         press_enter
         tui_enter
         return 0
@@ -783,17 +798,17 @@ run_tui() {
         _inst=$(count_installed_catalog)
         _total=$(count_catalog)
         if apk_available; then _apk_s="apk: есть"; else _apk_s="apk: НЕТ"; fi
-        _hint="$_apk_s · установлено из каталога: $_inst из $_total"
+        _hint="$_apk_s · $(tf m_installed "$_inst")"
         {
             for _cat in "Браузеры" "Игры" "Утилиты" "Сеть" "Разработка" "Мультимедиа"; do
                 _cnt=$(printf '%s\n' "$CATALOG" | grep -c "^[^|]*|${_cat}|")
-                printf 'cat:%s|%-14s %s приложений\n' "$_cat" "$_cat" "$_cnt"
+                printf 'cat:%s|%-14s %s\n' "$_cat" "$(cat_label "$_cat")" "$(tf apps_count "$_cnt")"
             done
-            printf 'search|Поиск по каталогу…\n'
-            printf 'installed|Установленные из каталога (%s)\n' "$_inst"
-            printf 'update|Обновить список пакетов (apk update)\n'
-            printf 'status|Статус магазина\n'
-            printf 'quit|Выход\n'
+            printf 'search|%s\n' "$(t m_search)"
+            printf 'installed|%s\n' "$(tf m_installed "$_inst")"
+            printf 'update|%s\n' "$(t m_update)"
+            printf 'status|%s\n' "$(t m_status)"
+            printf 'quit|%s\n' "$(t m_quit)"
         } > "$_menu"
         if ! select_from_list "$_menu" "$CATALOG_TITLE" 1 "$_hint"; then
             break

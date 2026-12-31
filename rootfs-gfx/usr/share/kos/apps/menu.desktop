@@ -1,5 +1,9 @@
 [Desktop Entry]
 Name=Меню
+Name[ru]=Меню
+Name[en]=Menu
 Exec=/usr/bin/kos-menu-toggle
 Icon=cup
 Category=Система
+Category[ru]=Система
+Category[en]=System

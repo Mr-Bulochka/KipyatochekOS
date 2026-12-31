@@ -623,6 +623,40 @@ fn valid_flag_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+
+fn kos_lang() -> String {
+    for p in ["/persist/kos-lang.conf", "/run/kos/kos-lang.conf"] {
+        if let Ok(t) = fs::read_to_string(p) {
+            for line in t.lines() {
+                if let Some(v) = line.trim().strip_prefix("KOS_LANG=") {
+                    let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if v == "en" || v == "ru" {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("KOS_LANG") {
+        if v == "en" || v == "ru" {
+            return v;
+        }
+    }
+    String::from("ru")
+}
+
+fn app_name(text: &str, id: &str) -> String {
+    let key = format!("Name[{}]", kos_lang());
+    let mut name = app_field(text, &key);
+    if name.is_empty() {
+        name = app_field(text, "Name");
+    }
+    if name.is_empty() {
+        name = id.to_string();
+    }
+    name
+}
+
 fn app_visible(id: &str) -> bool {
     let text = match app_desktop(id) {
         Some(t) => t,
@@ -708,10 +742,7 @@ fn icon_png(dir: &str, icon: &str) -> String {
 fn item_meta(key: &str) -> (String, String) {
     if let Some(id) = key.strip_prefix("app:") {
         if let Some(text) = app_desktop(id) {
-            let mut name = app_field(&text, "Name");
-            if name.is_empty() {
-                name = id.to_string();
-            }
+            let name = app_name(&text, id);
             let mut icon = app_field(&text, "Icon");
             if icon.is_empty() {
                 icon = "app".to_string();

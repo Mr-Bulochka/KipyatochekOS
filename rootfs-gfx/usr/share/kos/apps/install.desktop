@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Установка
+Name[ru]=Установка
+Name[en]=Install
 Exec=/usr/bin/kos-installer-gui
 Icon=install
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

@@ -10,6 +10,7 @@ window#waybar {
     color: @MUTED@;
 }
 
+#custom-festive-side,
 #custom-side-home,
 #custom-side-term,
 #custom-side-files,
@@ -33,6 +34,10 @@ window#waybar {
     color: @MUTED@;
 }
 
+#custom-festive-side {
+    color: @ACCENT2@;
+}
+
 #custom-side-home {
     color: @TEXT_BRIGHT@;
     background: transparent;
@@ -40,6 +45,7 @@ window#waybar {
     border-radius: 0;
 }
 
+#custom-festive-side:hover,
 #custom-side-home:hover,
 #custom-side-term:hover,
 #custom-side-files:hover,

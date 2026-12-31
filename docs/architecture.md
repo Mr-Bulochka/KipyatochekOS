@@ -22,9 +22,13 @@
    док), виджеты в окнах foot — `kos-dash` (чашка, имя, цитата), `kos-fetch`
    (сводка о системе) и `kos-sys` (монитор), — полосу ярлыков
    `kos-desktop --band`, а также `kos-arrange` (расстановка окон),
-   `kos-daynight` (тема по времени суток, обои и панели) и, если включено,
-   kOSb. Меню (`kos-menu`), настройки (`kos-settings`) и календарь
-   (`kos-cal`) — терминальные скрипты в окнах foot.
+   `kos-daynight` (тема по времени суток, обои и панели), `kos-festive-auto`
+   (таймер салюта 1 января) и через 2 секунды `kos-festive boot` (обои
+   праздничного режима, если он включён), и, если включено, kOSb. Меню
+   (`kos-menu`), настройки (`kos-settings`) и календарь (`kos-cal`) —
+   терминальные скрипты в окнах foot. Подписи интерфейса берутся из
+   `/usr/share/kos/i18n/*.tsv` через `/usr/bin/kos-lang-env` (язык —
+   `/persist/kos-lang.conf` или `/run/kos/kos-lang.conf`, по умолчанию `ru`).
 
 ## Что где лежит
 
@@ -43,16 +47,31 @@ rootfs-gfx/             графический слой
   etc/kos/waybar/       готовые панели по умолчанию (дневная палитра)
   etc/kos/theme.conf    палитра «день/ночь» по умолчанию
   etc/kos/wallpapers/   24 плавных кадра обоев 1920x1080 (по часу) с
-                        пиксельными солнцем, луной и свечением
+                        пиксельными солнцем, луной и свечением; там же
+                        kos-newyear-day.png и kos-newyear-night.png
   etc/kos/wallpaper.png дневной запасной кадр обоев
+  etc/kos/kos-newyear-lock.png  новогодний экран блокировки 1920x1080
+  etc/kos/sway/lock.conf  блокировка Super+L и автозапуск swayidle
   etc/kos/ascii/        ASCII-арт (чашка для kos-dash и kos-fetch)
   etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
   etc/kosb/             стартовая страница и расширение kOSb
+  etc/apk/repositories, etc/apk/keys/kos@kipyatochek.rsa.pub  локальный
+                        APK-репозиторий kOS и его публичный ключ
+  usr/share/kos/repo/x86_64/  .apk и подписанный APKINDEX.tar.gz (kos-tools,
+                        kos-games, kos-docs, kos-meta)
   usr/bin/kos-dash      центральный виджет (чашка, имя, цитата)
   usr/bin/kos-fetch     сводка о системе (Rust)
   usr/bin/kos-sys       системный монитор
   usr/bin/kos-menu      меню по Super+Space (окно foot)
   usr/bin/kos-daynight  тема по времени суток, обои и панели
+  usr/bin/kos-festive, kos-festive-auto  праздничный режим и таймер салюта
+  usr/bin/kos-salute, kos-newyear-art  окно салюта и PNG-спрайты (Rust + SDL2)
+  usr/bin/kos-lang, kos-lang-env  язык интерфейса ru/en и функция t()
+  usr/share/kos/i18n/   словари ru/en (*.tsv: common, menu, welcome, keys,
+                        power, store, settings, security, waybar, lock, games,
+                        dash)
+  usr/share/kos/festive/  спрайты dash-newyear.png, welcome-newyear.png,
+                        garland.png и salute/salute-00..11.png
   usr/bin/kos-settings  настройки (TUI)
   usr/bin/kos-cal       календарь (TUI, окно foot)
   usr/bin/kos-arrange*  расстановка плавающих окон на 1:home (включая полосу
@@ -107,12 +126,14 @@ docs/                   эта документация
   всегда запускает его, кэшированные пакеты не скачиваются заново;
 - `build/build.ps1` — базовый initramfs (busybox, модули ядра, persist-диск);
 - `build/build-alpha.ps1` — полный alpha-образ: базовый слой + пакеты +
-  `rootfs/` + `rootfs-gfx/` + обои (плавный фон с пиксельным светилом) и
-  ассеты;
+  `rootfs/` + `rootfs-gfx/` + обои (плавный фон с пиксельным светилом),
+  новогодние спрайты (`gen_newyear.py`) и ассеты;
 - `build/build-beta.ps1` — бета-образ тем же конвейером (версия из `VERSION`):
   `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
   `kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и общий
-  `SHA256SUMS`;
+  `SHA256SUMS`; с флагом `-Newyear` собирает новогоднее издание (метка
+  `newyear`, `kOS-newyear.*`) и временно пишет
+  `rootfs-gfx/etc/kos/festive.conf` с `enabled=1`;
 - `build/mkrelease.py`, `build/release-github.ps1` — метаданные релиза,
   проверка контрольных сумм и публикация GitHub-релиза (порядок — в
   `docs/release.md`);
@@ -120,14 +141,19 @@ docs/                   эта документация
   в памяти);
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
 - `build/mkfat.py` — диск `/persist` (FAT32);
-- `build/gen_wallpaper.py`, `gen_ui_assets.py`, `gen_theme_assets.py`,
-  `gen_cup.py`, `gen_teapot.py` — генераторы плавных обоев 1920x1080 с
-  пиксельными солнцем, луной и свечением, иконок Nerd Font (`kos-icons`),
-  шаблонов Waybar, ASCII-чашки и загрузочного чайника;
+- `build/gen_wallpaper.py`, `gen_newyear.py`, `gen_ui_assets.py`,
+  `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы плавных
+  обоев 1920x1080 с пиксельными солнцем, луной и свечением, новогодних
+  спрайтов и обоев (`kos-newyear-*.png`, `kos-newyear-lock.png`), иконок
+  Nerd Font (`kos-icons`), шаблонов Waybar, ASCII-чашки и загрузочного
+  чайника;
+- `build/kos_repo.py` — локальный APK-репозиторий (`kos-tools`, `kos-games`,
+  `kos-docs`, `kos-meta`, подписанный `APKINDEX.tar.gz`, публичный ключ);
 - `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты пиксельного
   слоя (иконки и шрифт «kOS Pixel»);
 - `rust/build-desktop.py`, `build-menu.py`, `build-cal.py`,
-  `build-settings.py` — сборка пиксельных приложений (Rust + SDL2).
+  `build-settings.py`, `build-newyear-art.py` — сборка приложений и
+  `kos-newyear-art` (Rust + SDL2).
 
 ## Установка на диск и независимая загрузка
 
@@ -166,13 +192,19 @@ docs/                   эта документация
 ## Проверка
 
 - `tests/` (`sh tests/run-tests.sh`) — лёгкие автотесты без QEMU: скрипты,
-  шаблоны Waybar, генератор обоев (пиксельное светило и отсутствие
+  шаблоны Waybar (включая гирлянду `@FESTIVE_GARLAND@`, модули
+  `custom/festive-*`, подписи из `waybar.tsv` и наличие `kos-festive` /
+  `kos-salute`), генератор обоев (пиксельное светило и отсутствие
   размытия), реестр приложений, `kos-shortcuts` и гигиена репозитория;
 - `build/graphical-test.ps1` — загрузка alpha в QEMU, скриншоты, отправка
   клавиш и кликов, хвост serial-лога;
 - `build/iso-test.ps1` — проверка ISO (BIOS и UEFI);
 - `build/install-test.py` — установка на диск и загрузка с него;
-- `build/test-boot.ps1` — быстрая проверка текстовых режимов.
+- `build/test-boot.ps1` — быстрая проверка текстовых режимов;
+- проверка вручную в гостевой системе: `kos-festive status`,
+  `kos-festive on`/`off`, `kos-festive-auto --check`, `kos-lang get`,
+  `kos-lang set en`/`ru`, `apk update` и
+  `apk add --no-network kos-meta` (локальный репозиторий kOS).
 
 ## Экспериментальное ядро
 

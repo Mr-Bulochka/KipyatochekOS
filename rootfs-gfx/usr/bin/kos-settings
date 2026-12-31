@@ -14,6 +14,7 @@
 # в /persist и переживает перезагрузку.
 # ==============================================================================
 
+KOS_I18N_DOMAIN=settings
 export TERM=xterm-256color
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 
@@ -1300,6 +1301,29 @@ secret_section() {
 }
 
 # ------------------------------------------------------------------------------
+# Язык интерфейса.
+# ------------------------------------------------------------------------------
+lang_section() {
+    while :; do
+        clear_screen
+        printf '\n  %s%s%s\n\n' "$ACC" "$(t lang_title)" "$RST"
+        printf '  %s%s%s\n\n' "$TXT" "$(tf lang_now "$(t language_value)")" "$RST"
+        printf '  %s%s\n' "$ACC" "$(t lang_ru)"
+        printf '  %s%s\n\n' "$ACC" "$(t lang_en)"
+        printf '  %s%s%s\n' "$MUTE" "$(t lang_hint)" "$RST"
+        printf '\n  %s[q]%s %s\n\n  %s' "$ACC" "$RST" "$(t back)" "$(t prompt)"
+        key=$(read_key)
+        case "$key" in
+            1) /usr/bin/kos-lang set ru >/dev/null 2>&1
+               [ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env ;;
+            2) /usr/bin/kos-lang set en >/dev/null 2>&1
+               [ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env ;;
+            q|Q|"") return ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------------------------------
 # Главное меню.
 # ------------------------------------------------------------------------------
 # `kos-settings --theme` сразу открывает раздел темы (так работает kos-theme).
@@ -1317,29 +1341,30 @@ fi
 
 while :; do
     clear_screen
-    printf '\n  %skOS%s  настройки\n\n' "$ACC" "$RST"
-    printf '  %s[1]%s тема и день/ночь\n' "$ACC" "$RST"
-    printf '  %s[2]%s экран и доступность\n' "$ACC" "$RST"
-    printf '  %s[3]%s звук\n' "$ACC" "$RST"
-    printf '  %s[4]%s сеть\n' "$ACC" "$RST"
-    printf '  %s[5]%s пользователи\n' "$ACC" "$RST"
-    printf '  %s[6]%s приложения\n' "$ACC" "$RST"
-    printf '  %s[7]%s обновления\n' "$ACC" "$RST"
-    printf '  %s[8]%s безопасность\n' "$ACC" "$RST"
-    printf '  %s[9]%s пресеты\n' "$ACC" "$RST"
-    printf '  %s[s]%s система (информация)\n' "$ACC" "$RST"
-    printf '  %s[b]%s нижняя полоса\n' "$ACC" "$RST"
-    printf '  %s[i]%s установить kOS на диск\n' "$ACC" "$RST"
-    printf '  %s[d]%s секретный раздел (не нажимать)\n' "$ACC" "$RST"
+    printf '\n  %skOS%s  %s\n\n' "$ACC" "$RST" "$(t title | sed 's/^kOS  //')"
+    printf '  %s[1]%s %s\n' "$ACC" "$RST" "$(t m_theme)"
+    printf '  %s[2]%s %s\n' "$ACC" "$RST" "$(t m_screen)"
+    printf '  %s[3]%s %s\n' "$ACC" "$RST" "$(t m_sound)"
+    printf '  %s[4]%s %s\n' "$ACC" "$RST" "$(t m_net)"
+    printf '  %s[5]%s %s\n' "$ACC" "$RST" "$(t m_users)"
+    printf '  %s[6]%s %s\n' "$ACC" "$RST" "$(t m_apps)"
+    printf '  %s[7]%s %s\n' "$ACC" "$RST" "$(t m_updates)"
+    printf '  %s[8]%s %s\n' "$ACC" "$RST" "$(t m_security)"
+    printf '  %s[9]%s %s\n' "$ACC" "$RST" "$(t m_presets)"
+    printf '  %s[s]%s %s\n' "$ACC" "$RST" "$(t m_sys)"
+    printf '  %s[b]%s %s\n' "$ACC" "$RST" "$(t m_bottom)"
+    printf '  %s[i]%s %s\n' "$ACC" "$RST" "$(t m_install)"
+    printf '  %s[l]%s %s\n' "$ACC" "$RST" "$(t m_language)"
+    printf '  %s[d]%s %s\n' "$ACC" "$RST" "$(t m_secret)"
     sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
     if [ "$reveal" = "1" ] || [ "$sol" = "on" ]; then
         if [ "$sol" = "on" ]; then
-            printf '  %s[k]%s Косынка: вкл\n' "$ACC" "$RST"
+            printf '  %s[k]%s %s\n' "$ACC" "$RST" "$(t m_solitaire)"
         else
-            printf '  %s[k]%s Косынка: выкл\n' "$ACC" "$RST"
+            printf '  %s[k]%s %s\n' "$ACC" "$RST" "$(t m_solitaire_off)"
         fi
     fi
-    printf '  %s[q]%s назад\n' "$ACC" "$RST"
+    printf '  %s[q]%s %s\n' "$ACC" "$RST" "$(t back)"
     if [ -n "$msg" ]; then
         printf '\n  %s\n' "$msg"
     fi
@@ -1356,6 +1381,7 @@ while :; do
         7) updates_section ;;
         8) security_section ;;
         9) "$KOS_PRESETS_BIN" ;;
+        l|L) lang_section ;;
         s|S) "$KOS_SYSINFO_BIN" ;;
         b|B) "$KOS_KEYBAR_BIN" ;;
         i|I) "$KOS_INSTALL_BIN" ;;
@@ -1365,9 +1391,9 @@ while :; do
                 "$KOS_SOLITAIRE_BIN" >/dev/null 2>&1
                 sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
                 if [ "$sol" = "on" ]; then
-                    msg="Ярлык «Косынка» появился в сайдбаре"
+                    msg=$(t solitaire_on)
                 else
-                    msg="Ярлык «Косынка» скрыт"
+                    msg=$(t solitaire_off)
                 fi
             else
                 reveal=1

@@ -76,10 +76,16 @@ def gz(data, level=9):
     return gzip.compress(data, compresslevel=level, mtime=0)
 
 
-def make_tar(entries, builddate):
-    """entries: list of (name, kind, mode, data) — kind: file|dir|symlink."""
+def make_tar(entries, builddate, checksum=True):
+    """entries: list of (name, kind, mode, data) — kind: file|dir|symlink.
+
+    Для пакетов (.apk) нужен PAX-заголовок APK-TOOLS.checksum.SHA1, а для
+    APKINDEX.tar.gz и tar с подписью — обычный USTAR: apk-tools отвергает
+    PAX-расширения в индексе репозитория.
+    """
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    fmt = tarfile.PAX_FORMAT if checksum else tarfile.USTAR_FORMAT
+    with tarfile.open(fileobj=buf, mode="w", format=fmt) as tar:
         for name, kind, mode, data in entries:
             ti = tarfile.TarInfo(name)
             ti.mtime = builddate
@@ -100,9 +106,10 @@ def make_tar(entries, builddate):
             else:
                 ti.type = tarfile.REGTYPE
                 ti.size = len(data)
-                ti.pax_headers = {
-                    "APK-TOOLS.checksum.SHA1": hashlib.sha1(data).hexdigest(),
-                }
+                if checksum:
+                    ti.pax_headers = {
+                        "APK-TOOLS.checksum.SHA1": hashlib.sha1(data).hexdigest(),
+                    }
                 tar.addfile(ti, io.BytesIO(data))
     return buf.getvalue()
 
@@ -161,6 +168,7 @@ def build_apk(pkgname, pkgver, pkgdesc, entries, installed, builddate,
     info_bytes = ("\n".join(info)).encode("utf-8")
 
     ctrl_tar = make_tar([(".PKGINFO", "file", 0o644, info_bytes)], builddate)
+    ctrl_tar = ctrl_tar[:((len(ctrl_tar.rstrip(bytes([0]))) + 511) // 512) * 512]
     ctrl_gz = gz(ctrl_tar)
     apk = ctrl_gz + data_gz
     return apk, ctrl_gz, installed
@@ -249,7 +257,8 @@ def sign_index(index_gz, builddate):
         with open(sig, "rb") as fh:
             sig_bytes = fh.read()
     sig_tar = make_tar([(".SIGN.%s.%s" % (sigtype, KEYNAME), "file", 0o644,
-                         sig_bytes)], builddate)
+                         sig_bytes)], builddate, checksum=False)
+    sig_tar = sig_tar[:((len(sig_tar.rstrip(bytes([0]))) + 511) // 512) * 512]
     return gz(sig_tar) + index_gz, True
 
 
@@ -352,7 +361,7 @@ def main():
     idx_tar = make_tar([
         ("DESCRIPTION", "file", 0o644, description.encode("utf-8")),
         ("APKINDEX", "file", 0o644, index_text),
-    ], builddate)
+    ], builddate, checksum=False)
     index_gz = gz(idx_tar)
     signed_gz, signed = sign_index(index_gz, builddate)
     with open(os.path.join(ARCHDIR, "APKINDEX.tar.gz"), "wb") as fh:

@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Аноним
+Name[ru]=Аноним
+Name[en]=Anonymous
 Exec=/usr/bin/kos-term -e /usr/bin/kos-anon
 Icon=anon
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

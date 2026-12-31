@@ -1,0 +1,72 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — окружение языка и функция перевода t()
+# ==============================================================================
+# Подключать из скриптов:   . /usr/bin/kos-lang-env
+# Перед подключением можно задать словарь: KOS_I18N_DOMAIN=menu
+# Экспортирует KOS_LANG (ru|en) и определяет t <ключ>, печатающую строку
+# на текущем языке. Словари: /usr/share/kos/i18n/<домен>.tsv (ключ<TAB>ru<TAB>en).
+# common.tsv подключается всегда. Только POSIX sh / busybox ash.
+# ==============================================================================
+
+_kos_lang_read_conf() {
+    [ -r "$1" ] || return 1
+    _klv=$(sed -n 's/^[[:space:]]*KOS_LANG=[[:space:]]*//p' "$1" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    [ -n "$_klv" ] || _klv=$(sed -n 's/^[[:space:]]*//;s/[[:space:]]*$//p' "$1" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    case "$_klv" in
+        ru|en) printf '%s' "$_klv"; return 0 ;;
+    esac
+    return 1
+}
+
+_kos_lang_detect() {
+    if _klv=$(_kos_lang_read_conf "${KOS_PERSIST_DIR:-/persist}/kos-lang.conf"); then
+        printf '%s' "$_klv"; return 0
+    fi
+    if _klv=$(_kos_lang_read_conf "${KOS_RUN_DIR:-/run/kos}/kos-lang.conf"); then
+        printf '%s' "$_klv"; return 0
+    fi
+    case "${KOS_LANG:-}" in
+        ru|en) printf '%s' "$KOS_LANG"; return 0 ;;
+    esac
+    printf 'ru'
+}
+
+KOS_LANG=$(_kos_lang_detect)
+export KOS_LANG
+KOS_I18N_DIR="${KOS_I18N_DIR:-/usr/share/kos/i18n}"
+
+_kos_i18n_load() {
+    _kild="$KOS_LANG:${KOS_I18N_DOMAIN:-common}"
+    [ "${_KOS_I18N_LOADED:-}" = "$_kild" ] && return 0
+    _KOS_I18N_LOADED=$_kild
+    for _kif in "$KOS_I18N_DIR/common.tsv" "$KOS_I18N_DIR/${KOS_I18N_DOMAIN:-common}.tsv"; do
+        [ -r "$_kif" ] || continue
+        while IFS='	' read -r _kik _kiru _kien || [ -n "$_kik" ]; do
+            case "$_kik" in ''|'#'*) continue ;; esac
+            _kiv=$_kiru
+            [ "$KOS_LANG" = "en" ] && [ -n "$_kien" ] && _kiv=$_kien
+            eval "KOS_T_$_kik=\"\$_kiv\""
+        done < "$_kif"
+    done
+    return 0
+}
+_kos_i18n_load
+
+t() {
+    eval "_ktv=\${KOS_T_$1-}"
+    [ -n "$_ktv" ] || _ktv=$1
+    printf '%s' "$_ktv"
+}
+
+# t_printf <ключ> [аргументы...] — как printf с переведённым форматом.
+tf() {
+    _ktf=$1
+    shift
+    eval "_ktfv=\${KOS_T_$_ktf-}"
+    [ -n "$_ktfv" ] || _ktfv=$_ktf
+    # shellcheck disable=SC2059
+    printf "$_ktfv" "$@"
+}
+
+unset _klv _kild _kif _kik _kiru _kien _kiv _ktv _ktf _ktfv

@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Игры
+Name[ru]=Игры
+Name[en]=Games
 Exec=/usr/bin/kos-games-toggle
 Icon=games
 Category=Игры
+Category[ru]=Игры
+Category[en]=Games
 Hidden=true

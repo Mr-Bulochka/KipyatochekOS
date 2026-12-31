@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Браузер
+Name[ru]=Браузер
+Name[en]=Browser
 Exec=/usr/bin/kos-browser
 Icon=web
 Category=Интернет
+Category[ru]=Интернет
+Category[en]=Internet
 Workspace=3:web

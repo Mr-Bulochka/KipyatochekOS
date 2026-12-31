@@ -1,0 +1,43 @@
+title	kOS — магазин приложений	kOS — app store
+m_search	Поиск по каталогу…	Search the catalog…
+m_installed	Установленные из каталога (%s)	Installed from catalog (%s)
+m_update	Обновить список пакетов (apk update)	Refresh package lists (apk update)
+m_status	Статус магазина	Store status
+m_quit	Выход	Quit
+hint	↑↓ выбор · Enter открыть · q назад	↑↓ select · Enter open · q back
+search_prompt	Поиск по каталогу (пакет, название, описание): 	Search the catalog (package, name, description): 
+cat_all	Все разделы	All categories
+cat_browsers	Браузеры	Browsers
+cat_games	Игры	Games
+cat_utils	Утилиты	Utilities
+cat_net	Сеть	Network
+cat_dev	Разработка	Development
+cat_media	Мультимедиа	Multimedia
+apps_count	%s приложений	%s apps
+section	Раздел: %s · Размер: %s	Category: %s · Size: %s
+installed_tag	● Установлен	● Installed
+not_installed_tag	○ Не установлен	○ Not installed
+header_cat	РАЗДЕЛ	CATEGORY
+header_pkg	ПАКЕТ	PACKAGE
+header_name	НАЗВАНИЕ	NAME
+header_size	РАЗМЕР	SIZE
+header_status	СТАТУС	STATUS
+cat_empty	В разделе «%s» пока нет приложений.	No apps in category “%s” yet.
+none_installed	Из каталога пока ничего не установлено.	Nothing installed from the catalog yet.
+search_none	По запросу '%s' в каталоге ничего не найдено.	Nothing found in the catalog for '%s'.
+search_hint	Попробуйте поиск по репозиториям: kos-pkg search %s	Try searching repositories: kos-pkg search %s
+install_confirm	Установить пакет %s?	Install package %s?
+remove_confirm	Удалить пакет %s?	Remove package %s?
+cancelled	Отменено.	Cancelled.
+unknown_section	kos-store: неизвестный раздел '%s'.	kos-store: unknown section '%s'.
+sections_list	Разделы: Браузеры, Игры, Утилиты, Сеть, Разработка, Мультимедиа.	Sections: Browsers, Games, Utilities, Network, Development, Multimedia.
+err_apk	apk недоступен в этой сборке — магазин не может устанавливать пакеты.	apk is unavailable in this build — the store cannot install packages.
+err_apk_hint	Проверьте, что установлен apk-tools.	Check that apk-tools is installed.
+err_net	нет связи с репозиторием — проверьте сеть (kos-netcheck)	no connection to repository — check network (kos-netcheck)
+err_sig	ошибка проверки подписи/ключей репозитория	repository signature/key verification error
+err_root	недостаточно прав или файловая система только для чтения (нужен root)	insufficient permissions or read-only filesystem (root required)
+err_notfound	пакет не найден (проверьте имя: kos-pkg search <запрос>)	package not found (check name: kos-pkg search <query>)
+err_other	apk завершился с ошибкой	apk exited with an error
+already_installed	Пакет %s уже установлен.	Package %s is already installed.
+not_installed	Пакет %s не установлен.	Package %s is not installed.
+rows_range	строки %s–%s из %s	lines %s–%s of %s

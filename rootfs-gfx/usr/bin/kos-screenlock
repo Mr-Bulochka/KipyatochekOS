@@ -1,4 +1,6 @@
 #!/bin/sh
+KOS_I18N_DOMAIN=lock
+[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
 # ==============================================================================
 # kOS — графический экран блокировки (swaylock) поверх TUI kos-lock
 # ==============================================================================
@@ -123,6 +125,12 @@ load_theme() {
     if [ ! -r "$wallpaper" ]; then
         wallpaper=""
     fi
+    # Праздничный режим (kos-festive on): PNG-спрайт экрана блокировки.
+    if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
+        if [ -r /etc/kos/kos-newyear-lock.png ]; then
+            wallpaper=/etc/kos/kos-newyear-lock.png
+        fi
+    fi
 }
 
 hex_of() { # $1 значение -> #rrggbb без альфа-канала
@@ -243,17 +251,20 @@ login_start() {
 }
 
 pam_auth() {
-    IFS= read -r pw || pw=""
-    pw="${pw%"$cr"}"
+    # pam_exec отдаёт пароль в stdin; read без перевода строки вернул бы 1
+    # и затёр бы пароль — читаем целиком и убираем только хвостовой \r.
+    pw=$(cat)
+    pw="${pw%$cr}"
+    [ -n "$pw" ] || return 1
     printf '%s\n' "$pw" | /usr/bin/kos-lock check --stdin >/dev/null 2>&1
 }
 
 print_status() {
-    echo "Экран блокировки kOS"
+    echo "$(t session_title)"
     if password_set; then
-        echo "  Пароль: задан ($(lock_conf_path))"
+        echo "  $(t password_set) ($(lock_conf_path))"
     else
-        echo "  Пароль: не задан"
+        echo "  $(t password_unset)"
         echo "           задать: kos-screenlock set-password"
     fi
     if command -v swaylock >/dev/null 2>&1; then
@@ -295,9 +306,9 @@ print_status() {
     if [ -f "$STATE_FILE" ]; then
         pid=$(awk '{print $1}' "$STATE_FILE" 2>/dev/null)
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            echo "  Состояние: заблокирован (pid $pid)"
+            echo "  $(t screen_locked) (pid $pid)"
         else
-            echo "  Состояние: разблокирован (устаревший маркер)"
+            echo "  $(t screen_unlocked) (stale marker)"
         fi
     fi
 }

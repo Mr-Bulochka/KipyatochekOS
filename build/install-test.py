@@ -45,9 +45,11 @@ def disk_path():
 
 def ensure_disk():
     path = disk_path()
-    if not os.path.exists(path):
-        log("создаю диск %s (2 ГБ)" % path)
-        subprocess.check_call([QEMU_IMG, "create", "-f", "raw", path, "2G"])
+    # этап install всегда ставит систему на чистый диск
+    if os.path.exists(path):
+        os.remove(path)
+    log("создаю диск %s (2 ГБ)" % path)
+    subprocess.check_call([QEMU_IMG, "create", "-f", "raw", path, "2G"])
 
 
 def connect_retry(port, proc, timeout=15):

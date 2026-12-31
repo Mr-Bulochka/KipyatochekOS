@@ -306,6 +306,49 @@
 - `build/sign-release.py` и `keys/`: GPG-подпись SHA256SUMS, ISO, initramfs,
   ядра, sha256-файла и публикация `kos-release.asc` в ассетах релиза.
 
+### Новогодний режим, языки и локальный APK-репозиторий
+
+- `kos-festive on|off|toggle|status|is-on|boot|render-wallpaper` — праздничное
+  оформление: обои `kos-newyear-day.png`/`kos-newyear-night.png` с ёлкой и
+  редким снегом, гирлянда в верхней панели, пункт «Праздник» в сайдбаре,
+  звёздочка в доке, экран блокировки `kos-newyear-lock.png`, спрайт в
+  `kos-welcome`; состояние в `/persist/kos-festive.conf` (или `/run/kos` до
+  перезагрузки), флаг `/etc/kos/festive.conf` — для новогоднего издания.
+- `kos-salute` и `kos-newyear-art` (Rust + SDL2) — окно салюта 740×550
+  (12 PNG-кадров, часы 00:00, «С НОВЫМ ГОДОМ!», Enter — повторить, q/Esc —
+  закрыть), спрайты `dash-newyear.png`, `welcome-newyear.png`, `garland.png`;
+  генератор `build/gen_newyear.py`, сборка `rust/build-newyear-art.py`.
+- `kos-festive-auto` — фоновый таймер из Sway: 1 января в 00:00 один раз в
+  год запускает салют (флаг `/persist/kos-festive-salute.done`) и при
+  необходимости сам включает праздничный режим; `--check`, `--fire`.
+- Новогоднее издание `kOS-newyear.iso`: `build/build-beta.ps1 -Newyear`
+  собирает `kOS-newyear-initramfs.cpio.gz`, `kOS-newyear.iso`,
+  `kOS-newyear-vmlinuz`, `kOS-newyear.sha256`, `kOS-newyear.version`,
+  `kOS-newyear-build.txt` с включённым по умолчанию праздничным режимом
+  (`/etc/kos/festive.conf`, `enabled=1`); подписи `kOS-newyear.*` добавлены в
+  `build/sign-release.py`, `docs/release.md` описывает `-Newyear`.
+- `kos-lang get|set ru|en|toggle|list|conf` и `/usr/bin/kos-lang-env` —
+  двуязычный интерфейс (ru/en), словари `/usr/share/kos/i18n/*.tsv` (12
+  доменов: common, menu, welcome, keys, power, store, settings, security,
+  waybar, lock, games, dash); язык в `/persist/kos-lang.conf`, переключается
+  в `kos-settings` (`[l]`), `kos-welcome` и командой `kos-lang set`;
+  переведены меню, приветствие, горячие клавиши, питание, магазин,
+  настройки, безопасность, Waybar, ярлыки и экран блокировки.
+- Локальный APK-репозиторий `kOS 0.2.0-r0`: `apk update` и
+  `apk add --no-network kos-meta` работают без сети (пакеты `kos-tools`,
+  `kos-games`, `kos-docs`, `kos-meta`, подписанный `APKINDEX.tar.gz`); в
+  `build/kos_repo.py` исправлены формат `APKINDEX.tar.gz`/подписи (USTAR) и
+  выравнивание control-tar.
+- `kos-keys`: шпаргалка переведена на ru/en, строки приведены к текущим
+  привязкам Sway (`Super+F / Super+Q`, `Super+Shift+Q`, `Super+1..7 / Shift`,
+  `Super+Tab / Alt+Tab`, `Super+H/J/K/→`, `Super+Ctrl+T`,
+  `Super+Shift+P / Super+R`); `Super+L` — блокировка, фокус вправо —
+  `Super+Right`.
+- Документация: `docs/newyear.md`, разделы «Новогодний режим», «Язык
+  интерфейса» и «Локальный APK-репозиторий» в README, обновлённые
+  `docs/customization.md`, `docs/architecture.md`, `docs/release.md`; свежие
+  скриншоты в `docs/screenshots/`.
+
 ### Тесты и проверки
 
 - Набор автотестов `tests/` (`sh tests/run-tests.sh`): тесты на

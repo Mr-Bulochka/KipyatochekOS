@@ -1,0 +1,36 @@
+title	kOS  настройки	kOS  settings
+m_theme	тема и день/ночь	theme and day/night
+m_screen	экран и доступность	screen and accessibility
+m_sound	звук	sound
+m_net	сеть	network
+m_users	пользователи	users
+m_apps	приложения	applications
+m_updates	обновления	updates
+m_security	безопасность	security
+m_presets	пресеты	presets
+m_sys	система (информация)	system (info)
+m_bottom	нижняя полоса	bottom bar
+m_install	установить kOS на диск	install kOS to disk
+m_secret	секретный раздел (не нажимать)	secret section (do not press)
+m_solitaire	Косынка: вкл	Solitaire: on
+m_solitaire_off	Косынка: выкл	Solitaire: off
+m_language	язык интерфейса (ru/en)	interface language (ru/en)
+back	назад	back
+prompt	> 	> 
+lang_title	Язык интерфейса	Interface language
+lang_now	Сейчас: %s	Now: %s
+lang_ru	[1] русский	[1] Russian
+lang_en	[2] English	[2] English
+lang_hint	Выберите язык — подписи рабочего стола, меню и настроек обновятся сразу.	Pick a language — desktop, menu and settings labels update immediately.
+lang_done	Язык переключён: %s	Language switched: %s
+theme_title	Тема и день/ночь	Theme and day/night
+theme_mode	Режим: %s   Часовой пояс: %s	Mode: %s   Timezone: %s
+theme_conf	Настройки: %s	Settings: %s
+theme_1	[1] Режим: авто / день / ночь / выключено	[1] Mode: auto / day / night / off
+theme_2	[2] Часовой пояс (Asia/Yekaterinburg или +05:00)	[2] Timezone (Asia/Yekaterinburg or +05:00)
+theme_3	[3] Предпросмотр: утро / день / вечер / ночь	[3] Preview: morning / day / evening / night
+theme_4	[4] Цвета дня (фон, панели, рамки, акцент, текст, приглушённый)	[4] Day colors (background, panels, borders, accent, text, muted)
+theme_5	[5] Цвета ночи	[5] Night colors
+theme_6	[6] Сбросить к значениям по умолчанию	[6] Reset to defaults
+solitaire_on	Ярлык «Косынка» появился в сайдбаре	Solitaire shortcut appeared in the sidebar
+solitaire_off	Ярлык «Косынка» скрыт	Solitaire shortcut hidden

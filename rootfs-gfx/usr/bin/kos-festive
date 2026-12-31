@@ -1,0 +1,317 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — новогодний праздничный режим (kos-festive)
+# ==============================================================================
+# Включает и выключает праздничное оформление: новогодние обои, гирлянду в
+# верхней панели, ёлку в kos-dash и праздничный экран блокировки.
+#
+# Команды:
+#   kos-festive on       включить праздничный режим
+#   kos-festive off      выключить (вернуть обычные обои и панели)
+#   kos-festive toggle   переключить
+#   kos-festive status   показать состояние
+#   kos-festive is-on    код возврата 0, если режим включён (для скриптов)
+#   kos-festive waybar   гирлянда для модуля Waybar (внутреннее)
+#   kos-festive side     пункт сайдбара «Праздник» (внутреннее)
+#   kos-festive star     звёздочка для дока/панели (внутреннее)
+#
+# Состояние: /persist/kos-festive.conf (enabled=1). Если /persist недоступен
+# или не записывается, состояние хранится до перезагрузки в /run/kos.
+# Старый флаг /persist/kos-festive (просто файл) тоже считается включением.
+# Переменные для тестов: KOS_PERSIST_DIR, KOS_RUN_DIR, KOS_FESTIVE_CONF,
+# KOS_FESTIVE_WALLPAPER_DIR, KOS_FESTIVE_NO_WALLPAPER=1.
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+WALL_DIR="${KOS_FESTIVE_WALLPAPER_DIR:-/etc/kos/wallpapers}"
+DAY_WALL="$WALL_DIR/kos-newyear-day.png"
+NIGHT_WALL="$WALL_DIR/kos-newyear-night.png"
+LOCK_IMG="${KOS_FESTIVE_LOCK:-/etc/kos/kos-newyear-lock.png}"
+RUN_MARK="$RUN_DIR/festive"
+DAYNIGHT_BIN="${KOS_DAYNIGHT_BIN:-/usr/bin/kos-daynight}"
+
+state_conf() {
+    if [ -n "${KOS_FESTIVE_CONF:-}" ]; then
+        printf '%s' "$KOS_FESTIVE_CONF"
+        return 0
+    fi
+    if [ -n "${KOS_PERSIST_DIR:-}" ]; then
+        printf '%s' "$PERSIST_DIR/kos-festive.conf"
+        return 0
+    fi
+    if [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]; then
+        printf '%s' "$PERSIST_DIR/kos-festive.conf"
+        return 0
+    fi
+    printf '%s' "$RUN_DIR/kos-festive.conf"
+}
+
+is_on() {
+    _conf=$(state_conf)
+    if [ -f "$_conf" ]; then
+        grep -q '^enabled=1' "$_conf" 2>/dev/null && return 0
+        grep -q '^enabled=0' "$_conf" 2>/dev/null && return 1
+    fi
+    [ -f "$PERSIST_DIR/kos-festive" ] && return 0
+    [ -f "$RUN_MARK" ] && return 0
+    if [ -r /etc/kos/festive.conf ] && grep -q '^enabled=1' /etc/kos/festive.conf 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+save_state() { # $1 = 0|1
+    _conf=$(state_conf)
+    _dir=$(dirname "$_conf")
+    mkdir -p "$_dir" 2>/dev/null || return 1
+    _tmp="$_conf.tmp.$$"
+    if printf 'enabled=%s\n' "$1" > "$_tmp" 2>/dev/null && mv "$_tmp" "$_conf" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null
+    return 1
+}
+
+pick_wallpaper() {
+    if ! is_on; then
+        if [ -r "$RUN_DIR/theme.env" ]; then
+            _nw=$(grep '^KOS_WALLPAPER=' "$RUN_DIR/theme.env" 2>/dev/null | head -n 1 | sed 's/^KOS_WALLPAPER=//; s/^"//; s/"$//')
+            if [ -n "$_nw" ] && [ -r "$_nw" ]; then
+                printf '%s' "$_nw"
+                return 0
+            fi
+        fi
+        if [ -r /etc/kos/wallpaper.png ]; then
+            printf '%s' /etc/kos/wallpaper.png
+            return 0
+        fi
+    fi
+    _h=$(date +%H 2>/dev/null)
+    _h=${_h#0}
+    [ -n "$_h" ] || _h=0
+    case "$_h" in ''|*[!0-9]*) _h=0 ;; esac
+    if [ "$_h" -ge 7 ] && [ "$_h" -lt 18 ]; then
+        _w="$DAY_WALL"; _cw="$RUN_DIR/kos-newyear-wallpaper-day.png"
+    else
+        _w="$NIGHT_WALL"; _cw="$RUN_DIR/kos-newyear-wallpaper-night.png"
+    fi
+    [ -r "$_cw" ] && _w="$_cw"
+    printf '%s' "$_w"
+}
+
+render_wallpapers() {
+    [ -x /usr/bin/kos-newyear-art ] || return 0
+    _W=1280; _H=800
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v swaymsg >/dev/null 2>&1; then
+        _out=$(swaymsg -t get_outputs -r 2>/dev/null)
+        _w=$(printf '%s' "$_out" | grep -o '"width": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        _h=$(printf '%s' "$_out" | grep -o '"height": *[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        [ -n "$_w" ] && _W=$_w
+        [ -n "$_h" ] && _H=$_h
+    fi
+    _dx=160; _dy=48
+    _rx=$((_W - 555 - 30))
+    _dw=$((_rx - _dx - 10))
+    [ "$_dw" -lt 300 ] && _dw=300
+    _dh=$((_H - 70 - _dy))
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    for _kind in day night; do
+        if [ "$_kind" = "day" ]; then _base="$DAY_WALL"; else _base="$NIGHT_WALL"; fi
+        [ -r "$_base" ] || continue
+        /usr/bin/kos-newyear-art wallpaper "$_base" "$RUN_DIR/kos-newyear-wallpaper-$_kind.png" \
+            "$_W" "$_H" "$_dx" "$_dy" "$_dw" "$_dh" 2>/dev/null || true
+    done
+}
+
+apply_wallpaper() {
+    [ -n "${KOS_FESTIVE_NO_WALLPAPER:-}" ] && return 0
+    _wp=$(pick_wallpaper)
+    [ -r "$_wp" ] || _wp="$DAY_WALL"
+    [ -r "$_wp" ] || _wp="$WALL_DIR/wallpaper-23.png"
+    [ -r "$_wp" ] || _wp="/etc/kos/wallpaper.png"
+    [ -r "$_wp" ] || return 0
+    if command -v wbg >/dev/null 2>&1; then
+        for _p in $(pidof wbg 2>/dev/null); do
+            kill "$_p" 2>/dev/null
+        done
+        setsid wbg -s "$_wp" >/dev/null 2>&1 &
+    elif command -v swaybg >/dev/null 2>&1; then
+        for _p in $(pidof swaybg 2>/dev/null); do
+            kill "$_p" 2>/dev/null
+        done
+        setsid swaybg -i "$_wp" -m fill >/dev/null 2>&1 &
+    fi
+    return 0
+}
+
+restore_wallpaper() {
+    [ -n "${KOS_FESTIVE_NO_WALLPAPER:-}" ] && return 0
+    if [ -x "$DAYNIGHT_BIN" ]; then
+        "$DAYNIGHT_BIN" --apply >/dev/null 2>&1 && return 0
+    fi
+    if command -v wbg >/dev/null 2>&1 && [ -r /etc/kos/wallpaper.png ]; then
+        for _p in $(pidof wbg 2>/dev/null); do
+            kill "$_p" 2>/dev/null
+        done
+        setsid wbg -s /etc/kos/wallpaper.png >/dev/null 2>&1 &
+    fi
+}
+
+reload_waybar() {
+    for _p in $(pidof waybar 2>/dev/null); do
+        kill -USR2 "$_p" 2>/dev/null
+    done
+    return 0
+}
+
+restart_dash() {
+    # Праздничный dash — PNG-спрайт, впечатанный в обои; обычный — foot kos-dash.
+    pkill -x kos-dash 2>/dev/null
+    pkill -f '/usr/bin/kos-newyear-art dash' 2>/dev/null
+    sleep 1
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    if is_on; then
+        return 0
+    fi
+    if command -v foot >/dev/null 2>&1 && [ -r /run/kos/foot/dash.ini ]; then
+        setsid foot -c /run/kos/foot/dash.ini -a kos-dash -e /usr/bin/kos-dash >/dev/null 2>&1 &
+        if [ -x /usr/bin/kos-arrange-once ]; then
+            sleep 1.6
+            KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+        fi
+    fi
+    return 0
+}
+
+apply_theme() {
+    # Перерисовываем шаблоны (гирлянда в CSS) и перезагружаем Waybar по SIGUSR2,
+    # без swaymsg reload — иначе пропадают ярлыки рабочего стола.
+    if [ -x "$DAYNIGHT_BIN" ]; then
+        "$DAYNIGHT_BIN" --render >/dev/null 2>&1
+    fi
+    apply_wallpaper
+    reload_waybar
+    if [ -x /usr/bin/kos-arrange-once ]; then
+        sleep 0.6
+        KOS_ARRANGE_KEEP_CURSOR=1 /usr/bin/kos-arrange-once >/dev/null 2>&1
+    fi
+}
+
+cmd_on() {
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    : > "$RUN_MARK" 2>/dev/null
+    if save_state 1; then
+        echo "Праздничный режим: включён ($(state_conf))."
+    else
+        echo "Праздничный режим: включён до перезагрузки (/persist недоступен)."
+    fi
+    render_wallpapers
+    apply_theme
+    apply_wallpaper
+    restart_dash
+}
+
+cmd_off() {
+    save_state 0 2>/dev/null
+    rm -f "$RUN_MARK" "$PERSIST_DIR/kos-festive" 2>/dev/null
+    echo "Праздничный режим: выключен."
+    apply_theme
+    restart_dash
+}
+
+cmd_boot() {
+    is_on || return 0
+    render_wallpapers
+    apply_wallpaper
+}
+
+cmd_status() {
+    if is_on; then
+        echo "Праздничный режим: включён"
+    else
+        echo "Праздничный режим: выключен"
+    fi
+    echo "  Состояние:  $(state_conf)"
+    _wp=$(pick_wallpaper)
+    if [ -r "$_wp" ]; then
+        echo "  Обои:       $_wp"
+    else
+        echo "  Обои:       нет файла $_wp"
+    fi
+    if [ -r "$LOCK_IMG" ]; then
+        echo "  Блокировка: $LOCK_IMG"
+    else
+        echo "  Блокировка: нет файла $LOCK_IMG"
+    fi
+    if [ -f "$PERSIST_DIR/kos-festive-salute.done" ]; then
+        echo "  Салют:      авто-салют уже был ($(cat "$PERSIST_DIR/kos-festive-salute.done" 2>/dev/null))"
+    else
+        echo "  Салют:      1 января 00:00 (авто)"
+    fi
+    echo "  Включить:   kos-festive on · выключить: kos-festive off"
+}
+
+cmd_waybar() {
+    is_on || return 0
+    _wire='<span foreground="#5a3a20">─</span>'
+    _out=""
+    _n=0
+    while [ "$_n" -le 12 ]; do
+        # Цвет зеркален относительно центра: позиция 6 — ось симметрии.
+        if [ "$_n" -le 6 ]; then _p=$_n; else _p=$((12 - _n)); fi
+        case $((_p % 4)) in
+            0) _c="#ffd166" ;;
+            1) _c="#d95f4a" ;;
+            2) _c="#4f9a52" ;;
+            *) _c="#a8d0ec" ;;
+        esac
+        _out="${_out}${_wire}<span foreground=\"${_c}\">●</span>"
+        _n=$((_n + 1))
+    done
+    printf ' %s \n' "$_out"
+}
+
+cmd_star() {
+    is_on || return 0
+    printf '<span foreground="#ffd166">✦</span>\n'
+}
+
+cmd_side() {
+    is_on || return 0
+    printf '<span foreground="#ffd166">✦</span>  <span foreground="#e8c9a8">Праздник</span>\n'
+}
+
+case "${1:-status}" in
+    on|enable) cmd_on ;;
+    boot) cmd_boot ;;
+    render-wallpaper) render_wallpapers ;;
+    off|disable) cmd_off ;;
+    toggle)
+        if is_on; then cmd_off; else cmd_on; fi
+        ;;
+    status) cmd_status ;;
+    is-on|is_on)
+        is_on
+        ;;
+    waybar) cmd_waybar ;;
+    star) cmd_star ;;
+    side) cmd_side ;;
+    help|-h|--help)
+        cat <<'EOF'
+kos-festive — новогодний праздничный режим kOS
+
+  kos-festive on | off | toggle
+  kos-festive status
+  kos-festive is-on      (код возврата 0, если режим включён)
+
+Флаг: /persist/kos-festive.conf (enabled=1) или /persist/kos-festive.
+EOF
+        ;;
+    *)
+        echo "kos-festive: неизвестная команда '$1'" >&2
+        exit 2
+        ;;
+esac

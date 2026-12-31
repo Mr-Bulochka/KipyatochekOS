@@ -1,4 +1,6 @@
 #!/bin/sh
+KOS_I18N_DOMAIN=security
+[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
 # ==============================================================================
 # kOS — центр безопасности (TUI/CLI)
 # ==============================================================================
@@ -425,7 +427,7 @@ audit_print() {
     warn=0
     fail=0
     info=0
-    printf '%sАудит безопасности kOS%s\n\n' "$B" "$N"
+    printf '%s%s%s\n\n' "$B" "$(t audit_title)" "$N"
     while IFS='|' read -r st cat msg; do
         case "$st" in
             OK) ok=$((ok + 1)); tag="${G}[ OK ]${N}" ;;
@@ -437,7 +439,7 @@ audit_print() {
     done < "$AUDIT_FILE"
     rm -f "$AUDIT_FILE"
     AUDIT_FILE=""
-    printf '\nИтог: %s OK, %s предупреждений, %s проблем, %s инфо\n' "$ok" "$warn" "$fail" "$info"
+    printf '\n%s\n' "$(tf audit_total "$ok" "$warn" "$fail" "$info")"
     if [ "$fail" -gt 0 ]; then
         return 1
     fi
@@ -451,21 +453,21 @@ print_status() {
     ver=""
     [ -r "$VERSION_FILE" ] && ver=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null || true)
     [ -n "$ver" ] || ver="?"
-    printf '%s kOS — центр безопасности%s\n' "$B" "$N"
+    printf '%s %s%s\n' "$B" "$(t title)" "$N"
     printf '  Версия: %s\n' "$ver"
     if [ -f "$BUILD_FILE" ]; then
         build=$(tr -d '\r\n' < "$BUILD_FILE" 2>/dev/null || true)
         [ -n "$build" ] && printf '  Сборка: %s\n' "$build"
     fi
 
-    printf '\n%s── Фаервол ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_firewall)" "$N"
     if [ -x "$FIREWALL_BIN" ]; then
         "$FIREWALL_BIN" status 2>&1 | sed 's/^/  /'
     else
         printf '  kos-firewall не найден (%s)\n' "$FIREWALL_BIN"
     fi
 
-    printf '\n%s── Ядро и сеть (sysctl) ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_sysctl)" "$N"
     if [ ! -f "$SYSCTL_CONF" ]; then
         printf '  Конфиг не найден: %s\n' "$SYSCTL_CONF"
     elif [ ! -d "$PROC_SYS" ]; then
@@ -485,7 +487,7 @@ print_status() {
         [ "$SYS_BAD" -gt 0 ] && printf '  Не совпадает:%s\n' "$SYS_BADLIST"
     fi
 
-    printf '\n%s── Права и монтирования ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_rights)" "$N"
     popts=$(mount_opts "$PERSIST_DIR" 2>/dev/null || true)
     if [ -n "$popts" ]; then
         printf '  %-28s смонтирован (%s)\n' "$PERSIST_DIR" "$popts"
@@ -511,7 +513,7 @@ print_status() {
     sopts=$(mount_opts /dev/shm 2>/dev/null || true)
     [ -n "$sopts" ] && printf '  %-28s %s\n' "/dev/shm" "$sopts"
 
-    printf '\n%s── Браузер kOSb ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_browser)" "$N"
     bmode=$(path_mode "$BROWSER_PROFILE" 2>/dev/null || true)
     if [ -n "$bmode" ]; then
         printf '  Профиль: %s (права %s)\n' "$BROWSER_PROFILE" "$bmode"
@@ -528,14 +530,14 @@ print_status() {
         printf '  kos-browser не найден (%s)\n' "$BROWSER_BIN"
     fi
 
-    printf '\n%s── Блокировка и пароль ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_lock)" "$N"
     if [ -x "$LOCK_BIN" ]; then
         "$LOCK_BIN" status 2>&1 | sed 's/^/  /'
     else
         printf '  kos-lock не найден (%s)\n' "$LOCK_BIN"
     fi
 
-    printf '\n%s── Аудит ──%s\n' "$C" "$N"
+    printf '\n%s%s%s\n' "$C" "$(t sec_audit)" "$N"
     audit_collect 2>/dev/null || true
     if [ -n "$AUDIT_FILE" ] && [ -f "$AUDIT_FILE" ]; then
         ok=0
@@ -605,26 +607,26 @@ interactive_menu() {
         ver=""
         [ -r "$VERSION_FILE" ] && ver=$(tr -d '\r\n' < "$VERSION_FILE" 2>/dev/null || true)
         [ -n "$ver" ] || ver="?"
-        fw_state="не активен"
+        fw_state=$(t fw_off)
         if [ -x "$FIREWALL_BIN" ] && "$FIREWALL_BIN" active >/dev/null 2>&1; then
-            fw_state="активен"
+            fw_state=$(t fw_on)
         fi
-        lock_state="не задан"
+        lock_state=$(t lock_off)
         if [ -x "$LOCK_BIN" ] && "$LOCK_BIN" status 2>/dev/null | grep -q 'Пароль блокировки: задан'; then
-            lock_state="задан"
+            lock_state=$(t lock_on)
         fi
-        printf '%s kOS — центр безопасности%s\n\n' "$B" "$N"
-        printf '  Версия: %s\n' "$ver"
-        printf '  Фаервол: %s   Пароль блокировки: %s\n\n' "$fw_state" "$lock_state"
-        printf '  1) Статус защиты\n'
-        printf '  2) Аудит и проверка\n'
-        printf '  3) Фаервол (вкл/выкл)\n'
-        printf '  4) Пароль блокировки (задать/сменить)\n'
-        printf '  5) Заблокировать экран\n'
-        printf '  6) Рекомендации\n'
-        printf '  7) Применить sysctl заново\n'
-        printf '  0) Выход\n\n'
-        printf 'Выбор: '
+        printf '%s %s%s\n\n' "$B" "$(t title)" "$N"
+        printf '  %s\n' "$(tf version "$ver")"
+        printf '  %s\n\n' "$(tf fw_state "$fw_state" "$lock_state")"
+        printf '  %s\n' "$(t m_status)"
+        printf '  %s\n' "$(t m_audit)"
+        printf '  %s\n' "$(t m_firewall)"
+        printf '  %s\n' "$(t m_lock)"
+        printf '  %s\n' "$(t m_screenlock)"
+        printf '  %s\n' "$(t m_recs)"
+        printf '  %s\n' "$(t m_sysctl)"
+        printf '  %s\n\n' "$(t m_exit)"
+        printf '%s' "$(t choose)"
         IFS= read -r choice || choice="0"
         case "$choice" in
             1)

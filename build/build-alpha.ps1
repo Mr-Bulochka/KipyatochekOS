@@ -2,14 +2,15 @@
 # Base rootfs + real Alpine userland (Sway, Chromium, foot, mesa) in one initramfs.
 param(
     [switch]$Beta,
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$Label = ""
 )
 $ErrorActionPreference = "Stop"
 $me = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $me
 $out = Join-Path $me 'out'
 $stage = Join-Path $out 'rootfs'
-$label = if ($Beta) { 'beta' } else { 'alpha' }
+$label = if ($Beta) { if ($Label) { $Label } else { 'beta' } } else { 'alpha' }
 if (-not $Version) {
     if ($Beta) {
         $versionFile = Join-Path $root 'VERSION'
@@ -33,6 +34,8 @@ if ($LASTEXITCODE -ne 0) { throw "apkfetch failed" }
 Write-Host "[kOS] wallpaper + theme assets..." -ForegroundColor Cyan
 python (Join-Path $me 'gen_wallpaper.py') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "gen_wallpaper failed" }
+python (Join-Path $me 'gen_newyear.py') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "gen_newyear failed" }
 python (Join-Path $me 'gen_pixel_icons.py') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "gen_pixel_icons failed" }
 python (Join-Path $me 'gen_pixel_font.py') | Out-Null
@@ -83,14 +86,14 @@ if ($LASTEXITCODE -ne 0) { throw "mkcpio failed" }
 
 Write-Host ""
 if ($Beta) {
-    Get-ChildItem $out -Filter 'kOS-beta-*.cpio.gz' | Select-Object Name, Length | Format-Table
+    Get-ChildItem $out -Filter "kOS-$label-*.cpio.gz" | Select-Object Name, Length | Format-Table
     $hash = (Get-FileHash -Algorithm SHA256 -Path $image).Hash.ToLowerInvariant()
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText((Join-Path $out 'kOS-beta.sha256'), "$hash  kOS-beta-initramfs.cpio.gz`n", $utf8NoBom)
-    [IO.File]::WriteAllText((Join-Path $out 'kOS-beta.version'), "$Version`n", $utf8NoBom)
-    Write-Host "[kOS] beta version: $Version"
-    Write-Host "[kOS] beta sha256: $hash"
-    Write-Host "[kOS] beta ready. Run: .\run-kos.ps1 -Initrd out\kOS-beta-initramfs.cpio.gz" -ForegroundColor Green
+    [IO.File]::WriteAllText((Join-Path $out "kOS-$label.sha256"), "$hash  kOS-$label-initramfs.cpio.gz`n", $utf8NoBom)
+    [IO.File]::WriteAllText((Join-Path $out "kOS-$label.version"), "$Version`n", $utf8NoBom)
+    Write-Host "[kOS] $label version: $Version"
+    Write-Host "[kOS] $label sha256: $hash"
+    Write-Host "[kOS] $label ready. Run: .\run-kos.ps1 -Initrd out\kOS-$label-initramfs.cpio.gz" -ForegroundColor Green
 } else {
     Get-ChildItem $out -Filter 'kOS-*.cpio.gz' | Select-Object Name, Length | Format-Table
     Write-Host "[kOS] alpha ready. Run: .\run-kos.ps1 -Initrd out\kOS-alpha-initramfs.cpio.gz" -ForegroundColor Green

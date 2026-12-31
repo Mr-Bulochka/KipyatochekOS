@@ -13,8 +13,15 @@
     "custom/dock-power"
   ],
   "modules-right": [
+    "custom/festive-dock",
     "custom/card"
   ],
+  "custom/festive-dock": {
+    "exec": "/usr/bin/kos-festive star",
+    "interval": 20,
+    "format": "{}",
+    "tooltip": false
+  },
   "custom/dock-term": {
     "format": "",
     "tooltip": "Терминал",

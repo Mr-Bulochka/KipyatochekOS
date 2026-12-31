@@ -500,6 +500,19 @@ compute_all() {
 
     WALLPAPER="$WALLPAPER_DIR/wallpaper-$(printf '%02d' "$WALL_HOUR").png"
     [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
+    # Праздничный режим (kos-festive on): новогодние обои по дню/ночи;
+    # если готов спрайт dash, впечатанный в обои под текущее разрешение — берём его.
+    if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
+        if [ "$NIGHT" -ge 500 ]; then
+            _fy_wall="$WALLPAPER_DIR/kos-newyear-night.png"
+            _fy_comp="/run/kos/kos-newyear-wallpaper-night.png"
+        else
+            _fy_wall="$WALLPAPER_DIR/kos-newyear-day.png"
+            _fy_comp="/run/kos/kos-newyear-wallpaper-day.png"
+        fi
+        [ -f "$_fy_comp" ] && _fy_wall="$_fy_comp"
+        [ -f "$_fy_wall" ] && WALLPAPER="$_fy_wall"
+    fi
 
     # Подпись палитры: не включает час и обои, чтобы днём не перезагружать
     # Waybar/Sway каждый час. Обои сравниваются отдельно.
@@ -617,6 +630,20 @@ render_waybar() {
     [ -d "$WAYBAR_TEMPLATES" ] || return 1
     mkdir -p "$WAYBAR_DIR" 2>/dev/null || return 1
     rc=0
+    FESTIVE_CSS=""
+    if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1 && [ -r /usr/share/kos/festive/garland.png ]; then
+        FESTIVE_CSS='background-image: url("/usr/share/kos/festive/garland.png"); background-repeat: repeat-x; background-position: left bottom;'
+    fi
+    WB_T_HOME="Дом"; WB_T_TERM="Терминал"; WB_T_FILES="Файлы"; WB_T_WEB="Браузер"
+    WB_T_SETTINGS="Настройки"; WB_T_TRASH="Корзина"; WB_T_POWER="Выход"
+    WB_T_VOLUME="Звук"; WB_T_CARD="Всё ещё кипяток."
+    if [ -r /usr/bin/kos-lang-env ]; then
+        KOS_I18N_DOMAIN=waybar
+        . /usr/bin/kos-lang-env
+        WB_T_HOME=$(t home); WB_T_TERM=$(t term); WB_T_FILES=$(t files)
+        WB_T_WEB=$(t web); WB_T_SETTINGS=$(t settings); WB_T_TRASH=$(t trash)
+        WB_T_POWER=$(t power); WB_T_VOLUME=$(t volume); WB_T_CARD=$(t card)
+    fi
     for name in config style.css bottom.json bottom.css sidebar.json sidebar.css; do
         src="$WAYBAR_TEMPLATES/$name"
         [ -f "$src" ] || continue
@@ -635,6 +662,16 @@ render_waybar() {
             -e "s|@MUTED@|$MUTED|g" \
             -e "s|@DIM@|$DIM|g" \
             -e "s|@URGENT@|$URGENT|g" \
+            -e "s|@FESTIVE_GARLAND@|$FESTIVE_CSS|g" \
+            -e "s|@T_HOME@|$WB_T_HOME|g" \
+            -e "s|@T_TERM@|$WB_T_TERM|g" \
+            -e "s|@T_FILES@|$WB_T_FILES|g" \
+            -e "s|@T_WEB@|$WB_T_WEB|g" \
+            -e "s|@T_SETTINGS@|$WB_T_SETTINGS|g" \
+            -e "s|@T_TRASH@|$WB_T_TRASH|g" \
+            -e "s|@T_POWER@|$WB_T_POWER|g" \
+            -e "s|@T_VOLUME@|$WB_T_VOLUME|g" \
+            -e "s|@T_CARD@|$WB_T_CARD|g" \
             "$src" > "$tmp"; then
             if ! mv "$tmp" "$WAYBAR_DIR/$name"; then
                 rm -f "$tmp"

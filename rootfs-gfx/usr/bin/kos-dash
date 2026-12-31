@@ -20,8 +20,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# Праздничный режим: вместо терминального виджета рисует kos-newyear-art dash
+# (PNG-спрайт ёлки и подписи поверх обоев). Этот процесс просто закрывается.
+if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
+    exit 0
+fi
+
 # Цвета берём из /run/kos/theme.env (см. kos-theme-env), чтобы чашка, имя и
 # подпись «Кипяточек» менялись вместе со всей системой.
+KOS_I18N_DOMAIN=dash
 . /usr/bin/kos-theme-env
 ITAL=$(printf '\033[3m')
 RST=$(printf '\033[0m')
@@ -101,14 +108,19 @@ while :; do
     center_line "KipyatochekOS" 13 "$cols"
     printf '%s\n' "$RST"
 
+    if [ "$KOS_LANG" = "en" ]; then
+        _w1=22; _w2=16; _wa=13
+    else
+        _w1=23; _w2=17; _wa=11
+    fi
     printf '%s' "$MUTE"
-    center_line "- маленький дистрибутив" 23 "$cols"
-    center_line "для больших дел -" 17 "$cols"
+    center_line "$(t tagline1)" "$_w1" "$cols"
+    center_line "$(t tagline2)" "$_w2" "$cols"
     printf '%s\n' "$RST"
 
     # Подпись автора цитаты — акцентным терракотовым цветом.
     printf '%s' "$ACC"
-    center_line "— Кипяточек" 11 "$cols"
+    center_line "$(t author)" "$_wa" "$cols"
     printf '%s\n' "$RST"
 
     printf '\033[?2026l'

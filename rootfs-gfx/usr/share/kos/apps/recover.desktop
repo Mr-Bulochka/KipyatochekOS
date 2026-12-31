@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Спасение
+Name[ru]=Спасение
+Name[en]=Recovery
 Exec=/usr/bin/kos-term -e /usr/bin/kos-recover
 Icon=install
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=6:sys

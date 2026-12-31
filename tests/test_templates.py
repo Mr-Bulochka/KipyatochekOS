@@ -11,7 +11,7 @@ from pathlib import Path
 import common
 
 APP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(?:\[(?:ru|en)\])?$")
 WORKSPACE_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 TOKEN_RE = re.compile(r"@[A-Z][A-Z0-9_]*@")
 HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
@@ -27,6 +27,7 @@ DOCK_MODULES = [
     "custom/dock-power",
 ]
 SIDEBAR_MODULES = [
+    "custom/festive-side",
     "custom/side-home",
     "custom/side-term",
     "custom/side-files",
@@ -76,6 +77,18 @@ def binary_exists(name: str) -> bool:
         if (common.ROOT / rootfs / "usr" / "bin" / name).is_file():
             return True
     return False
+
+
+def load_waybar_translations() -> dict[str, str]:
+    path = common.ROOT / "rootfs-gfx" / "usr" / "share" / "kos" / "i18n" / "waybar.tsv"
+    translations: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            translations[parts[0]] = parts[1]
+    return translations
 
 
 def load_json(path: Path) -> dict:
@@ -165,11 +178,12 @@ class TestWaybarTemplates(unittest.TestCase):
         self.assertEqual(bottom.get("margin-bottom"), 16)
         self.assertEqual(bottom.get("modules-left"), [])
         self.assertEqual(bottom.get("modules-center"), DOCK_MODULES)
-        self.assertEqual(bottom.get("modules-right"), ["custom/card"])
+        self.assertEqual(bottom.get("modules-right"), ["custom/festive-dock", "custom/card"])
         card = bottom["custom/card"]
         self.assertIn("kOS", card["format"])
-        self.assertIn("Всё ещё кипяток.", card["format"])
+        self.assertIn("@T_CARD@", card["format"])
         self.assertEqual(card["on-click"], 'swaymsg workspace "1:home"')
+        self.assertEqual(load_waybar_translations().get("card"), "Всё ещё кипяток.")
 
         sidebar = load_json(common.TEMPLATES_DIR / "sidebar.json")
         self.assertEqual(sidebar.get("position"), "left")
@@ -285,7 +299,10 @@ class TestWaybarTemplates(unittest.TestCase):
                     TOKEN_RE.search(installed_text),
                     f"{name}: нераскрытый @ТОКЕН@ в установленной копии",
                 )
-                expected = TOKEN_RE.sub("#COLOR#", template_text)
+                expected = template_text.replace("@FESTIVE_GARLAND@", "")
+                for key, value in load_waybar_translations().items():
+                    expected = expected.replace("@T_%s@" % key.upper(), value)
+                expected = TOKEN_RE.sub("#COLOR#", expected)
                 actual = HEX_COLOR_RE.sub("#COLOR#", installed_text)
                 self.assertEqual(actual, expected, f"{name}: установленная копия не соответствует шаблону")
                 if name.endswith(".json"):
@@ -301,9 +318,11 @@ class TestWaybarTemplates(unittest.TestCase):
             "kos-clock",
             "kos-doom",
             "kos-doom-side",
+            "kos-festive",
             "kos-files-gui",
             "kos-ip",
             "kos-power",
+            "kos-salute",
             "kos-settings",
             "kos-side-solitaire",
             "kos-solitaire",

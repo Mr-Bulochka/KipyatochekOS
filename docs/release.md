@@ -12,8 +12,12 @@
 приложения и терминальные игры (`kos-notes`, `kos-calc`, `kos-todo`,
 `kos-timer`, `kos-screenshot`, `kos-mines`, `kos-2048`, `kos-sudoku`),
 справки `/usr/share/kos/{apps-help,games,tools,pentest}/`, пакеты
-пентеста из `build/apkfetch.py`, собственный APK-репозиторий
-`/usr/share/kos/repo` (собирает `build/kos_repo.py`), утилиты
+пентеста из `build/apkfetch.py`, собственный локальный APK-репозиторий
+`/usr/share/kos/repo` (собирает `build/kos_repo.py`; `apk update` и
+`apk add --no-network kos-meta` работают без сети), новогодний режим
+(`kos-festive`, `kos-festive-auto`, `kos-salute`, `kos-newyear-art` и
+спрайты `/usr/share/kos/festive/`), двуязычный интерфейс (`kos-lang`,
+`kos-lang-env`, словари `/usr/share/kos/i18n/*.tsv`), утилиты
 `kos-store`, `kos-update`, `kos-backup`, `kos-recover`, `kos-welcome`,
 `kos-files-gui`, `kos-installer-gui`, `kos-screenlock`, `kos-users`,
 `kos-accessibility`, а также лицензии (`LICENSE`, `THIRD_PARTY_NOTICES.md`,
@@ -28,12 +32,19 @@
   параметром `-Version`.
 - Метка бета-сборки — `beta`; она задаёт имена артефактов:
   `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`.
-- Тег GitHub по умолчанию — `v<версия>` (`v0.2.0-beta`).
+- С флагом `-Newyear` метка — `newyear`, имена артефактов —
+  `kOS-newyear-initramfs.cpio.gz`, `kOS-newyear.iso`, `kOS-newyear-vmlinuz`,
+  `kOS-newyear.sha256`, `kOS-newyear.version`, `kOS-newyear-build.txt`.
+- Тег GitHub по умолчанию — `v<версия>` (`v0.2.0-beta`); для новогоднего
+  издания тег можно переопределить параметром `-Tag`.
 - В образ записываются `/etc/kos/version`, `/etc/kos/build` и
   `/etc/kos/packages` (версия, метка, тег, время сборки, коммит, число пакетов).
-- Рядом с образом создаются `kOS-beta.sha256` и `kOS-beta.version`, а также
-  `kOS-beta-build.txt` с метаданными сборки.
-- Метка тома ISO формируется из метки и версии и обрезается до 16 символов (`KOS_BETA_0_2_0`), чтобы поместиться в Joliet.
+  В новогоднем издании в образ также попадает `/etc/kos/festive.conf` с
+  `enabled=1`.
+- Рядом с образом создаются `kOS-beta.sha256` и `kOS-beta.version` (или
+  `kOS-newyear.*`), а также `kOS-beta-build.txt` (или
+  `kOS-newyear-build.txt`) с метаданными сборки.
+- Метка тома ISO формируется из метки и версии, недопустимые символы заменяются на `_`, и обрезается до 16 символов (для 0.2.0-beta: `KOS_BETA_0_2_0_B` у беты и `KOS_NEWYEAR_0_2_` у `-Newyear`), чтобы поместиться в Joliet.
 
 ## Сборка бета-образа
 
@@ -48,17 +59,24 @@ powershell -ExecutionPolicy Bypass -File build\build-beta.ps1
 
 Что делает `build-beta.ps1`:
 
-1. Вызывает `build/build-alpha.ps1 -Beta -Version <версия>`: базовый слой,
-   пакеты Alpine, генераторы (`gen_third_party.py` обновляет
-   `THIRD_PARTY_NOTICES.md`, копирует лицензии и `licenses/` в
-   `/usr/share/doc/kos/`), сборку APK-репозитория (`kos_repo.py`),
-   `kOS-beta-initramfs.cpio.gz`, запись версии и метаданных в образ
+1. Вызывает `build/build-alpha.ps1 -Beta -Version <версия>` (для `-Newyear` —
+   с `-Label newyear`): базовый слой, пакеты Alpine, генераторы
+   (`gen_third_party.py` обновляет `THIRD_PARTY_NOTICES.md`, копирует
+   лицензии и `licenses/` в `/usr/share/doc/kos/`; `gen_newyear.py` рисует
+   спрайты и новогодние обои), сборку APK-репозитория (`kos_repo.py`),
+   `kOS-<label>-initramfs.cpio.gz`, запись версии и метаданных в образ
    (`/etc/kos/version`, `/etc/kos/build`).
-2. Собирает `build/out/kOS-beta.iso` через `mkiso.py` (BIOS + UEFI, метка
+2. Собирает `build/out/kOS-<label>.iso` через `mkiso.py` (BIOS + UEFI, метка
    тома из версии и метки).
-3. Копирует ядро в `build/out/kOS-beta-vmlinuz`.
-4. Перезаписывает `kOS-beta.sha256` и `kOS-beta.version` с LF-переводами строк.
-5. Пишет `kOS-beta-build.txt` и `SHA256SUMS` с LF-переводами строк.
+3. Копирует ядро в `build/out/kOS-<label>-vmlinuz`.
+4. Перезаписывает `kOS-<label>.sha256` и `kOS-<label>.version` с LF-переводами
+   строк.
+5. Пишет `kOS-<label>-build.txt` и `SHA256SUMS` с LF-переводами строк.
+
+С `-Newyear` перед сборкой в `rootfs-gfx/etc/kos/festive.conf` пишется
+`enabled=1`, а после сборки (в `finally`) файл удаляется из дерева; в образе
+остаётся `/etc/kos/festive.conf`, поэтому праздничный режим включён по
+умолчанию (подробнее — `docs/newyear.md`).
 
 Параметры `build-beta.ps1`:
 
@@ -66,6 +84,7 @@ powershell -ExecutionPolicy Bypass -File build\build-beta.ps1
 |----------|------------|
 | `-Version 0.2.0-beta` | переопределить версию из `VERSION` |
 | `-Tag v0.2.0-beta` | тег для метаданных и релиза |
+| `-Newyear` | собрать новогоднее издание (`kOS-newyear.*`, `festive.conf` с `enabled=1`) |
 | `-SkipIso` | не собирать ISO |
 | `-SkipChecksums` | не создавать `build.txt` и `SHA256SUMS` |
 | `-ManifestOnly` | только метаданные и `SHA256SUMS` по готовым артефактам |
@@ -89,8 +108,12 @@ build\run-kos.ps1 -Initrd out\kOS-beta-initramfs.cpio.gz
 ## Проверка SHA256SUMS
 
 `SHA256SUMS` записывается в формате `sha256sum` (LF, `<hash>  <file>`) и
-покрывает `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
-`kOS-beta.sha256`, `kOS-beta.version` и `kOS-beta-build.txt`.
+покрывает файлы той метки, с которой запускался `build-beta.ps1`:
+`kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
+`kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` (или
+`kOS-newyear-*` при `-Newyear`). При сборке обоих изданий подряд
+`SHA256SUMS` соответствует последней сборке — проверяйте и подписывайте его
+сразу после нужной сборки.
 
 ```powershell
 python build\mkrelease.py verify --dir build\out
@@ -118,8 +141,9 @@ sha256sum -c SHA256SUMS
   в логи и командную строку.
 
 Подписать текущие артефакты (`SHA256SUMS`, а также `kOS-beta.iso`,
-`kOS-beta-initramfs.cpio.gz`, `kOS-beta-vmlinuz`, `kOS-beta.sha256`, если они
-есть) и проверить подписи:
+`kOS-beta-initramfs.cpio.gz`, `kOS-beta-vmlinuz`, `kOS-beta.sha256`,
+`kOS-newyear.iso`, `kOS-newyear-initramfs.cpio.gz`, `kOS-newyear-vmlinuz`,
+`kOS-newyear.sha256`, если они есть) и проверить подписи:
 
 ```bash
 python build/sign-release.py
@@ -175,7 +199,10 @@ sha256sum -c SHA256SUMS
 `kOS-beta-vmlinuz`, `kOS-beta.sha256`, `kOS-beta.version`,
 `kOS-beta-build.txt`, а также подписи `SHA256SUMS.asc`, `kOS-beta.iso.asc`,
 `kOS-beta-initramfs.cpio.gz.asc`, `kOS-beta-vmlinuz.asc`,
-`kOS-beta.sha256.asc` и публичный ключ `kos-release.asc`.
+`kOS-beta.sha256.asc` и публичный ключ `kos-release.asc`. Для новогоднего
+издания скрипт понимает `-Label newyear` (заметки `kOS-newyear-*`) и `-Tag`;
+вложения при этом берутся из `SHA256SUMS` текущей сборки (`kOS-newyear.*` и
+их подписи `.asc`).
 
 Вручную через веб-интерфейс GitHub: Releases → Draft a new release → выбрать
 тег `v0.2.0-beta` → отметить «This is a pre-release» → прикрепить файлы из
@@ -212,12 +239,19 @@ python build\mkrelease.py check docs\release.md
   шаблоны Waybar, генератор обоев с пиксельным светилом, реестр приложений,
   `kos-shortcuts`, kOSb и гигиена репозитория), а также
   `python rust/test_build_scripts.py` и `python kosb/test_extension.py`.
-- Собрать образ и ISO: `powershell -ExecutionPolicy Bypass -File build\build-beta.ps1`.
+- Собрать образ и ISO: `powershell -ExecutionPolicy Bypass -File build\build-beta.ps1`
+  (для новогоднего издания — с `-Newyear`).
 - Загрузить ISO в QEMU (BIOS и UEFI):
   `powershell -ExecutionPolicy Bypass -File build\iso-test.ps1 -Iso build\out\kOS-beta.iso`
-  и с параметром `-Uefi`.
+  и с параметром `-Uefi` (для новогоднего издания — `kOS-newyear.iso`).
 - Проверить установку на диск:
   `python build\install-test.py --iso build\out\kOS-beta.iso --stage all`.
+- Проверить в гостевой системе локальный APK-репозиторий без сети:
+  `apk update` (должен появиться `kOS 0.2.0-r0 x86_64 [/usr/share/kos/repo]`)
+  и `apk add --no-network kos-meta`.
+- Проверить новогодний режим и языки: `kos-festive status`,
+  `kos-festive on`/`off`, `kos-festive-auto --check`, `kos-lang get`,
+  `kos-lang set en`/`ru`; в `kOS-newyear.iso` режим должен быть включён сразу.
 - Проверить контрольные суммы: `python build\mkrelease.py verify --dir build\out`.
 - Подписать и проверить подписи: `python build\sign-release.py` и
   `python build\sign-release.py --verify-only`.

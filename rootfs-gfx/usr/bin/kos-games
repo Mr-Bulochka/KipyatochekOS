@@ -10,6 +10,7 @@
 export TERM=xterm-256color
 printf '\033[?25l'
 . /usr/bin/kos-icons
+KOS_I18N_DOMAIN=games
 . /usr/bin/kos-theme-env
 
 snake_log=""
@@ -75,24 +76,24 @@ while :; do
 
     printf '\033[48;2;%sm\033[?2026h\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
 
-    center "$ACC kOS $RST $MUTE· игры$RST" 10 "$cols"
+    center "$ACC $(t title)$RST" 10 "$cols"
     printf '\n'
 
-    item "$I_GAME" "kOS Snake  " "1"
-    item "$I_TERM" "Nethack    " "2"
-    item "$I_GAME" "Сапёр      " "3"
-    item "$I_GAME" "2048       " "4"
-    item "$I_GAME" "Судоку     " "5"
+    item "$I_GAME" "$(t snake)" "1"
+    item "$I_TERM" "$(t nethack)" "2"
+    item "$I_GAME" "$(t mines)" "3"
+    item "$I_GAME" "$(t c2048)" "4"
+    item "$I_GAME" "$(t sudoku)" "5"
     sol=$(cat /run/kos/solitaire 2>/dev/null || cat /persist/solitaire 2>/dev/null || echo off)
-    [ "$sol" = "on" ] && item "$I_GAME" "Косынка    " "6"
+    [ "$sol" = "on" ] && item "$I_GAME" "$(t solitaire)" "6"
     if /usr/bin/kos-doom-enabled 2>/dev/null; then
-        item "$I_GAME" "Doom       " "7"
+        item "$I_GAME" "$(t doom)" "7"
     fi
 
     printf '\n'
-    printf '  %s%s%s %sзакрыть%s   %s·%s   %s%s%s %s1–7%s %sзапуск%s\n' \
-        "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$RST" "$DIM" "$RST" \
-        "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$RST"
+    printf '  %s%s%s %s%s%s   %s·%s   %s%s%s %s1–7%s %s%s%s\n' \
+        "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_close)" "$RST" "$DIM" "$RST" \
+        "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$(t hint_run)" "$RST"
     printf '\n'
     center_last "$DIM KipyatochekOS $RST" 13 "$cols"
 

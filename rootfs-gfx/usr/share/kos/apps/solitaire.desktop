@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Косынка
+Name[ru]=Косынка
+Name[en]=Solitaire
 Exec=/usr/bin/kos-solitaire
 Icon=solitaire
 Category=Игры
+Category[ru]=Игры
+Category[en]=Games
 Requires=solitaire

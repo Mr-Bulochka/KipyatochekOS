@@ -1,0 +1,121 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — язык интерфейса (ru|en)
+# ==============================================================================
+# Использование:
+#   kos-lang get              текущий язык (ru или en)
+#   kos-lang set ru|en        переключить язык и применить его к рабочему столу
+#   kos-lang toggle           ru <-> en
+#   kos-lang list             доступные языки
+#   kos-lang conf             путь к файлу настройки
+#
+# Файлы: /persist/kos-lang.conf (постоянно) и /run/kos/kos-lang.conf (сессия).
+# По умолчанию — ru. Пути можно переопределить KOS_PERSIST_DIR / KOS_RUN_DIR.
+# ==============================================================================
+
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+RUN_CONF="$RUN_DIR/kos-lang.conf"
+PERSIST_CONF="$PERSIST_DIR/kos-lang.conf"
+
+valid_lang() {
+    case "$1" in
+        ru|en) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+lang_from_file() {
+    _lf="$1"
+    [ -r "$_lf" ] || return 1
+    _lv=$(sed -n 's/^[[:space:]]*KOS_LANG=[[:space:]]*//p' "$_lf" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    [ -n "$_lv" ] || _lv=$(sed -n 's/^[[:space:]]*//;s/[[:space:]]*$//p' "$_lf" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    valid_lang "$_lv" || return 1
+    printf '%s' "$_lv"
+    return 0
+}
+
+current_lang() {
+    if _c=$(lang_from_file "$PERSIST_CONF"); then
+        printf '%s' "$_c"; return 0
+    fi
+    if _c=$(lang_from_file "$RUN_CONF"); then
+        printf '%s' "$_c"; return 0
+    fi
+    if [ -n "${KOS_LANG:-}" ] && valid_lang "$KOS_LANG"; then
+        printf '%s' "$KOS_LANG"; return 0
+    fi
+    printf 'ru'
+}
+
+write_conf() {
+    _wf="$1"; _wv="$2"
+    _wdir=${_wf%/*}
+    [ -d "$_wdir" ] || mkdir -p "$_wdir" 2>/dev/null || return 1
+    _wtmp="$_wf.tmp.$$"
+    printf 'KOS_LANG=%s\n' "$_wv" > "$_wtmp" 2>/dev/null || { rm -f "$_wtmp"; return 1; }
+    mv "$_wtmp" "$_wf" 2>/dev/null || { rm -f "$_wtmp"; return 1; }
+    return 0
+}
+
+notify_desktop() {
+    case "${KOS_LANG_NO_APPLY:-0}" in 1|yes|true) return 0 ;; esac
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    [ -x /usr/bin/kos-daynight ] || return 0
+    ( /usr/bin/kos-daynight apply >/dev/null 2>&1 ) &
+    return 0
+}
+
+do_set() {
+    _l="$1"
+    if ! valid_lang "$_l"; then
+        echo "kos-lang: язык должен быть ru или en (получено '$1')" >&2
+        return 2
+    fi
+    persist_ok=0
+    if write_conf "$PERSIST_CONF" "$_l"; then
+        persist_ok=1
+    fi
+    write_conf "$RUN_CONF" "$_l" || {
+        echo "kos-lang: не удалось сохранить язык ($RUN_CONF)" >&2
+        [ "$persist_ok" = "1" ] || return 1
+    }
+    KOS_LANG=$_l
+    export KOS_LANG
+    notify_desktop
+    if [ "$persist_ok" = "1" ]; then
+        echo "Язык: $_l"
+    else
+        echo "Язык: $_l (до перезагрузки — /persist недоступен)"
+    fi
+    return 0
+}
+
+case "${1:-get}" in
+    get)
+        current_lang; printf '\n'
+        ;;
+    set)
+        do_set "${2:-}" || exit $?
+        ;;
+    toggle)
+        _cur=$(current_lang)
+        if [ "$_cur" = "en" ]; then _next=ru; else _next=en; fi
+        do_set "$_next" || exit $?
+        ;;
+    list)
+        echo "ru — Русский"
+        echo "en — English"
+        ;;
+    conf)
+        if [ -r "$PERSIST_CONF" ]; then echo "$PERSIST_CONF"; else echo "$RUN_CONF"; fi
+        ;;
+    -h|--help|help)
+        echo "kos-lang — язык интерфейса kOS"
+        echo "  kos-lang get | set ru|en | toggle | list | conf"
+        ;;
+    *)
+        echo "kos-lang: неизвестная команда '$1'" >&2
+        exit 2
+        ;;
+esac

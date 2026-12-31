@@ -328,6 +328,40 @@ fn requires_ok(req: &str) -> bool {
     }
 }
 
+
+fn kos_lang() -> String {
+    for p in ["/persist/kos-lang.conf", "/run/kos/kos-lang.conf"] {
+        if let Ok(t) = fs::read_to_string(p) {
+            for line in t.lines() {
+                if let Some(v) = line.trim().strip_prefix("KOS_LANG=") {
+                    let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if v == "en" || v == "ru" {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("KOS_LANG") {
+        if v == "en" || v == "ru" {
+            return v;
+        }
+    }
+    String::from("ru")
+}
+
+fn app_name(text: &str, id: &str) -> String {
+    let key = format!("Name[{}]", kos_lang());
+    let mut name = app_field(text, &key);
+    if name.is_empty() {
+        name = app_field(text, "Name");
+    }
+    if name.is_empty() {
+        name = id.to_string();
+    }
+    name
+}
+
 fn load_apps() -> Vec<App> {
     let mut apps = Vec::new();
     if let Ok(rd) = fs::read_dir(APPS_DIR) {
@@ -356,10 +390,7 @@ fn load_apps() -> Vec<App> {
             if !req.is_empty() && !requires_ok(&req) {
                 continue;
             }
-            let mut name = app_field(&text, "Name");
-            if name.is_empty() {
-                name = id.clone();
-            }
+            let name = app_name(&text, &id);
             let mut icon = app_field(&text, "Icon");
             if icon.is_empty() {
                 icon = "app".to_string();

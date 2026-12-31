@@ -1,0 +1,19 @@
+new_password	Новый пароль блокировки: 	New lock password: 
+repeat_password	Повтори пароль: 	Repeat password: 
+mismatch	Пароли не совпадают.	Passwords do not match.
+too_short	Слишком короткий пароль: минимум %s символов.	Password too short: at least %s characters.
+saved	Пароль блокировки сохранён: %s (права 600)	Lock password saved: %s (mode 600)
+saved_live	Внимание: /persist не смонтирован — пароль действует до перезагрузки.	Warning: /persist is not mounted — password valid until reboot.
+removed	Пароль блокировки удалён: %s	Lock password removed: %s
+not_set	Пароль блокировки не задан.	Lock password is not set.
+locked_now	Экран сейчас заблокирован (pid %s) — сначала разблокируй его.	Screen is locked now (pid %s) — unlock it first.
+password_set	Пароль блокировки: задан	Lock password: set
+password_unset	Пароль блокировки: не задан	Lock password: not set
+screen_locked	Экран: заблокирован	Screen: locked
+screen_unlocked	Экран: разблокирован	Screen: unlocked
+wrong_password	Неверный пароль.	Wrong password.
+lock_title	Экран заблокирован	kOS lock screen
+unlock_hint	Введите пароль для разблокировки	Enter password to unlock
+session_title	Экран блокировки kOS	kOS lock screen
+prompt	Пароль: 	Password: 
+lock_box	              kOS — экран заблокирован                      	              kOS — screen locked                           

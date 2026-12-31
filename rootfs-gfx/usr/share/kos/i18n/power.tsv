@@ -1,0 +1,14 @@
+title	kOS — питание	kOS — power
+lock	Заблокировать экран 	Lock screen          
+console	Выйти в консоль      	Log out to console   
+reboot	Перезагрузить        	Reboot               
+poweroff	Выключить            	Shut down            
+cancel	Отмена               	Cancel               
+nopass	Пароль блокировки не задан:	Lock password is not set:
+nopass_hint	 kos-lock set-password	 kos-lock set-password
+exit_prompt	Выйти из kOS в консоль?	Exit kOS to console?
+exit_yes	Да, выйти	Yes, exit
+reboot_prompt	Перезагрузить компьютер?	Reboot the computer?
+reboot_yes	Да, перезагрузить	Yes, reboot
+poweroff_prompt	Выключить компьютер?	Power off the computer?
+poweroff_yes	Да, выключить	Yes, power off

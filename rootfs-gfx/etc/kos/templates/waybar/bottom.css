@@ -47,6 +47,14 @@ window#waybar {
     border-color: @ACCENT@;
 }
 
+/* Звёздочка праздничного режима слева от карточки дока. */
+#custom-festive-dock {
+    color: @ACCENT@;
+    padding: 0 8px;
+    margin: 6px 6px 6px 0;
+    font-size: 14px;
+}
+
 #custom-card {
     color: @MUTED@;
     background: @PANEL@;

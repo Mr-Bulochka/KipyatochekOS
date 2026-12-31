@@ -26,6 +26,10 @@ OPTIONAL_SIGN = [
     "kOS-beta-initramfs.cpio.gz",
     "kOS-beta-vmlinuz",
     "kOS-beta.sha256",
+    "kOS-newyear.iso",
+    "kOS-newyear-initramfs.cpio.gz",
+    "kOS-newyear-vmlinuz",
+    "kOS-newyear.sha256",
 ]
 
 

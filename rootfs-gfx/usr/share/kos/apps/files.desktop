@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Файлы
+Name[ru]=Файлы
+Name[en]=Files
 Exec=/usr/bin/kos-files-gui
 Icon=files
 Category=Система
+Category[ru]=Система
+Category[en]=System
 Workspace=4:files
