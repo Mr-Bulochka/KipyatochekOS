@@ -1,8 +1,8 @@
 # Релизы kOS
 
-Документ описывает подготовку бета-релиза: сборку образов, контрольные суммы,
-метаданные версии и создание GitHub-релиза. Сборка не запускает QEMU и не
-выполняет коммиты или пуш.
+Документ описывает подготовку бета-релиза 0.2.0: сборку образов, контрольные
+суммы, метаданные версии и создание GitHub-релиза. Сборка не запускает QEMU и
+не выполняет коммиты или пуш.
 
 ## Версия и метка сборки
 
@@ -76,7 +76,7 @@ build\run-kos.ps1 -Initrd out\kOS-beta-initramfs.cpio.gz
 python build\mkrelease.py verify --dir build\out
 ```
 
-Linux/macOS:
+Linux:
 
 ```bash
 cd build/out
@@ -121,21 +121,24 @@ sha256sum -c SHA256SUMS
 тег `v0.2.0-beta` → отметить «This is a pre-release» → прикрепить файлы из
 `build/out` → вставить заметки из `build/out/kOS-beta-release-notes.md`.
 
-## Проверка скриптов на ASCII-арт и следы ИИ
+## Проверка скриптов на ASCII-арт и служебные подписи
 
 ```powershell
 python build\mkrelease.py check --ascii build\build-beta.ps1 build\release-github.ps1 build\mkrelease.py VERSION
 python build\mkrelease.py check docs\release.md
 ```
 
-Релизные скрипты не содержат ASCII-арта, эмодзи и упоминаний сервисов или
-подписей, оставленных генеративными моделями; `.ps1` и `.py` — чистый ASCII.
+Релизные скрипты не содержат ASCII-арта, эмодзи и служебных подписей
+инструментов; `.ps1` и `.py` — чистый ASCII.
 Декоративные ASCII-файлы `rootfs-gfx/etc/kos/ascii/` (чашка для `kos-dash` и
-`kos-fetch`) и генераторы обоев, иконок и шаблонов Waybar — часть самой
-системы, их не трогаем.
+`kos-fetch`) и генераторы обоев (плавный фон с пиксельными солнцем, луной и
+свечением), иконок и шаблонов Waybar — часть самой системы, их не трогаем.
 
 ## Проверка бета-релиза
 
+- Прогнать лёгкие автотесты: `sh tests/run-tests.sh` (скрипты, старые
+  шаблоны Waybar, генератор обоев с пиксельным светилом, реестр приложений,
+  `kos-shortcuts` и гигиена репозитория).
 - Собрать образ и ISO: `powershell -ExecutionPolicy Bypass -File build\build-beta.ps1`.
 - Загрузить ISO в QEMU (BIOS и UEFI):
   `powershell -ExecutionPolicy Bypass -File build\iso-test.ps1 -Iso build\out\kOS-beta.iso`
@@ -143,7 +146,7 @@ python build\mkrelease.py check docs\release.md
 - Проверить установку на диск:
   `python build\install-test.py --iso build\out\kOS-beta.iso --stage all`.
 - Проверить контрольные суммы: `python build\mkrelease.py verify --dir build\out`.
-- Проверить отсутствие ASCII-арта и следов ИИ:
+- Проверить отсутствие ASCII-арта и служебных подписей:
   `python build\mkrelease.py check build\build-beta.ps1 build\release-github.ps1 build\mkrelease.py VERSION docs\release.md`.
 - Создать тег `v<версия>`, отправить его в `origin` и опубликовать релиз
   (`build\release-github.ps1` или GitHub Releases вручную).

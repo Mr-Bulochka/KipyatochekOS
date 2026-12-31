@@ -39,7 +39,8 @@ rootfs-gfx/             графический слой
   etc/kos/templates/waybar/  шаблоны Waybar (верхняя панель, сайдбар, док)
   etc/kos/waybar/       готовые панели по умолчанию (дневная палитра)
   etc/kos/theme.conf    палитра «день/ночь» по умолчанию
-  etc/kos/wallpapers/   24 кадра обоев 1920x1080 (по часу)
+  etc/kos/wallpapers/   24 плавных кадра обоев 1920x1080 (по часу) с
+                        пиксельными солнцем, луной и свечением
   etc/kos/wallpaper.png дневной запасной кадр обоев
   etc/kos/ascii/        ASCII-арт (чашка для kos-dash и kos-fetch)
   etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
@@ -73,26 +74,33 @@ tests/                  автотесты скриптов, шаблонов, �
 docs/                   эта документация
 ```
 
+Экспериментальные пиксельные приложения и ярлыки по умолчанию не активны:
+Sway запускает терминальные `kos-menu`, `kos-settings`, `kos-cal` и
+фиксированные панели Waybar, а не `kos-desktop` и не слой ярлыков.
+
 ## Сборка образов
 
 - `build/apkfetch.py` — скачивает пакеты Alpine в `build/pkgs` по списку
   `ROOTS` и зависимостям;
 - `build/build.ps1` — базовый initramfs (busybox, модули ядра, persist-диск);
 - `build/build-alpha.ps1` — полный alpha-образ: базовый слой + пакеты +
-  `rootfs/` + `rootfs-gfx/` + обои и ассеты;
+  `rootfs/` + `rootfs-gfx/` + обои (плавный фон с пиксельным светилом) и
+  ассеты;
 - `build/build-beta.ps1` — бета-образ тем же конвейером (версия из `VERSION`):
   `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
   `kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и общий
   `SHA256SUMS`;
 - `build/mkrelease.py`, `build/release-github.ps1` — метаданные релиза,
-  проверка контрольных сумм и публикация GitHub-релиза;
+  проверка контрольных сумм и публикация GitHub-релиза (порядок — в
+  `docs/release.md`);
 - `build/mkcpio.py` — упаковка в cpio.gz (потоково, чтобы не держать образ
   в памяти);
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
 - `build/mkfat.py` — диск `/persist` (FAT32);
 - `build/gen_wallpaper.py`, `gen_ui_assets.py`, `gen_theme_assets.py`,
-  `gen_cup.py`, `gen_teapot.py` — генераторы обоев 1920x1080, иконок Nerd
-  Font (`kos-icons`), шаблонов Waybar, ASCII-чашки и загрузочного чайника;
+  `gen_cup.py`, `gen_teapot.py` — генераторы плавных обоев 1920x1080 с
+  пиксельными солнцем, луной и свечением, иконок Nerd Font (`kos-icons`),
+  шаблонов Waybar, ASCII-чашки и загрузочного чайника;
 - `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты экспериментального
   пиксельного слоя (иконки и шрифт «kOS Pixel»);
 - `rust/build-desktop.py`, `build-menu.py`, `build-cal.py`,
@@ -115,13 +123,13 @@ docs/                   эта документация
 
 На диск кладётся initramfs целиком, поэтому все файлы графического слоя
 (`rootfs-gfx`: `kos-dash`, `kos-fetch`, `kos-sys`, `kos-menu`, `kos-settings`,
-`kos-cal`, панели Waybar, обои 1920x1080, шрифт CaskaydiaCove NF) попадают в
-установленную систему автоматически — отдельно их копировать не нужно. При
-загрузке прошивка запускает syslinux с раздела `KOSBOOT`, syslinux загружает
-ядро и initramfs, а `/init` находит `KOSDATA`
-по метке (на любом диске, не только `/dev/vda`) и монтирует его как
-`/persist`. В меню загрузчика три режима: `kos` (графический рабочий стол),
-`tui` (текстовый рабочий стол) и `minimal` (консоль).
+`kos-cal`, панели Waybar, плавные обои 1920x1080 с пиксельным светилом,
+шрифт CaskaydiaCove NF) попадают в установленную систему автоматически —
+отдельно их копировать не нужно. При загрузке прошивка запускает syslinux с
+раздела `KOSBOOT`, syslinux загружает ядро и initramfs, а `/init` находит
+`KOSDATA` по метке (на любом диске, не только `/dev/vda`) и монтирует его
+как `/persist`. В меню загрузчика три режима: `kos` (графический рабочий
+стол), `tui` (текстовый рабочий стол) и `minimal` (консоль).
 
 Бета собирается тем же конвейером: `build/build-beta.ps1` берёт версию из
 `VERSION` (`0.2.0-beta`) и кладёт в `build/out` образ
@@ -136,7 +144,9 @@ docs/                   эта документация
 ## Проверка
 
 - `tests/` (`sh tests/run-tests.sh`) — лёгкие автотесты без QEMU: скрипты,
-  шаблоны Waybar, реестр приложений, `kos-shortcuts` и гигиена репозитория;
+  старые шаблоны Waybar без пиксельных маркеров, генератор обоев (пиксельное
+  светило и отсутствие размытия), реестр приложений, `kos-shortcuts` и
+  гигиена репозитория;
 - `build/graphical-test.ps1` — загрузка alpha в QEMU, скриншоты, отправка
   клавиш и кликов, хвост serial-лога;
 - `build/iso-test.ps1` — проверка ISO (BIOS и UEFI);
@@ -145,7 +155,7 @@ docs/                   эта документация
 
 ## Экспериментальное ядро
 
-`kernel/` — отдельное ядро на Rust (не связано с Linux-альфой): multiboot,
+`kernel/` — отдельное ядро на Rust (не связано с Linux-образом kOS): multiboot,
 VGA-текст, serial, клавиатура, PIC/PIT, paging, аллокатор, ramfs,
 планировщик, сеть (e1000, ARP, IPv4, ICMP, DHCP, UDP, TCP-клиент, DNS), диск
 ATA PIO и FAT32 (`mkdir`/`rmdir`/`mv`, `cd /disk`), процессы и сигналы
@@ -154,6 +164,10 @@ ATA PIO и FAT32 (`mkdir`/`rmdir`/`mv`, `cd /disk`), процессы и сиг�
 (`brk`/`mmap`/`munmap`), shell со 148 командами. В milestone 9 добавлен
 графический режим: VBE-фреймбуфер 1024x768x32, шрифт 8x16 с кириллицей,
 верхняя панель с часами RTC, окно-терминал 80x25, PS/2-мышь и переключение
-в текст по `F1`/`text`/`gfx off` с fallback в VGA-текст. Сборка —
+в текст по `F1`/`text`/`gfx off` с fallback в VGA-текст. В milestone 10
+добавлены copy-on-write `fork`, demand-zero страницы для `brk`/`mmap` и
+системный вызов `mprotect`; версия ядра — `0.10`. Сейчас ядро прошло
+milestone 10, работа над следующими вехами продолжается (планы и текущее
+состояние — в `kernel/README.md`, раздел «Что дальше»). Сборка —
 `kernel/build.ps1`, запуск — `kernel/run.ps1`; скриншоты и логи — в
 `kernel/docs/`.

@@ -50,13 +50,19 @@ bash tests/run-tests.sh
   (`rootfs*/usr/bin/kos-*`, `rootfs/init`, `*.sh`, `*.py` вне `tests/` и
   файлы с `#!`), а также `sh -n` для всех `rootfs*/usr/bin/kos-*` (ELF-
   бинарники пропускаются);
+- `test_wallpaper.py` — `build/gen_wallpaper.py`:
+  - обои остаются 1920x1080, палитра берётся из `theme.conf`, фон, волны и
+    виньетка обрабатываются плавным фильтром (`LANCZOS`/`BICUBIC`);
+  - светило (солнце и луна) и свечение рисуются пиксельно (`NEAREST`,
+    `putpixel`/`put_disc`), без `GaussianBlur` и другого размытия;
 - `test_repo_hygiene.py` — отсутствие служебного скрытого каталога в дереве
-  и истории и отсутствие служебных трейлеров и подписей инструментов в
-  сообщениях коммитов git.
+  и истории, отсутствие служебных трейлеров и подписей инструментов в
+  сообщениях коммитов git и в документации (README, CHANGELOG, `docs/*.md`,
+  `tests/README.md`).
 
 `run-tests.sh` вызывает `tests/run_tests.py`: он находит все `unittest`-тесты
 и запускает каждый тест-метод отдельным процессом (до 8 параллельно), поэтому
-набор быстро проходит даже на Windows Git Bash. Для отладки одного теста:
+набор быстро проходит даже в Git Bash. Для отладки одного теста:
 
 ```sh
 PYTHONPATH=tests python -m unittest -v test_shortcuts.TestShortcutsRender

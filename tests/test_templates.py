@@ -321,6 +321,40 @@ class TestWaybarTemplates(unittest.TestCase):
                     )
         self.assertEqual(referenced, expected, "набор исполняемых файлов в шаблонах waybar изменился")
 
+    def test_active_interface_uses_terminal_widgets_not_pixel_apps(self) -> None:
+        root = common.ROOT
+        sway_path = root / "rootfs-gfx" / "etc" / "kos" / "sway" / "config"
+        sway = sway_path.read_text(encoding="utf-8")
+        for expected in (
+            "/usr/bin/kos-dash",
+            "/usr/bin/kos-fetch",
+            "/usr/bin/kos-sys",
+            "/usr/bin/kos-menu-toggle",
+            "/usr/bin/kos-arrange",
+        ):
+            self.assertIn(expected, sway, f"sway config не запускает штатный {expected}")
+
+        pixel_apps = (
+            "/usr/bin/kos-desktop",
+            "/usr/bin/kos-settings-pixel",
+            "/usr/bin/kos-cal-pixel",
+            "/usr/bin/kos-shortcuts",
+            "/usr/bin/kos-launch",
+        )
+        active_files = [sway_path]
+        for folder in (
+            root / "rootfs-gfx" / "etc" / "kos" / "templates" / "waybar",
+            root / "rootfs-gfx" / "etc" / "kos" / "waybar",
+            root / "rootfs-gfx" / "etc" / "xdg" / "foot",
+        ):
+            if folder.is_dir():
+                active_files.extend(sorted(path for path in folder.iterdir() if path.is_file()))
+        for path in active_files:
+            text = path.read_text(encoding="utf-8")
+            rel = path.relative_to(root).as_posix()
+            for marker in pixel_apps:
+                self.assertNotIn(marker, text, f"{rel}: экспериментальный слой запущен по умолчанию ({marker})")
+
 
 class TestDesktopApps(unittest.TestCase):
     def test_desktop_files_are_valid(self) -> None:

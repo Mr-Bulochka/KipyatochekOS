@@ -72,6 +72,7 @@ PRUNE_DIRS = {
     "rust/target",
     "node_modules",
 }
+DOC_MARK_RE = re.compile(r"(?i)(?:\b" + _rx("\u0418", "\u0418") + r"\b|\b" + _WORD + r"\b)")
 
 
 def find_trailers(message: str) -> list[str]:
@@ -166,6 +167,23 @@ class TestRepoHygiene(unittest.TestCase):
                 issues.append(f"history: {line}")
 
         self.assertEqual([], sorted(set(issues)), "В репозитории найден служебный каталог:\n" + "\n".join(sorted(set(issues))))
+
+    def test_no_tool_markers_in_docs(self) -> None:
+        docs = [
+            common.ROOT / "README.md",
+            common.ROOT / "CHANGELOG.md",
+            common.ROOT / "tests" / "README.md",
+            *sorted((common.ROOT / "docs").glob("*.md")),
+        ]
+        issues: list[str] = []
+        for path in docs:
+            if not path.is_file():
+                continue
+            rel = path.relative_to(common.ROOT).as_posix()
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if TOOL_RE.search(line) or PHRASE_RE.search(line) or DOC_MARK_RE.search(line):
+                    issues.append(f"{rel}:{lineno}: {line.strip()}")
+        self.assertEqual([], issues, "В документации найдены служебные подписи инструментов:\n" + "\n".join(issues))
 
     def test_no_tool_trailers_in_git_history(self) -> None:
         res = common.run_git(["log", "--all", "--format=%H%x1f%B%x1e"])
