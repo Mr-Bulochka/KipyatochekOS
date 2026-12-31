@@ -6,6 +6,8 @@
 # светило в ясной части неба. Утром и днём солнце высоко (центр 0.34–0.40
 # высоты), к вечеру опускается к горизонту (до 0.62), но остаётся выше волн
 # (они начинаются с 0.69). Ночью вместо солнца — бледная луна.
+# Фон, волны и виньетка остаются плавными, а солнце/луна и их ореол
+# рисуются на логической пиксельной сетке и увеличиваются NEAREST.
 #
 # В образе нет Python, поэтому все 24 кадра (по часу) генерируются заранее
 # на этапе сборки и кладутся в rootfs-gfx/etc/kos/wallpapers/.
@@ -22,7 +24,7 @@ import math
 import os
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -33,14 +35,96 @@ import kos_theme  # noqa: E402
 W, H = 1920, 1080
 SS = 2
 
+# Логическая пиксельная сетка для светила и ореола: один логический пиксель
+# равен BLOCK пикселям итогового кадра 1920x1080 (320x180 логических).
+BLOCK = 6
+LW, LH = W // BLOCK, H // BLOCK
+
 # Геометрия волн: начинаются ниже вечернего солнца, чтобы диск не заходил
 # в полосу волн. Холм у солнца слегка приподнимает линии, но не задевает диск.
 WAVE_TOP = 0.69
 SUN_X = 0.451
 MOON_X = 0.451
-SUN_R = 0.0225
-MOON_R = 0.0200
+SUN_R = 7  # радиус в логических пикселях (~42 px при BLOCK=6)
+MOON_R = 6  # радиус в логических пикселях (~36 px при BLOCK=6)
 HILL_X = 0.443
+
+# Bayer 4x4 для дизеринга ореола.
+BAYER = (
+    (0, 8, 2, 10),
+    (12, 4, 14, 6),
+    (3, 11, 1, 9),
+    (15, 7, 13, 5),
+)
+
+
+def bayer(x, y):
+    return (BAYER[y & 3][x & 3] + 0.5) / 16.0
+
+
+def hash2(x, y, seed=0):
+    """Детерминированный «шум» 0..1 без random — кадры всегда одинаковые."""
+    v = (x * 374761393 + y * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+    v = (v ^ (v >> 13)) * 1274126177 & 0xFFFFFFFF
+    v = v ^ (v >> 16)
+    return (v & 0xFFFF) / 65535.0
+
+
+def clamp_rgb(rgb):
+    return tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+
+def luminary_layer(cx, cy, r, base, light, shade, glow_col, alpha, craters=False):
+    """Пиксельное светило с ореолом на логической сетке LWxLH (RGBA)."""
+    layer = Image.new("RGBA", (LW, LH), (0, 0, 0, 0))
+    a = max(0.0, min(1.0, alpha))
+    if a <= 0:
+        return layer
+
+    # Ореол: концентрические кольца r+2, r+5, r+8 с Bayer-дизерингом,
+    # гаснущие к краю.
+    halo_alpha = int(round(255 * 0.75 * a))
+    if halo_alpha > 0:
+        glow = clamp_rgb(glow_col) + (halo_alpha,)
+        outer = r + 8
+        for y in range(max(0, cy - outer - 1), min(LH, cy + outer + 2)):
+            for x in range(max(0, cx - outer - 1), min(LW, cx + outer + 2)):
+                d = math.hypot(x - cx, y - cy)
+                if d <= r or d > outer:
+                    continue
+                if d <= r + 2:
+                    dens = 0.55
+                elif d <= r + 5:
+                    dens = 0.32
+                else:
+                    dens = 0.16
+                if bayer(x, y) < dens:
+                    layer.putpixel((x, y), glow)
+
+    # Диск: светлее сверху-слева, тень снизу-справа, тёмная кромка.
+    disc_alpha = int(round(255 * a))
+    for y in range(max(0, cy - r - 1), min(LH, cy + r + 2)):
+        for x in range(max(0, cx - r - 1), min(LW, cx + r + 2)):
+            d = math.hypot(x - cx, y - cy)
+            if d > r + 0.35:
+                continue
+            lx = x - cx
+            ly = y - cy
+            lit = (-lx * 0.55 - ly * 0.75) / max(1.0, r)
+            if d > r - 0.9:
+                col = shade
+            elif lit > 0.35:
+                col = light
+            elif lit < -0.45:
+                col = shade
+            else:
+                col = base
+            if craters:
+                hc = hash2(x, y, 21)
+                if hc > 0.86 and d < r - 2.5:
+                    col = kos_theme.mix(col, shade, 0.7)
+            layer.putpixel((x, y), clamp_rgb(col) + (disc_alpha,))
+    return layer
 
 
 def draw(hour, conf):
@@ -56,27 +140,6 @@ def draw(hour, conf):
     for y in range(h):
         c = kos_theme.mix(bg_top, bg_bottom, y / h)
         d.line([(0, y), (w, y)], fill=tuple(int(v) for v in c))
-
-    sun_x, sun_y = int(w * SUN_X), int(h * (kos_theme.sun_y(hour) or 0.5))
-    moon_x, moon_y = int(w * MOON_X), int(h * kos_theme.moon_y(hour))
-    sun_a = kos_theme.sun_alpha(hour)
-    moon_a = kos_theme.moon_alpha(hour)
-    sun_r = int(w * SUN_R)
-    moon_r = int(w * MOON_R)
-
-    # Мягкое свечение вокруг светила: размытый диск, а не кольца.
-    halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(halo)
-    if sun_a > 0:
-        halo_r = int(w * 0.13)
-        hd.ellipse([sun_x - halo_r, sun_y - halo_r, sun_x + halo_r, sun_y + halo_r],
-                   fill=tuple(int(v) for v in pal["sun_halo"]) + (int(70 * sun_a),))
-    if moon_a > 0:
-        halo_r = int(w * 0.10)
-        hd.ellipse([moon_x - halo_r, moon_y - halo_r, moon_x + halo_r, moon_y + halo_r],
-                   fill=tuple(int(v) for v in pal["moon_halo"]) + (int(55 * moon_a),))
-    halo = halo.filter(ImageFilter.GaussianBlur(int(w * 0.022)))
-    img = Image.alpha_composite(img.convert("RGBA"), halo).convert("RGB")
 
     # Топографические волны. Каждая линия — сумма двух синусов плюс подъём
     # у солнца; шаг между линиями неравномерный.
@@ -118,23 +181,6 @@ def draw(hour, conf):
             prev = (x, y)
     img = Image.alpha_composite(img.convert("RGBA"), waves)
 
-    # Светила рисуем после волн, чтобы диск всегда был поверх гребней.
-    if sun_a > 0:
-        sun = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(sun)
-        sd.ellipse([sun_x - sun_r, sun_y - sun_r, sun_x + sun_r, sun_y + sun_r],
-                   fill=tuple(int(v) for v in pal["sun"]) + (int(255 * sun_a),))
-        sun = sun.filter(ImageFilter.GaussianBlur(SS * 1.2))
-        img = Image.alpha_composite(img, sun)
-
-    if moon_a > 0:
-        moon = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        md = ImageDraw.Draw(moon)
-        md.ellipse([moon_x - moon_r, moon_y - moon_r, moon_x + moon_r, moon_y + moon_r],
-                   fill=tuple(int(v) for v in pal["moon"]) + (int(255 * moon_a),))
-        moon = moon.filter(ImageFilter.GaussianBlur(SS * 1.0))
-        img = Image.alpha_composite(img, moon)
-
     # Виньетка по краям.
     vig = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     vd = ImageDraw.Draw(vig)
@@ -145,7 +191,40 @@ def draw(hour, conf):
             vd.rectangle([i, i, w - i, h - i], outline=(0, 0, 0, a), width=1)
     img = Image.alpha_composite(img, vig)
 
-    return img.resize((W, H), Image.LANCZOS).convert("RGB")
+    # Плавный фон, волны и виньетка уменьшаются как прежде; светило и его
+    # ореол рисуем поверх на логической сетке и растягиваем NEAREST.
+    img = img.resize((W, H), Image.LANCZOS).convert("RGBA")
+
+    sun_a = kos_theme.sun_alpha(hour)
+    moon_a = kos_theme.moon_alpha(hour)
+    sun_y = kos_theme.sun_y(hour)
+
+    if sun_a > 0 and sun_y is not None:
+        sun_col = pal["sun"]
+        layer = luminary_layer(
+            int(LW * SUN_X), int(LH * sun_y), SUN_R,
+            base=sun_col,
+            light=kos_theme.lighten(sun_col, 0.35),
+            shade=kos_theme.mix(sun_col, pal["bg"], 0.35),
+            glow_col=pal["sun_halo"],
+            alpha=sun_a,
+        )
+        img = Image.alpha_composite(img, layer.resize((W, H), Image.NEAREST))
+
+    if moon_a > 0:
+        moon_col = pal["moon"]
+        layer = luminary_layer(
+            int(LW * MOON_X), int(LH * kos_theme.moon_y(hour)), MOON_R,
+            base=moon_col,
+            light=kos_theme.lighten(moon_col, 0.4),
+            shade=kos_theme.mix(moon_col, pal["bg"], 0.42),
+            glow_col=pal["moon_halo"],
+            alpha=moon_a,
+            craters=True,
+        )
+        img = Image.alpha_composite(img, layer.resize((W, H), Image.NEAREST))
+
+    return img.convert("RGB")
 
 
 def save_png(img, path):
