@@ -86,13 +86,21 @@ def main():
         out = "/tmp/" + name
         with open(out, "wb") as dst:
             for a in parts:
-                r = curl([
-                    "-L",
+                hdr = subprocess.run([
+                    "curl", "-sS", "-D", "-", "-o", os.devnull,
                     "-H", "Authorization: Bearer " + TOKEN,
                     "-H", "Accept: application/octet-stream",
-                    "-o", tmp,
+                    "-H", "User-Agent: kos-assemble",
                     "%s/releases/assets/%s" % (API, a["id"]),
-                ])
+                ], capture_output=True, timeout=120)
+                location = None
+                for line in hdr.stdout.decode("utf-8", "replace").splitlines():
+                    if line.lower().startswith("location:"):
+                        location = line.split(":", 1)[1].strip()
+                        break
+                if not location:
+                    raise SystemExit("no redirect location for %s: %s" % (a["name"], hdr.stdout[:300]))
+                r = curl(["-L", "-o", tmp, location])
                 if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) != a["size"]:
                     raise SystemExit("download failed for %s (rc %s size %s expected %s)" % (
                         a["name"], r.returncode, os.path.getsize(tmp) if os.path.exists(tmp) else -1, a["size"]))
