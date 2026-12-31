@@ -51,6 +51,10 @@ def release():
     return api("GET", "%s/releases/%s" % (API, RELEASE_ID))
 
 
+def release_assets():
+    return api("GET", "%s/releases/%s/assets?per_page=100" % (API, RELEASE_ID))
+
+
 def curl(args, timeout=900):
     return subprocess.run(["curl", "-sS", "--fail", "--retry", "3", "--retry-delay", "2"] + args, timeout=timeout)
 
@@ -65,8 +69,7 @@ def sha256(path):
 
 def main():
     for name, meta in TARGETS.items():
-        rel = release()
-        assets = rel.get("assets", [])
+        assets = release_assets()
         final = next((a for a in assets if a["name"] == name), None)
         if final and final.get("state") == "uploaded" and final.get("size") == meta["size"]:
             print("already uploaded:", name, final["size"], flush=True)
@@ -125,8 +128,7 @@ def main():
         ], timeout=1200)
         if r.returncode != 0:
             raise SystemExit("upload failed for %s" % name)
-        rel2 = release()
-        up = next((a for a in rel2.get("assets", []) if a["name"] == name), None)
+        up = next((a for a in release_assets() if a["name"] == name), None)
         if not up or up.get("size") != meta["size"] or up.get("state") != "uploaded":
             raise SystemExit("uploaded asset not found or wrong size for %s" % name)
         print("uploaded", name, up["size"], up["id"], flush=True)
@@ -137,9 +139,8 @@ def main():
                 print("deleted part", a["name"], flush=True)
             except Exception as e:
                 print("part delete skipped", a["name"], repr(e), flush=True)
-    rel = release()
     print("final assets:", flush=True)
-    for a in sorted(rel.get("assets", []), key=lambda x: x["name"]):
+    for a in sorted(release_assets(), key=lambda x: x["name"]):
         print(" ", a["name"], a["size"], a["state"], flush=True)
 
 
