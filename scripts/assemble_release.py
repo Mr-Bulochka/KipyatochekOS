@@ -14,17 +14,21 @@ RELEASE_ID = "504851801"
 TOKEN = os.environ["GH_TOKEN"]
 
 TARGETS = {
+    "kOS-beta.iso": {
+        "size": 598818816,
+        "sha256": "3a57a01e14192ad6269c88df9aaf5d5e18d3486eca613732ad5b834bbc3f9573",
+    },
     "kOS-newyear.iso": {
-        "size": 598816768,
-        "sha256": "eb8c7de86247a8453aec50c50520b9c7ea804ca877e80b57a95b008b12171632",
+        "size": 598818816,
+        "sha256": "67ca1e3d7c7e1e4b199d9fe9b5ddb04d00f277efe5074b36d806dee19e787e89",
     },
     "kOS-beta-initramfs.cpio.gz": {
-        "size": 585127216,
-        "sha256": "75d365c183b107a34da2ab9699637066ea38f1a966228b7598c9c2edb286972e",
+        "size": 585129210,
+        "sha256": "cb7a9208508ecd5dbbbefc2f8d8b4ff04aeeb1fdb926f75384d33d3bf8c978b4",
     },
     "kOS-newyear-initramfs.cpio.gz": {
-        "size": 585127779,
-        "sha256": "d3a359d0c5c7e8af77ad1e58551c2d3eea71031339f573eb43b3730ba4641024",
+        "size": 585128969,
+        "sha256": "53c3cf7be8b189aa70d7fa0681f882bee23d429837c77e482d3dbd610633cb65",
     },
 }
 
