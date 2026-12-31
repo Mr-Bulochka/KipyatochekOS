@@ -1,0 +1,37 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — открыть/закрыть пиксельный календарь
+# ==============================================================================
+# Календарь — окно SDL2 (kos-cal-pixel, app_id=kos-cal-pixel). Если оно уже
+# открыто — закрываем; иначе запускаем, ждём окно и ставим его на место.
+# ==============================================================================
+
+APP=kos-cal-pixel
+CAL_X=160
+CAL_Y=100
+CAL_W=420
+CAL_H=380
+
+if swaymsg -t get_tree 2>/dev/null | grep -q "\"app_id\": \"$APP\""; then
+    swaymsg "[app_id=\"$APP\"] kill" >/dev/null 2>&1
+    pkill -x "$APP" 2>/dev/null
+    exit 0
+fi
+# Процесс без окна (завис на старте) — гасим и запускаем заново.
+if pgrep -x "$APP" >/dev/null 2>&1; then
+    pkill -x "$APP" 2>/dev/null
+    sleep 0.1
+fi
+
+setsid /usr/bin/kos-cal-pixel >/dev/null 2>&1 &
+
+i=0
+while [ "$i" -lt 30 ]; do
+    if swaymsg -t get_tree 2>/dev/null | grep -q "\"app_id\": \"$APP\""; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+
+swaymsg "[app_id=\"$APP\"] floating enable; [app_id=\"$APP\"] move absolute position $CAL_X $CAL_Y; [app_id=\"$APP\"] resize set $CAL_W $CAL_H; [app_id=\"$APP\"] raise; [app_id=\"$APP\"] focus" >/dev/null 2>&1

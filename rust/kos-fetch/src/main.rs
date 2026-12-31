@@ -193,6 +193,17 @@ fn push_row(right: &mut Vec<String>, label: &str, value: &str, pal: &Palette) {
     ));
 }
 
+fn kos_version() -> &'static str {
+    static VER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VER.get_or_init(|| {
+        std::fs::read_to_string("/etc/kos/version")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "0.2.0-beta".to_string())
+    })
+}
+
 fn main() {
     // Ждём, пока Sway разложит окно: иначе ширина заголовка будет старой.
     thread::sleep(Duration::from_secs(2));
@@ -236,7 +247,8 @@ fn main() {
     right.push(format!(" {}{}{}", pal.mint2, "kOS@desktop", RST));
     right.push(format!(" {}------------{}", pal.dim, RST));
 
-    push_row(&mut right, "OS:", "KipyatochekOS 0.1.0a", &pal);
+    let os_ver = format!("KipyatochekOS {}", kos_version());
+    push_row(&mut right, "OS:", &os_ver, &pal);
     push_row(&mut right, "Kernel:", &kernel, &pal);
     push_row(&mut right, "Uptime:", &uptime, &pal);
     push_row(&mut right, "Packages:", &format!("{} (apk)", packages), &pal);

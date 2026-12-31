@@ -39,7 +39,7 @@
   "custom/side-settings": {
     "format": "Настройки",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-settings-pixel"
   },
   "custom/side-solitaire": {
     "exec": "/usr/bin/kos-side-solitaire",

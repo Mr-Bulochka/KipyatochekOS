@@ -11,16 +11,30 @@ window#waybar {
     border-bottom: 2px solid @BORDER@;
 }
 
-#image {
-    padding: 6px 4px;
+#custom-logo-icon,
+#custom-power-icon {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 4px;
+    margin: 4px 2px;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 24px 24px;
 }
 
-#image.logo {
-    margin-left: 10px;
+#custom-logo-icon {
+    margin-left: 8px;
+    background-image: url("file:///usr/share/kos/icons/24/cup.xpm");
 }
 
-#image.power {
-    margin-right: 10px;
+#custom-power-icon {
+    margin-right: 8px;
+    background-image: url("file:///usr/share/kos/icons/24/power.xpm");
+}
+
+#custom-logo-icon:hover,
+#custom-power-icon:hover {
+    background-color: @PANEL_ALT@;
 }
 
 #custom-logo {
@@ -58,8 +72,4 @@ window#waybar {
 #custom-volume:hover,
 #custom-clock:hover {
     color: @ACCENT2@;
-}
-
-#image.power:hover {
-    background-color: @PANEL_ALT@;
 }

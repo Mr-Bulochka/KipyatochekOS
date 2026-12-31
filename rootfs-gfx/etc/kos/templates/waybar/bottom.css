@@ -1,4 +1,4 @@
-/* kOS — нижний таскбар в пиксельном стиле (запасной вариант; живой собирает kos-shortcuts). */
+/* kOS — нижний таскбар (пиксельные иконки). Собирает kos-shortcuts render. */
 * {
     font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
     font-size: 20px;
@@ -6,40 +6,112 @@
 }
 
 window#waybar {
-    background: @PANEL@;
-    color: @TEXT@;
-    border-top: 2px solid @BORDER@;
+    background: #1a110b;
+    color: #eadccb;
+    border-top: 2px solid #3a2819;
 }
 
-#image {
-    background-color: @PANEL@;
-    border: 2px solid @BORDER@;
+#custom-pin-menu {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: #2a1d13;
+    border: 2px solid #3a2819;
+    margin: 6px 8px 6px 12px;
+    padding: 4px;
+    box-shadow: 2px 2px 0 #080503;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file:///usr/share/kos/icons/32/cup.xpm");
+}
+
+#custom-pin-menu:hover {
+    background-color: #1a110b;
+    border-color: #583f2a;
+}
+#custom-pin-1 {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: #1a110b;
+    border: 2px solid #3a2819;
     margin: 6px 0;
     padding: 4px;
-    box-shadow: 2px 2px 0 @BG_DEEP@;
+    box-shadow: 2px 2px 0 #080503;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file:///usr/share/kos/icons/32/term.xpm");
 }
 
-#image.pin-menu {
-    margin-left: 12px;
-    margin-right: 8px;
-    background-color: @PANEL_ALT@;
+#custom-pin-1:hover {
+    background-color: #2a1d13;
+    border-color: #583f2a;
+}
+#custom-pin-2 {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: #1a110b;
+    border: 2px solid #3a2819;
+    margin: 6px 0;
+    padding: 4px;
+    box-shadow: 2px 2px 0 #080503;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file:///usr/share/kos/icons/32/files.xpm");
 }
 
-#image:hover {
-    background-color: @PANEL_ALT@;
-    border-color: @BORDER_HI@;
+#custom-pin-2:hover {
+    background-color: #2a1d13;
+    border-color: #583f2a;
+}
+#custom-pin-3 {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: #1a110b;
+    border: 2px solid #3a2819;
+    margin: 6px 0;
+    padding: 4px;
+    box-shadow: 2px 2px 0 #080503;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file:///usr/share/kos/icons/32/web.xpm");
+}
+
+#custom-pin-3:hover {
+    background-color: #2a1d13;
+    border-color: #583f2a;
+}
+#custom-pin-4 {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: #1a110b;
+    border: 2px solid #3a2819;
+    margin: 6px 0;
+    padding: 4px;
+    box-shadow: 2px 2px 0 #080503;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file:///usr/share/kos/icons/32/settings.xpm");
+}
+
+#custom-pin-4:hover {
+    background-color: #2a1d13;
+    border-color: #583f2a;
 }
 
 #custom-card {
-    background: @PANEL_ALT@;
-    border: 2px solid @BORDER@;
+    background: #2a1d13;
+    border: 2px solid #3a2819;
     padding: 2px 12px;
     margin: 0 20px 0 0;
-    color: @MUTED@;
+    color: #a6927e;
     font-size: 20px;
-    box-shadow: 2px 2px 0 @BG_DEEP@;
+    box-shadow: 2px 2px 0 #080503;
 }
 
 #custom-card:hover {
-    border-color: @BORDER_HI@;
+    border-color: #583f2a;
 }

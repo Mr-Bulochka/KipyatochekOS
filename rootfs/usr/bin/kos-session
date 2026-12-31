@@ -20,6 +20,16 @@ export WLR_NO_HARDWARE_CURSORS=1
 
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
+# В initramfs корень — rootfs без родительского монтирования, и bwrap
+# (песочница glycin для gdk-pixbuf) падает на pivot_root. Поднимаем корень
+# через rbind + move в отдельном mount namespace и перезапускаем сессию.
+if [ -z "$KOS_ROOT_READY" ] && command -v unshare >/dev/null 2>&1 && command -v mount >/dev/null 2>&1; then
+    export KOS_ROOT_READY=1
+    if unshare -m /bin/sh -c 'mkdir -p /run/kos/rootbind && mount --make-rprivate / && mount --rbind / /run/kos/rootbind && cd /run/kos/rootbind && mount --move . / && exec chroot . /usr/bin/kos-session'; then
+        exit 0
+    fi
+fi
+
 # Тема курсора. Без неё wlroots рисует странный fallback-глиф вместо стрелки.
 export XCURSOR_THEME=capitaine-cursors-dark
 export XCURSOR_SIZE=24

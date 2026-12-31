@@ -60,9 +60,15 @@ CAL_H=300
 # окно на активный стол. Поэтому одним вызовом swaymsg переключаемся на
 # 1:home, раскладываем и возвращаемся обратно: Sway применяет всю цепочку
 # одной транзакцией, без промежуточного кадра.
-CUR_WS=$(swaymsg -t get_workspaces -r 2>/dev/null | awk '
-    /^    "name":/ { gsub(/.*"name": "/, ""); gsub(/".*/, ""); name=$0 }
-    /^    "focused": true/ { print name; exit }
+CUR_WS=$(swaymsg -t get_workspaces 2>/dev/null | awk '
+    /^  \{$/ { name = "" }
+    /^    "name": "/ {
+        s = $0
+        sub(/^    "name": "/, "", s)
+        sub(/",?$/, "", s)
+        name = s
+    }
+    /^    "focused": true/ { if (name != "") { print name; exit } }
 ')
 [ -z "$CUR_WS" ] && CUR_WS="1:home"
 
@@ -88,11 +94,19 @@ CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y; "
 CMD="${CMD}[app_id=\"kos-games\"] resize set $MENU_W $MENU_H; "
 CMD="${CMD}[app_id=\"kos-snake\"] move absolute position $SNAKE_X $SNAKE_Y; "
 CMD="${CMD}[app_id=\"kos-cal\"] move absolute position $CAL_X $CAL_Y; "
-CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H"
+CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H; "
+CMD="${CMD}[app_id=\"kos-cal-pixel\"] move absolute position $CAL_X $CAL_Y; "
+CMD="${CMD}[app_id=\"kos-cal-pixel\"] resize set 420 380"
 if [ "$CUR_WS" != "1:home" ]; then
     CMD="$CMD; workspace \"$CUR_WS\""
 fi
 swaymsg "$CMD" >/dev/null 2>&1
+
+# После перезагрузки Waybar (смена темы) Sway пересчитывает рабочую область и
+# сдвигает окно настроек. Возвращаем его на место, если оно открыто на 6:sys.
+if [ "$CUR_WS" = "6:sys" ]; then
+    swaymsg "[app_id=\"kos-settings-pixel\"] move absolute position 340 132; [app_id=\"kos-settings-pixel\"] resize set 760 520" >/dev/null 2>&1
+fi
 
 # Свести курсор с сайдбара в пустую зону: иначе на старте подсвечивается
 # пункт под неподвижным указателем (выглядит как лишний выбранный пункт).

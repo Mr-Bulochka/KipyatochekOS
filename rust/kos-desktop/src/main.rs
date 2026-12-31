@@ -32,6 +32,7 @@ const CARD_MARGIN: i32 = 24;
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_INIT_EVENTS: u32 = 0x4000;
 const SDL_WINDOW_SHOWN: u32 = 0x4;
+const SDL_WINDOW_RESIZABLE: u32 = 0x20;
 const SDL_WINDOWPOS_UNDEFINED: c_int = 0x1fff0000;
 const SDL_RENDERER_SOFTWARE: u32 = 0x1;
 const SDL_BLENDMODE_BLEND: c_int = 1;
@@ -193,7 +194,7 @@ impl Default for Theme {
 
 fn parse_hex(s: &str) -> Option<Rgb> {
     let s = s.trim().trim_matches('"').trim_start_matches('#');
-    if s.len() != 6 {
+    if s.len() != 6 || !s.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -479,6 +480,15 @@ fn file_icon(name: &str) -> &'static str {
     }
 }
 
+fn icon_png(dir: &str, icon: &str) -> String {
+    let p = format!("/usr/share/kos/icons/{}/{}.png", dir, icon);
+    if Path::new(&p).is_file() {
+        p
+    } else {
+        format!("/usr/share/kos/icons/{}/app.png", dir)
+    }
+}
+
 fn item_meta(key: &str) -> (String, String) {
     if let Some(id) = key.strip_prefix("app:") {
         if let Some(text) = app_desktop(id) {
@@ -520,6 +530,7 @@ fn shortcuts_conf() -> Option<String> {
 
 fn read_desktop_keys() -> Vec<String> {
     let mut value = String::new();
+    let mut have = false;
     if let Some(text) = shortcuts_conf() {
         for line in text.lines() {
             let line = line.trim();
@@ -529,11 +540,12 @@ fn read_desktop_keys() -> Vec<String> {
             if let Some((k, v)) = line.split_once('=') {
                 if k.trim() == "desktop" {
                     value = v.trim().to_string();
+                    have = true;
                 }
             }
         }
     }
-    if value.is_empty() {
+    if !have {
         value = "app:term,app:files,app:web,app:settings".to_string();
     }
     let mut keys = Vec::new();
@@ -572,7 +584,7 @@ fn read_positions() -> HashMap<String, (i32, i32)> {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
                 }
-                if let Some((k, v)) = line.split_once('=') {
+                if let Some((k, v)) = line.rsplit_once('=') {
                     if let Some((xs, ys)) = v.split_once(',') {
                         if let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) {
                             map.insert(k.trim().to_string(), (x, y));
@@ -586,24 +598,51 @@ fn read_positions() -> HashMap<String, (i32, i32)> {
     map
 }
 
+fn persist_mounted() -> bool {
+    fs::read_to_string("/proc/mounts")
+        .map(|m| m.lines().any(|l| l.split_whitespace().nth(1) == Some("/persist")))
+        .unwrap_or(false)
+}
+
 fn save_positions(items: &[Item]) {
-    let mut lines: Vec<String> = items
+    let mut map = read_positions();
+    for it in items {
+        map.insert(it.key.clone(), (it.x, it.y));
+    }
+    let mut lines: Vec<String> = map
         .iter()
-        .map(|it| format!("{}={},{}", it.key, it.x, it.y))
+        .map(|(k, (x, y))| format!("{}={},{}", k, x, y))
         .collect();
     lines.sort();
-    let content = lines.join("\n") + "\n";
+    let content = lines.join("
+") + "
+";
     let mut done = false;
-    if Path::new("/persist").is_dir() {
-        if let Ok(mut f) = fs::File::create("/persist/kos-desktop.conf") {
-            if f.write_all(content.as_bytes()).is_ok() {
-                done = true;
-            }
+    if persist_mounted() {
+        let tmp = "/persist/kos-desktop.conf.tmp";
+        if fs::write(tmp, content.as_bytes()).is_ok() && fs::rename(tmp, "/persist/kos-desktop.conf").is_ok() {
+            done = true;
+        } else {
+            let _ = fs::remove_file(tmp);
         }
     }
     if !done {
         let _ = fs::create_dir_all("/run/kos");
-        let _ = fs::write("/run/kos/kos-desktop.conf", content);
+        let tmp = "/run/kos/kos-desktop.conf.tmp";
+        if fs::write(tmp, content.as_bytes()).is_ok() {
+            let _ = fs::rename(tmp, "/run/kos/kos-desktop.conf");
+        }
+    }
+}
+
+fn clamp_items(items: &mut [Item], sw: i32, sh: i32) {
+    let min_x = SIDEBAR_W + 4;
+    let max_x = (sw - CELL_W - 4).max(min_x);
+    let min_y = TOP_H + 4;
+    let max_y = (sh - BOTTOM_H - CELL_H - 4).max(min_y);
+    for it in items.iter_mut() {
+        it.x = it.x.clamp(min_x, max_x);
+        it.y = it.y.clamp(min_y, max_y);
     }
 }
 
@@ -1070,7 +1109,7 @@ fn draw_item(
         let c = if selected { t.accent } else { t.border_hi };
         frame(renderer, it.x - 2, it.y - 2, CELL_W + 4, CELL_H + 4, c, 220, 2);
     }
-    let icon_path = format!("/usr/share/kos/icons/48/{}.png", it.icon);
+    let icon_path = icon_png("48", &it.icon);
     icons.draw(renderer, &icon_path, it.x + (CELL_W - ICON) / 2, it.y, ICON);
     let lines = wrap_label(&it.name);
     for (i, line) in lines.iter().enumerate() {
@@ -1103,7 +1142,7 @@ fn draw_menu(
             frame(renderer, m.x + 4, ry, m.w - 8, m.row_h - 2, t.border_hi, 255, 1);
         }
         let tx = if let Some(icon) = &e.icon {
-            let path = format!("/usr/share/kos/icons/24/{}.png", icon);
+            let path = icon_png("24", icon);
             icons.draw(renderer, &path, m.x + 10, ry + 2, 24);
             m.x + 42
         } else {
@@ -1152,10 +1191,11 @@ fn draw_all(
         t.muted,
         Some(t.bg_deep),
     );
+    let os_line = format!("KipyatochekOS {}", kos_version());
     draw_text_centered(
         renderer,
         fonts.f20,
-        "KipyatochekOS 0.1.0-alpha",
+        &os_line,
         center_x,
         TOP_H + 230,
         t.accent,
@@ -1166,7 +1206,8 @@ fn draw_all(
     let fx = right_x;
     let fy = TOP_H + 24;
     draw_panel(renderer, fx, fy, CARD_W, 200, t);
-    draw_text(renderer, fonts.f20, "kOS 0.1.0-alpha", fx + 14, fy + 8, t.accent2, None);
+    let card_title = format!("kOS {}", kos_version());
+    draw_text(renderer, fonts.f20, &card_title, fx + 14, fy + 8, t.accent2, None);
     let lines = [
         format!("Хост: {}", trunc(&info.hostname, 21)),
         format!("Ядро: {}", trunc(&info.kernel, 21)),
@@ -1238,19 +1279,37 @@ fn draw_all(
 }
 
 // --- действия -----------------------------------------------------------------
-fn launch_key(key: &str) {
+fn launch_key(key: &str) -> Option<std::process::Child> {
     if let Some(id) = key.strip_prefix("app:") {
-        let _ = Command::new("/usr/bin/kos-launch").arg(id).spawn();
+        Command::new("/usr/bin/kos-launch").arg(id).spawn().ok()
     } else if let Some(p) = key.strip_prefix("dir:") {
-        let _ = Command::new("/usr/bin/kos-open").arg(p).spawn();
+        Command::new("/usr/bin/kos-open").arg(p).spawn().ok()
     } else if let Some(p) = key.strip_prefix("file:") {
-        let _ = Command::new("/usr/bin/kos-open").arg(p).spawn();
+        Command::new("/usr/bin/kos-open").arg(p).spawn().ok()
+    } else {
+        None
     }
 }
 
-fn run_action(action: Action) {
+fn reap_children(children: &mut Vec<std::process::Child>) {
+    let mut i = 0;
+    while i < children.len() {
+        match children[i].try_wait() {
+            Ok(Some(_)) | Err(_) => {
+                children.remove(i);
+            }
+            Ok(None) => i += 1,
+        }
+    }
+}
+
+fn run_action(action: Action, children: &mut Vec<std::process::Child>) {
     match action {
-        Action::Open(key) => launch_key(&key),
+        Action::Open(key) => {
+            if let Some(c) = launch_key(&key) {
+                children.push(c);
+            }
+        }
         Action::Remove(key) => {
             let _ = Command::new("/usr/bin/kos-shortcuts")
                 .args(["remove", "desktop", &key])
@@ -1293,6 +1352,17 @@ fn mtime_of(paths: &[&str]) -> Vec<Option<std::time::SystemTime>> {
         .collect()
 }
 
+fn kos_version() -> &'static str {
+    static VER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VER.get_or_init(|| {
+        std::fs::read_to_string("/etc/kos/version")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "0.2.0-beta".to_string())
+    })
+}
+
 fn main() {
     unsafe {
         if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
@@ -1314,7 +1384,7 @@ fn main() {
             SDL_WINDOWPOS_UNDEFINED,
             1280,
             800,
-            SDL_WINDOW_SHOWN,
+            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE,
         )
     };
     if window.is_null() {
@@ -1351,6 +1421,8 @@ fn main() {
     let mut menu: Option<Menu> = None;
     let mut dirty = true;
     let mut running = true;
+    let mut children: Vec<std::process::Child> = Vec::new();
+    clamp_items(&mut items, sw, sh);
 
     let watch_paths = [
         "/run/kos/theme.env",
@@ -1359,6 +1431,10 @@ fn main() {
         "/etc/kos/shortcuts.conf",
         "/persist/kos-desktop.conf",
         "/run/kos/kos-desktop.conf",
+        "/run/kos/doom",
+        "/persist/doom",
+        "/run/kos/solitaire",
+        "/persist/solitaire",
     ];
     let mut last_mtimes = mtime_of(&watch_paths);
     let mut last_watch = Instant::now();
@@ -1374,11 +1450,12 @@ fn main() {
                     SDL_QUIT => running = false,
                     SDL_WINDOWEVENT => {
                         SDL_GetWindowSize(window, &mut sw, &mut sh);
+                        clamp_items(&mut items, sw, sh);
                         dirty = true;
                     }
                     SDL_MOUSEMOTION => {
-                        let mx = buf_i32(&ev.0, 28);
-                        let my = buf_i32(&ev.0, 32);
+                        let mx = buf_i32(&ev.0, 20);
+                        let my = buf_i32(&ev.0, 24);
                         if let Some(d) = drag.as_mut() {
                             let min_x = SIDEBAR_W + 4;
                             let max_x = (sw - CELL_W - 4).max(min_x);
@@ -1419,8 +1496,9 @@ fn main() {
                             if let Some(m) = menu.take() {
                                 if let Some(idx) = menu_hit(&m, mx, my) {
                                     let action = m.entries[idx].action.clone();
-                                    run_action(action);
+                                    run_action(action, &mut children);
                                     items = load_items();
+                                    clamp_items(&mut items, sw, sh);
                                     selected = None;
                                 }
                                 dirty = true;
@@ -1435,7 +1513,9 @@ fn main() {
                                 if dbl {
                                     last_click = None;
                                     let key = items[idx].key.clone();
-                                    launch_key(&key);
+                                    if let Some(c) = launch_key(&key) {
+                                        children.push(c);
+                                    }
                                 } else {
                                     last_click = Some((idx, now));
                                     selected = Some(idx);
@@ -1491,7 +1571,9 @@ fn main() {
                             if let Some(i) = selected {
                                 if let Some(it) = items.get(i) {
                                     let key = it.key.clone();
-                                    launch_key(&key);
+                                    if let Some(c) = launch_key(&key) {
+                                        children.push(c);
+                                    }
                                 }
                             }
                         }
@@ -1501,18 +1583,23 @@ fn main() {
             }
         }
 
+        if !children.is_empty() {
+            reap_children(&mut children);
+        }
+
         if last_watch.elapsed() > Duration::from_millis(400) {
             last_watch = Instant::now();
             let now = mtime_of(&watch_paths);
             if now != last_mtimes {
-                last_mtimes = now;
                 let old_wall = theme.wallpaper.clone();
                 theme = load_theme();
                 if theme.wallpaper != old_wall {
                     wallpaper.load(renderer, &theme.wallpaper);
                 }
                 if drag.is_none() {
+                    last_mtimes = now;
                     items = load_items();
+                    clamp_items(&mut items, sw, sh);
                     if let Some(sel) = selected {
                         if sel >= items.len() {
                             selected = None;

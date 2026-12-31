@@ -9,16 +9,19 @@
 tty_state=""
 
 cleanup() {
-    [ -n "$tty_state" ] && stty "$tty_state" 2>/dev/null
+    if [ -n "$tty_state" ]; then
+        stty "$tty_state" 2>/dev/null
+        tty_state=""
+    fi
 }
 
-if stty -g >/tmp/.kos-stty 2>/dev/null; then
-    tty_state=$(cat /tmp/.kos-stty)
-    trap cleanup EXIT INT TERM
+if tty_state=$(stty -g 2>/dev/null); then
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     stty raw -echo 2>/dev/null
     key=$(dd bs=1 count=1 2>/dev/null)
     cleanup
-    tty_state=""
     printf '%s' "$key"
 else
     # Нет терминала (pipe, cron) — читаем строку.

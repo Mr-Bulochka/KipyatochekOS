@@ -7,7 +7,75 @@
 # дневная кофейная палитра.
 # ==============================================================================
 
-[ -f /run/kos/theme.env ] && . /run/kos/theme.env
+_kos_unquote() {
+    _kos_v=$1
+    case "$_kos_v" in
+        \'*\')
+            _kos_v=${_kos_v#\'}
+            _kos_v=${_kos_v%\'}
+            _kos_out=
+            while :; do
+                case "$_kos_v" in
+                    *"'\\''"*)
+                        _kos_out="${_kos_out}${_kos_v%%"'\\''"*}'"
+                        _kos_v=${_kos_v#*"'\\''"}
+                        ;;
+                    *)
+                        _kos_out="$_kos_out$_kos_v"
+                        break
+                        ;;
+                esac
+            done
+            _kos_u=$_kos_out
+            ;;
+        \"*\")
+            _kos_v=${_kos_v#\"}
+            _kos_v=${_kos_v%\"}
+            _kos_bs='\'
+            _kos_out=
+            while :; do
+                case "$_kos_v" in
+                    *"$_kos_bs"*)
+                        _kos_out="${_kos_out}${_kos_v%%"$_kos_bs"*}"
+                        _kos_v=${_kos_v#*"$_kos_bs"}
+                        _kos_next=${_kos_v%"${_kos_v#?}"}
+                        _kos_v=${_kos_v#?}
+                        case "$_kos_next" in
+                            "$_kos_bs"|'"'|'$'|'`') _kos_out="${_kos_out}${_kos_next}" ;;
+                            '') _kos_out="${_kos_out}${_kos_bs}" ;;
+                            *) _kos_out="${_kos_out}${_kos_bs}${_kos_next}" ;;
+                        esac
+                        ;;
+                    *)
+                        _kos_out="$_kos_out$_kos_v"
+                        break
+                        ;;
+                esac
+            done
+            _kos_u=$_kos_out
+            ;;
+        *)
+            _kos_u=$_kos_v
+            ;;
+    esac
+}
+
+if [ -f /run/kos/theme.env ]; then
+    while IFS= read -r _kos_line || [ -n "$_kos_line" ]; do
+        case "$_kos_line" in
+            KOS_*=*)
+                _kos_key=${_kos_line%%=*}
+                _kos_val=${_kos_line#*=}
+                case "$_kos_key" in
+                    *[!A-Z0-9_]*) continue ;;
+                esac
+                _kos_unquote "$_kos_val"
+                eval "$_kos_key=\$_kos_u"
+                ;;
+        esac
+    done < /run/kos/theme.env
+fi
+unset _kos_line _kos_key _kos_val _kos_v _kos_out _kos_u _kos_bs _kos_next
 
 : "${KOS_MODE:=auto}"
 : "${KOS_PHASE:=day}"

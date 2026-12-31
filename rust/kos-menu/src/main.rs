@@ -3,19 +3,19 @@
 // ==============================================================================
 // Окно SDL2 (app_id=kos-menu) поверх рабочего стола: шапка с кружкой и «kOS»,
 // сетка видимых приложений из /usr/share/kos/apps в две колонки, цветные
-// пиксельные иконки 32px и шрифт kOS Pixel 20px. Цвета — из /run/kos/theme.env
-// (дневная палитра по умолчанию, как у kos-desktop).
+// пиксельные иконки 24px (с запасной app.png) и шрифт kOS Pixel 20/30px.
+// Цвета — из /run/kos/theme.env (дневная палитра по умолчанию, как у
+// kos-desktop).
 //
-// Мышь: наведение и клик — запуск через /usr/bin/kos-launch <id>. Клавиатура:
-// стрелки/WASD, Enter, Esc, 1..9 — быстрый запуск по номеру. Меню закрывается
-// по Esc, клику вне пунктов и потере фокуса; процесс завершается, чтобы
-// kos-menu-toggle мог открыть окно заново.
+// Мышь: наведение, клик и колесо — выбор и запуск через /usr/bin/kos-launch
+// <id>. Клавиатура: стрелки/WASD, Enter, Esc, 1..9 — быстрый запуск по номеру.
+// Меню закрывается по Esc, клику вне пунктов и потере фокуса; процесс
+// завершается, чтобы kos-menu-toggle мог открыть окно заново.
 // ==============================================================================
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 use std::ptr;
 use std::time::{Duration, Instant};
@@ -23,16 +23,17 @@ use std::time::{Duration, Instant};
 const WIN_W: i32 = 340;
 const WIN_H: i32 = 420;
 
+const ICON_SIZE: i32 = 24;
 const HEADER_H: i32 = 46;
 const FOOTER_H: i32 = 30;
 const MARGIN_X: i32 = 8;
 const COL_GAP: i32 = 6;
 const ROW_GAP: i32 = 6;
-const TILE_MIN_H: i32 = 54;
+const TILE_MIN_H: i32 = 50;
 const TILE_MAX_H: i32 = 70;
 
 const APPS_DIR: &str = "/usr/share/kos/apps";
-const ICONS_DIR: &str = "/usr/share/kos/icons";
+const ICONS_DIR: &str = "/usr/share/kos/icons/24";
 const FONT_PIXEL: &str = "/usr/share/fonts/kos/kos-pixel.ttf";
 const THEME_ENV: &str = "/run/kos/theme.env";
 
@@ -50,6 +51,7 @@ const SDL_WINDOWEVENT: u32 = 0x200;
 const SDL_KEYDOWN: u32 = 0x300;
 const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
+const SDL_MOUSEWHEEL: u32 = 0x403;
 
 const SDL_WINDOWEVENT_EXPOSED: u8 = 3;
 const SDL_WINDOWEVENT_RESIZED: u8 = 5;
@@ -203,7 +205,7 @@ impl Default for Theme {
 
 fn parse_hex(s: &str) -> Option<Rgb> {
     let s = s.trim().trim_matches('"').trim_start_matches('#');
-    if s.len() != 6 {
+    if s.len() != 6 || !s.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -344,7 +346,22 @@ fn load_apps() -> Vec<App> {
 }
 
 fn launch_app(id: &str) {
-    let _ = Command::new("/usr/bin/kos-launch").arg(id).spawn();
+    let mut child = match Command::new("/usr/bin/kos-launch").arg(id).spawn() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
 }
 
 // --- шрифты и иконки ----------------------------------------------------------
@@ -392,6 +409,18 @@ impl Fonts {
     }
 }
 
+fn sanitize_icon(name: &str) -> &str {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        "app"
+    } else {
+        name
+    }
+}
+
 struct Icons {
     textures: HashMap<String, *mut c_void>,
     failed: HashSet<String>,
@@ -433,13 +462,15 @@ impl Icons {
         }
     }
 
-    fn draw(&mut self, renderer: *mut c_void, path: &str, x: i32, y: i32, size: i32) {
-        let p = if Path::new(path).is_file() {
-            path.to_string()
-        } else {
-            format!("{}/32/app.png", ICONS_DIR)
-        };
-        if let Some(tex) = self.get(renderer, &p) {
+    fn draw_path(
+        &mut self,
+        renderer: *mut c_void,
+        path: &str,
+        x: i32,
+        y: i32,
+        size: i32,
+    ) -> bool {
+        if let Some(tex) = self.get(renderer, path) {
             let dst = SdlRect {
                 x,
                 y,
@@ -449,6 +480,21 @@ impl Icons {
             unsafe {
                 SDL_RenderCopy(renderer, tex, ptr::null(), &dst);
             }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn draw(&mut self, renderer: *mut c_void, icon: &str, x: i32, y: i32, size: i32) {
+        let name = sanitize_icon(icon);
+        let path = format!("{}/{}.png", ICONS_DIR, name);
+        if self.draw_path(renderer, &path, x, y, size) {
+            return;
+        }
+        if name != "app" {
+            let fallback = format!("{}/app.png", ICONS_DIR);
+            self.draw_path(renderer, &fallback, x, y, size);
         }
     }
 }
@@ -466,7 +512,7 @@ fn compute_layout(sw: i32, sh: i32, n: usize) -> Layout {
     let rows = if n == 0 { 1 } else { ((n + 1) / 2) as i32 };
     let top = 2 + HEADER_H + 2 + 4;
     let bottom = sh - (FOOTER_H + 4);
-    let avail_h = (bottom - top).max(rows * TILE_MIN_H);
+    let avail_h = (bottom - top).max(0);
     let tile_w = ((sw - MARGIN_X * 2 - COL_GAP) / 2).max(80);
     let mut tile_h = (avail_h - ROW_GAP * (rows - 1)) / rows;
     if tile_h > TILE_MAX_H {
@@ -738,14 +784,20 @@ fn draw_ui(
     frame(renderer, 0, 0, sw, sh, t.border, 255, 2);
 
     // Шапка: кружка, «kOS» и подпись «· меню».
-    let cup = format!("{}/32/cup.png", ICONS_DIR);
-    icons.draw(renderer, &cup, 10, 2 + (HEADER_H - 32) / 2, 32);
+    let title_x = 10 + ICON_SIZE + 8;
+    icons.draw(
+        renderer,
+        "cup",
+        10,
+        2 + (HEADER_H - ICON_SIZE) / 2,
+        ICON_SIZE,
+    );
     let title_y = 2 + (HEADER_H - 30) / 2;
     let title_w = draw_text(
         renderer,
         fonts.f30,
         "kOS",
-        50,
+        title_x,
         title_y,
         t.accent2,
         Some(t.bg_deep),
@@ -754,7 +806,7 @@ fn draw_ui(
         renderer,
         fonts.f20,
         "· меню",
-        50 + title_w + 4,
+        title_x + title_w + 4,
         title_y + 8,
         t.dim,
         None,
@@ -801,10 +853,15 @@ fn draw_ui(
             fill(renderer, tx + 4, ty + th - 4, tw - 8, 2, t.accent, 255);
         }
 
-        let block_h = 32 + 2 + 20;
+        let block_h = ICON_SIZE + 2 + 20;
         let by = ty + (th - block_h) / 2;
-        let icon_path = format!("{}/32/{}.png", ICONS_DIR, app.icon);
-        icons.draw(renderer, &icon_path, tx + (tw - 32) / 2, by, 32);
+        icons.draw(
+            renderer,
+            &app.icon,
+            tx + (tw - ICON_SIZE) / 2,
+            by,
+            ICON_SIZE,
+        );
 
         let label = fit_text(fonts.f20, &app.name, tw - 12);
         let lw = text_width(fonts.f20, &label);
@@ -814,7 +871,7 @@ fn draw_ui(
             fonts.f20,
             &label,
             tx + (tw - lw) / 2,
-            by + 34,
+            by + ICON_SIZE + 2,
             label_col,
             None,
         );
@@ -840,15 +897,31 @@ fn mtime_of(path: &str) -> Option<std::time::SystemTime> {
     fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
-// --- цикл приложения ----------------------------------------------------------
-fn run() -> Result<(), String> {
-    unsafe {
-        if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
-            return Err(format!("SDL_Init: {}", sdl_error()));
-        }
-        let _ = IMG_Init(IMG_INIT_PNG);
-    }
+const SDL_ENV_KEYS: [&str; 4] = [
+    "SDL_VIDEODRIVER",
+    "SDL_APP_NAME",
+    "SDL_VIDEO_WAYLAND_WMCLASS",
+    "SDL_VIDEO_X11_WMCLASS",
+];
 
+fn save_sdl_env() -> Vec<(&'static str, Option<OsString>)> {
+    SDL_ENV_KEYS
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect()
+}
+
+fn restore_sdl_env(saved: &[(&'static str, Option<OsString>)]) {
+    for (k, v) in saved {
+        match v {
+            Some(val) => std::env::set_var(k, val),
+            None => std::env::remove_var(k),
+        }
+    }
+}
+
+// --- цикл приложения ----------------------------------------------------------
+fn run(saved_env: &[(&'static str, Option<OsString>)]) -> Result<(), String> {
     // Имя приложения для Wayland (app_id окна в Sway) и X11.
     for (k, v) in [
         ("SDL_APP_NAME", "kos-menu"),
@@ -860,6 +933,13 @@ fn run() -> Result<(), String> {
                 SDL_SetHint(ck.as_ptr(), cv.as_ptr());
             }
         }
+    }
+
+    unsafe {
+        if SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0 {
+            return Err(format!("SDL_Init: {}", sdl_error()));
+        }
+        let _ = IMG_Init(IMG_INIT_PNG);
     }
 
     let fonts = Fonts::open();
@@ -897,6 +977,7 @@ fn run() -> Result<(), String> {
     unsafe {
         SDL_GetWindowSize(window, &mut sw, &mut sh);
     }
+    restore_sdl_env(saved_env);
 
     let apps = load_apps();
     let mut layout = compute_layout(sw, sh, apps.len());
@@ -923,6 +1004,10 @@ fn run() -> Result<(), String> {
                             }
                             SDL_WINDOWEVENT_SIZE_CHANGED | SDL_WINDOWEVENT_RESIZED => {
                                 SDL_GetWindowSize(window, &mut sw, &mut sh);
+                                if sw <= 0 || sh <= 0 {
+                                    sw = WIN_W;
+                                    sh = WIN_H;
+                                }
                                 layout = compute_layout(sw, sh, apps.len());
                                 dirty = true;
                             }
@@ -954,6 +1039,17 @@ fn run() -> Result<(), String> {
                             running = false;
                         } else if button == 3 {
                             running = false;
+                        }
+                    }
+                    SDL_MOUSEWHEEL => {
+                        let dy = buf_i32(&ev.0, 20);
+                        if dy != 0 {
+                            let step = if dy > 0 { -1 } else { 1 };
+                            let next = move_selection(selected, apps.len(), 0, step);
+                            if next != selected {
+                                selected = next;
+                                dirty = true;
+                            }
                         }
                     }
                     SDL_KEYDOWN => {
@@ -1047,7 +1143,10 @@ fn run() -> Result<(), String> {
 
 fn main() {
     // В kOS окно рисует Wayland (Sway). Если драйвер не задан, выбираем по
-    // окружению. SDL_APP_NAME задаёт app_id=kos-menu для Sway.
+    // окружению. SDL_VIDEO_WAYLAND_WMCLASS (и SDL_APP_NAME для sdl2-compat)
+    // задают app_id=kos-menu для Sway. Исходное окружение вернём после
+    // создания окна, чтобы запущенные приложения не унаследовали kos-menu.
+    let saved_env = save_sdl_env();
     if std::env::var_os("SDL_VIDEODRIVER").is_none()
         && std::env::var_os("WAYLAND_DISPLAY").is_some()
     {
@@ -1057,7 +1156,7 @@ fn main() {
     std::env::set_var("SDL_VIDEO_WAYLAND_WMCLASS", "kos-menu");
     std::env::set_var("SDL_VIDEO_X11_WMCLASS", "kos-menu");
 
-    if let Err(e) = run() {
+    if let Err(e) = run(&saved_env) {
         eprintln!("kos-menu: {}", e);
         std::process::exit(1);
     }

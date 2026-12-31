@@ -251,6 +251,7 @@ load_config() {
     [ -f "$RUNTIME_CONF" ] && read_conf_file "$RUNTIME_CONF"
 
     case "$mode" in auto|day|night|off) ;; *) mode=auto ;; esac
+    valid_timezone "$timezone" || timezone=local
 
     case "$hour_override" in
         ''|auto) hour_override="" ;;
@@ -302,6 +303,44 @@ maybe_load_config() {
 # ------------------------------------------------------------------------------
 # Время и фаза суток.
 # ------------------------------------------------------------------------------
+parse_tz_offset() { # $1 +HH:MM|+HHMM|+HH -> TZ_OFFSET_MIN; 0 при ошибке
+    off=$1
+    case "$off" in
+        +*|-*) ;;
+        *) return 1 ;;
+    esac
+    sign=${off%"${off#?}"}
+    rest=${off#?}
+    case "$rest" in
+        *:*)
+            oh=${rest%%:*}
+            om=${rest#*:}
+            case "$oh" in ''|*[!0-9]*) return 1 ;; esac
+            case "$om" in ''|*[!0-9]*) return 1 ;; esac
+            [ ${#oh} -le 2 ] || return 1
+            [ ${#om} -eq 2 ] || return 1
+            ;;
+        [0-9][0-9][0-9][0-9])
+            oh=${rest%??}
+            om=${rest#??}
+            ;;
+        [0-9][0-9])
+            oh=$rest
+            om=00
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    strip0 "$oh"; oh=$STRIP0
+    strip0 "$om"; om=$STRIP0
+    [ "$oh" -le 14 ] || return 1
+    [ "$om" -le 59 ] || return 1
+    TZ_OFFSET_MIN=$((oh * 60 + om))
+    [ "$sign" = "-" ] && TZ_OFFSET_MIN=$((-TZ_OFFSET_MIN))
+    return 0
+}
+
 compute_time() {
     if [ -n "$hour_override" ]; then
         HOUR=$hour_override
@@ -312,21 +351,16 @@ compute_time() {
                 set -- $(date '+%H %M' 2>/dev/null)
                 ;;
             +*|-*)
-                off=$timezone
-                sign=${off%"${off#?}"}
-                rest=${off#?}
-                oh=${rest%%:*}
-                om=${rest#*:}
-                [ "$om" = "$rest" ] && om=0
-                strip0 "$oh"; oh=$STRIP0
-                strip0 "$om"; om=$STRIP0
-                offmin=$((oh * 60 + om))
-                [ "$sign" = "-" ] && offmin=$((-offmin))
-                epoch=$(date -u '+%s' 2>/dev/null)
-                [ -z "$epoch" ] && epoch=0
-                local_s=$(( (epoch + offmin * 60) % 86400 ))
-                [ "$local_s" -lt 0 ] && local_s=$((local_s + 86400))
-                set -- $((local_s / 3600)) $(( (local_s % 3600) / 60 ))
+                if parse_tz_offset "$timezone"; then
+                    offmin=$TZ_OFFSET_MIN
+                    epoch=$(date -u '+%s' 2>/dev/null)
+                    [ -z "$epoch" ] && epoch=0
+                    local_s=$(( (epoch + offmin * 60) % 86400 ))
+                    [ "$local_s" -lt 0 ] && local_s=$((local_s + 86400))
+                    set -- $((local_s / 3600)) $(( (local_s % 3600) / 60 ))
+                else
+                    set -- $(date '+%H %M' 2>/dev/null)
+                fi
                 ;;
             *)
                 out=$(TZ="$timezone" date '+%H %M' 2>/dev/null)
@@ -476,19 +510,52 @@ emit_color() { # $1 имя, $2 hex
     printf 'KOS_%s=%s\nKOS_%s_RGB="%d;%d;%d"\n' "$1" "$2" "$1" "$HR" "$HG" "$HB"
 }
 
+dq_escape() { # $1 -> DQ_ESC: экранирование для двойных кавычек shell
+    _s=$1
+    _bs='\'
+    _o=
+    while [ -n "$_s" ]; do
+        _c=${_s%"${_s#?}"}
+        _s=${_s#?}
+        case "$_c" in
+            "$_bs"|'"'|'$'|'`') _o="$_o$_bs$_c" ;;
+            *) _o="$_o$_c" ;;
+        esac
+    done
+    DQ_ESC=$_o
+}
+
+sh_quote() { # $1 значение -> SHQ: безопасно для присваивания при source
+    case "$1" in
+        *[!A-Za-z0-9_./:+@%,=-]*)
+            dq_escape "$1"
+            SHQ="\"$DQ_ESC\""
+            ;;
+        *)
+            SHQ=$1
+            ;;
+    esac
+}
+
 write_theme_env() {
-    mkdir -p "$RUN_DIR" 2>/dev/null
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 1
     tmp="$THEME_ENV.tmp.$$"
-    {
+    note_user=$(printf '%s' "$USER_CONF" | tr '\n\r' '  ')
+    note_default=$(printf '%s' "$DEFAULT_CONF" | tr '\n\r' '  ')
+    sh_quote "$mode"; q_mode=$SHQ
+    sh_quote "$PHASE"; q_phase=$SHQ
+    sh_quote "$timezone"; q_tz=$SHQ
+    sh_quote "$WALLPAPER"; q_wall=$SHQ
+    if ! {
         echo "# kOS — текущая тема. Сгенерировано kos-daynight; не редактировать."
-        echo "# Настройки: $USER_CONF (по умолчанию $DEFAULT_CONF)"
-        echo "KOS_MODE=$mode"
-        echo "KOS_PHASE=$PHASE"
+        echo "# Настройки: $note_user (по умолчанию $note_default)"
+        echo "KOS_MODE=$q_mode"
+        echo "KOS_PHASE=$q_phase"
         echo "KOS_HOUR=$HOUR"
         echo "KOS_MIN=$MIN"
         echo "KOS_NIGHT=$NIGHT"
-        echo "KOS_TIMEZONE=$timezone"
-        echo "KOS_WALLPAPER=$WALLPAPER"
+        echo "KOS_TIMEZONE=$q_tz"
+        echo "KOS_WALLPAPER=$q_wall"
         emit_color BG "$BG"
         emit_color BG_DEEP "$BG_DEEP"
         emit_color PANEL "$PANEL"
@@ -511,30 +578,45 @@ write_theme_env() {
             printf 'KOS_ANSI%d=%s\nKOS_ANSI%d_RGB="%d;%d;%d"\n' "$i" "$c" "$i" "$HR" "$HG" "$HB"
             i=$((i + 1))
         done
-    } > "$tmp"
-    mv "$tmp" "$THEME_ENV"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$THEME_ENV"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 write_sway_colors() {
-    mkdir -p "$RUN_DIR" 2>/dev/null
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 1
     tmp="$SWAY_COLORS.tmp.$$"
-    {
+    if ! {
         echo "# kOS — цвета рамок Sway. Сгенерировано kos-daynight."
         echo "client.focused          $BORDER $BG_DEEP $TEXT_BRIGHT $ACCENT $BORDER"
         echo "client.focused_inactive $PANEL $BG_DEEP $MUTED $PANEL $PANEL"
         echo "client.unfocused        $PANEL_ALT $BG_DEEP $MUTED $PANEL_ALT $PANEL_ALT"
         echo "client.urgent           $URGENT $BG_DEEP $TEXT_BRIGHT $URGENT $URGENT"
-    } > "$tmp"
-    mv "$tmp" "$SWAY_COLORS"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$SWAY_COLORS"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 render_waybar() {
-    mkdir -p "$WAYBAR_DIR" 2>/dev/null
+    mkdir -p "$WAYBAR_DIR" 2>/dev/null || return 1
+    rc=0
     for name in config style.css bottom.json bottom.css sidebar.json sidebar.css; do
         src="$WAYBAR_TEMPLATES/$name"
         [ -f "$src" ] || continue
         tmp="$WAYBAR_DIR/$name.tmp.$$"
-        sed \
+        if sed \
             -e "s|@BG@|$BG|g" \
             -e "s|@BG_DEEP@|$BG_DEEP|g" \
             -e "s|@PANEL@|$PANEL|g" \
@@ -548,11 +630,20 @@ render_waybar() {
             -e "s|@MUTED@|$MUTED|g" \
             -e "s|@DIM@|$DIM|g" \
             -e "s|@URGENT@|$URGENT|g" \
-            "$src" > "$tmp" && mv "$tmp" "$WAYBAR_DIR/$name"
+            "$src" > "$tmp"; then
+            if ! mv "$tmp" "$WAYBAR_DIR/$name"; then
+                rm -f "$tmp"
+                rc=1
+            fi
+        else
+            rm -f "$tmp"
+            rc=1
+        fi
     done
     if [ -x /usr/bin/kos-shortcuts ]; then
-        KOS_SHORTCUTS_NO_RELOAD=1 /usr/bin/kos-shortcuts render "$WAYBAR_DIR" >/dev/null 2>&1
+        KOS_SHORTCUTS_NO_RELOAD=1 /usr/bin/kos-shortcuts render "$WAYBAR_DIR" >/dev/null 2>&1 || :
     fi
+    return $rc
 }
 
 foot_alpha() { # $1 файл -> FOOT_ALPHA
@@ -596,34 +687,61 @@ render_foot_one() { # $1 имя конфига (foot/dash/panel/bar/menu)
     dst="$FOOT_DIR/$name.ini"
     tmp="$dst.tmp.$$"
     # Всё до секции цветов ([colors...]) берём из шаблона.
-    awk '/^\[colors/{exit} {print}' "$src" > "$tmp"
+    if ! awk '/^\[colors/{exit} {print}' "$src" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
     foot_alpha "$src"
     if [ "$name" = "foot" ]; then
         # Пользовательский терминал: два слота foot — день и ночь.
         # SIGUSR1 включает [colors-dark] (день), SIGUSR2 — [colors-light] (ночь).
         if [ "$NIGHT" -ge 500 ]; then
-            awk -v ins="initial-color-theme=light" '
+            if awk -v ins="initial-color-theme=light" '
                 { print }
                 /^\[main\]/ && !done { print ins; done=1 }
-            ' "$tmp" > "$tmp.2" && mv "$tmp.2" "$tmp"
+            ' "$tmp" > "$tmp.2"; then
+                if ! mv "$tmp.2" "$tmp"; then
+                    rm -f "$tmp.2" "$tmp"
+                    return 1
+                fi
+            else
+                rm -f "$tmp.2" "$tmp"
+                return 1
+            fi
         fi
-        foot_colors_section colors-dark "$day_bg" "$day_text" "$day_accent" "$DAY_DIM" "$DAY_TEXT_BRIGHT" D "$FOOT_ALPHA" >> "$tmp"
-        echo "" >> "$tmp"
-        foot_colors_section colors-light "$night_bg" "$night_text" "$night_accent" "$NIGHT_DIM" "$NIGHT_TEXT_BRIGHT" N "$FOOT_ALPHA" >> "$tmp"
+        if ! {
+            foot_colors_section colors-dark "$day_bg" "$day_text" "$day_accent" "$DAY_DIM" "$DAY_TEXT_BRIGHT" D "$FOOT_ALPHA"
+            echo ""
+            foot_colors_section colors-light "$night_bg" "$night_text" "$night_accent" "$NIGHT_DIM" "$NIGHT_TEXT_BRIGHT" N "$FOOT_ALPHA"
+        } >> "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
         # Виджеты: обе секции одинаковые — текущая плавная палитра.
-        foot_colors_section colors-dark "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA" >> "$tmp"
-        echo "" >> "$tmp"
-        foot_colors_section colors-light "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA" >> "$tmp"
+        if ! {
+            foot_colors_section colors-dark "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
+            echo ""
+            foot_colors_section colors-light "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
+        } >> "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     fi
-    mv "$tmp" "$dst"
+    if ! mv "$tmp" "$dst"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 render_foot() {
-    mkdir -p "$FOOT_DIR" 2>/dev/null
+    mkdir -p "$FOOT_DIR" 2>/dev/null || return 1
+    rc=0
     for name in foot dash panel bar menu; do
-        render_foot_one "$name"
+        render_foot_one "$name" || rc=1
     done
+    return $rc
 }
 
 # ------------------------------------------------------------------------------
@@ -798,34 +916,39 @@ arrange_widgets() {
 
 log_apply() {
     msg="$(date '+%H:%M:%S') theme: mode=$mode phase=$PHASE hour=$HOUR night=$NIGHT wallpaper=$(basename "$WALLPAPER")"
-    echo "$msg" >> "$LOG" 2>/dev/null
-    [ -w /dev/ttyS0 ] && echo "kOS $msg" > /dev/ttyS0 2>/dev/null
+    echo "$msg" >> "$LOG" 2>/dev/null || :
+    if [ -w /dev/ttyS0 ]; then
+        echo "kOS $msg" > /dev/ttyS0 2>/dev/null || :
+    fi
+    return 0
 }
 
 render_only() {
     load_config
     compute_all
-    write_theme_env
-    write_sway_colors
-    render_waybar
-    render_foot
+    write_theme_env || return 1
+    write_sway_colors || return 1
+    render_waybar || return 1
+    render_foot || return 1
+    return 0
 }
 
 apply_all() {
     load_config
     compute_all
-    write_theme_env
-    write_sway_colors
-    render_waybar
-    render_foot
+    write_theme_env || return 1
+    write_sway_colors || return 1
+    render_waybar || return 1
+    render_foot || return 1
     set_wallpaper
     reload_waybar
     reload_sway
     reload_foot
     restart_fetch
     arrange_widgets
-    printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null
+    printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null || :
     log_apply
+    return 0
 }
 
 run_daemon() {
@@ -889,12 +1012,21 @@ valid_mode() {
     case "$1" in auto|day|night|off) return 0 ;; *) return 1 ;; esac
 }
 
+valid_key() {
+    case "$1" in
+        ''|*[!A-Za-z0-9_]*) return 1 ;;
+    esac
+    return 0
+}
+
 valid_timezone() {
     tz=$1
     case "$tz" in
-        ''|local|UTC) return 0 ;;
-        +[0-9][0-9]:[0-9][0-9]|-[0-9][0-9]:[0-9][0-9]) return 0 ;;
-        +[0-9][0-9][0-9][0-9]|-[0-9][0-9][0-9][0-9]) return 0 ;;
+        ''|local) return 0 ;;
+        +*|-*)
+            parse_tz_offset "$tz"
+            return $?
+            ;;
         [A-Za-z]*)
             case "$tz" in *[!A-Za-z0-9_+/-]*) return 1 ;; esac
             return 0 ;;
@@ -914,67 +1046,140 @@ cmdline_has_key() { # $1 ключ (mode|timezone|hour)
     grep -q "kos\.theme\.$1=" /proc/cmdline 2>/dev/null
 }
 
+filter_out_key() { # $1 файл, $2 ключ -> строки файла без key=...
+    awk -v key="$2" '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            t = line
+            sub(/^[ \t]+/, "", t)
+            if (substr(t, 1, length(key)) == key) {
+                rest = substr(t, length(key) + 1)
+                sub(/^[ \t]+/, "", rest)
+                if (substr(rest, 1, 1) == "=") next
+            }
+            print
+        }
+    ' "$1"
+}
+
 runtime_set() { # $1 ключ, $2 значение — только если ключ задан в cmdline
+    valid_key "$1" || return 1
     cmdline_has_key "$1" || return 0
     f=$RUNTIME_CONF
-    mkdir -p "$(dirname "$f")" 2>/dev/null
+    mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
     tmp="$f.tmp.$$"
     if [ -f "$f" ]; then
-        grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+        if ! filter_out_key "$f" "$1" > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
-        : > "$tmp"
+        if ! : > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     fi
-    printf '%s=%s\n' "$1" "$2" >> "$tmp"
-    mv "$tmp" "$f"
+    if ! printf '%s=%s\n' "$1" "$2" >> "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$f"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 runtime_unset() { # $1 ключ
+    valid_key "$1" || return 1
     f=$RUNTIME_CONF
     [ -f "$f" ] || return 0
     tmp="$f.tmp.$$"
-    grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
-    mv "$tmp" "$f"
+    if ! filter_out_key "$f" "$1" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$f"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
 }
 
 conf_set() { # $1 ключ, $2 значение
+    valid_key "$1" || return 1
     f=$USER_CONF
-    mkdir -p "$(dirname "$f")" 2>/dev/null
+    mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
     tmp="$f.tmp.$$"
     if [ -f "$f" ]; then
-        grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
+        if ! filter_out_key "$f" "$1" > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
-        {
+        if ! {
             echo "# kOS — пользовательская тема «день/ночь»."
             echo "# Меняйте через: kos daynight set <ключ> <значение>"
-        } > "$tmp"
+        } > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
     fi
-    printf '%s=%s\n' "$1" "$2" >> "$tmp"
-    mv "$tmp" "$f"
+    if ! printf '%s=%s\n' "$1" "$2" >> "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$f"; then
+        rm -f "$tmp"
+        return 1
+    fi
     sync 2>/dev/null || true
-    runtime_set "$1" "$2"
+    runtime_set "$1" "$2" || return 1
+    return 0
 }
 
 conf_unset() { # $1 ключ
+    valid_key "$1" || return 1
     f=$USER_CONF
-    [ -f "$f" ] || return 0
-    tmp="$f.tmp.$$"
-    grep -v "^[[:space:]]*$1[[:space:]]*=" "$f" > "$tmp" 2>/dev/null || : > "$tmp"
-    mv "$tmp" "$f"
-    sync 2>/dev/null || true
-    runtime_unset "$1"
+    rc=0
+    if [ -f "$f" ]; then
+        tmp="$f.tmp.$$"
+        if filter_out_key "$f" "$1" > "$tmp"; then
+            if ! mv "$tmp" "$f"; then
+                rm -f "$tmp"
+                rc=1
+            fi
+        else
+            rm -f "$tmp"
+            rc=1
+        fi
+        sync 2>/dev/null || true
+    fi
+    runtime_unset "$1" || rc=1
+    return $rc
 }
 
 conf_reset_all() {
     f=$USER_CONF
-    mkdir -p "$(dirname "$f")" 2>/dev/null
+    mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
     tmp="$f.tmp.$$"
-    {
+    if ! {
         echo "# kOS — пользовательская тема «день/ночь»."
         echo "# Значения по умолчанию — в /etc/kos/theme.conf."
-    } > "$tmp"
-    mv "$tmp" "$f"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$f"; then
+        rm -f "$tmp"
+        return 1
+    fi
     sync 2>/dev/null || true
-    rm -f "$RUNTIME_CONF"
+    if [ -e "$RUNTIME_CONF" ]; then
+        rm -f "$RUNTIME_CONF" || return 1
+    fi
+    return 0
 }
 
 is_color_key() {
@@ -1024,6 +1229,7 @@ cmd_status() {
     echo "                accent $ACCENT  text $TEXT  muted $MUTED"
     echo "  Светила:      солнце $SUN_HEX  луна $MOON"
     [ -n "$hour_override" ] && echo "  Подмена часа: $hour_override (тест/скриншоты)"
+    return 0
 }
 
 cmd_list() {
@@ -1046,19 +1252,19 @@ cmd_set() {
     case "$skey" in
         mode)
             valid_mode "$sval" || { echo "Режим должен быть auto|day|night|off" >&2; exit 2; }
-            conf_set mode "$sval"
+            conf_set mode "$sval" || { echo "Не удалось сохранить режим" >&2; exit 1; }
             ;;
         timezone)
             valid_timezone "$sval" || { echo "Часовой пояс: Asia/Yekaterinburg или +05:00" >&2; exit 2; }
-            conf_set timezone "$sval"
+            conf_set timezone "$sval" || { echo "Не удалось сохранить часовой пояс" >&2; exit 1; }
             ;;
         hour)
             valid_hour "$sval" || { echo "Час: 0..23 или auto" >&2; exit 2; }
             if [ -z "$sval" ] || [ "$sval" = "auto" ]; then
-                conf_unset hour
+                conf_unset hour || { echo "Не удалось сбросить час" >&2; exit 1; }
             else
                 strip0 "$sval"; hh=$STRIP0
-                conf_set hour "$hh"
+                conf_set hour "$hh" || { echo "Не удалось сохранить час" >&2; exit 1; }
             fi
             ;;
         *)
@@ -1068,7 +1274,7 @@ cmd_set() {
                     echo "Цвет должен быть в формате #rrggbb" >&2
                     exit 2
                 fi
-                conf_set "$skey" "$NORM_HEX"
+                conf_set "$skey" "$NORM_HEX" || { echo "Не удалось сохранить цвет" >&2; exit 1; }
             else
                 echo "Неизвестный ключ: $skey" >&2
                 echo "Ключи: mode, timezone, hour, day_*, night_*, sun_morning, sun_evening, moon" >&2
@@ -1076,7 +1282,10 @@ cmd_set() {
             fi
             ;;
     esac
-    apply_all
+    if ! apply_all; then
+        echo "Не удалось применить тему" >&2
+        exit 1
+    fi
     echo "Сохранено: $skey=$sval"
     echo "Тема применена: режим $mode, фаза $PHASE, обои $(basename "$WALLPAPER")"
 }
@@ -1095,13 +1304,30 @@ cmd_get() {
 
 cmd_reset() {
     if [ -n "$1" ]; then
-        conf_unset "$1"
+        if ! valid_key "$1"; then
+            echo "Неверное имя ключа: $1 (допустимы A-Za-z0-9_)" >&2
+            exit 2
+        fi
+        if ! conf_unset "$1"; then
+            echo "Не удалось сбросить ключ: $1" >&2
+            exit 1
+        fi
+        if ! apply_all; then
+            echo "Не удалось применить тему" >&2
+            exit 1
+        fi
         echo "Сброшено: $1"
     else
-        conf_reset_all
+        if ! conf_reset_all; then
+            echo "Не удалось сбросить настройки" >&2
+            exit 1
+        fi
+        if ! apply_all; then
+            echo "Не удалось применить тему" >&2
+            exit 1
+        fi
         echo "Сброшены все пользовательские настройки темы"
     fi
-    apply_all
 }
 
 cmd_hour() {
@@ -1111,15 +1337,21 @@ cmd_hour() {
         return
     fi
     if [ "$1" = "auto" ] || [ "$1" = "off" ]; then
-        conf_unset hour
-        apply_all
+        conf_unset hour || { echo "Не удалось сбросить час" >&2; exit 1; }
+        if ! apply_all; then
+            echo "Не удалось применить тему" >&2
+            exit 1
+        fi
         echo "Подмена часа выключена (auto)"
         return
     fi
     valid_hour "$1" || { echo "Час: 0..23 или auto" >&2; exit 2; }
     strip0 "$1"; hh=$STRIP0
-    conf_set hour "$hh"
-    apply_all
+    conf_set hour "$hh" || { echo "Не удалось сохранить час" >&2; exit 1; }
+    if ! apply_all; then
+        echo "Не удалось применить тему" >&2
+        exit 1
+    fi
     echo "Подмена часа: $hh (тест/скриншоты; сброс: kos daynight hour auto)"
 }
 
@@ -1184,10 +1416,16 @@ EOF
 # ------------------------------------------------------------------------------
 case "$1" in
     --render|render)
-        render_only
+        if ! render_only; then
+            echo "kos-daynight: не удалось записать файлы темы" >&2
+            exit 1
+        fi
         ;;
     --apply|apply)
-        apply_all
+        if ! apply_all; then
+            echo "kos-daynight: не удалось применить тему" >&2
+            exit 1
+        fi
         ;;
     run|daemon|"")
         run_daemon
@@ -1201,8 +1439,11 @@ case "$1" in
             echo "$mode"
         else
             valid_mode "$2" || { echo "Режим должен быть auto|day|night|off" >&2; exit 2; }
-            conf_set mode "$2"
-            apply_all
+            conf_set mode "$2" || { echo "Не удалось сохранить режим" >&2; exit 1; }
+            if ! apply_all; then
+                echo "Не удалось применить тему" >&2
+                exit 1
+            fi
             echo "Режим: $2"
         fi
         ;;
@@ -1212,8 +1453,11 @@ case "$1" in
             echo "$timezone"
         else
             valid_timezone "$2" || { echo "Часовой пояс: Asia/Yekaterinburg или +05:00" >&2; exit 2; }
-            conf_set timezone "$2"
-            apply_all
+            conf_set timezone "$2" || { echo "Не удалось сохранить часовой пояс" >&2; exit 1; }
+            if ! apply_all; then
+                echo "Не удалось применить тему" >&2
+                exit 1
+            fi
             echo "Часовой пояс: $2"
         fi
         ;;

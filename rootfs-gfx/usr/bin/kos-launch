@@ -13,6 +13,12 @@ if [ -z "$id" ]; then
     echo "usage: kos-launch <app>" >&2
     exit 2
 fi
+case "$id" in
+    *[!a-zA-Z0-9_-]*)
+        echo "kos-launch: недопустимый id приложения: '$id'" >&2
+        exit 2
+        ;;
+esac
 
 f="$APPS_DIR/$id.desktop"
 if [ ! -f "$f" ]; then
@@ -20,11 +26,20 @@ if [ ! -f "$f" ]; then
     exit 1
 fi
 
-field() { sed -n "s/^$1=//p" "$f" | head -n 1 | tr -d '\r'; }
+trim() { sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+field() { sed -n "s/^$1=//p" "$f" | head -n 1 | tr -d '\r' | trim; }
 
 exec_cmd=$(field Exec)
 ws=$(field Workspace)
+hidden=$(field Hidden)
 req=$(field Requires)
+
+case "$hidden" in
+    true|1|yes)
+        echo "kos-launch: приложение '$id' скрыто" >&2
+        exit 1
+        ;;
+esac
 
 if [ -n "$req" ]; then
     case "$req" in
@@ -32,6 +47,7 @@ if [ -n "$req" ]; then
         doom) st=$(cat /persist/doom 2>/dev/null || cat /run/kos/doom 2>/dev/null || echo off) ;;
         *) st=on ;;
     esac
+    st=$(printf '%s' "$st" | tr -d '\r' | trim)
     if [ "$st" != "on" ]; then
         echo "kos-launch: '$id' выключено" >&2
         exit 1
@@ -42,6 +58,33 @@ if [ -z "$exec_cmd" ]; then
     echo "kos-launch: у '$id' не задана команда Exec" >&2
     exit 1
 fi
+
+if ! command -v setsid >/dev/null 2>&1; then
+    echo "kos-launch: не найдена утилита setsid" >&2
+    exit 127
+fi
+if ! command -v sh >/dev/null 2>&1 && [ ! -x /bin/sh ]; then
+    echo "kos-launch: не найден sh" >&2
+    exit 127
+fi
+
+cmd_word=$(printf '%s' "$exec_cmd" | sed 's/[[:space:]].*//')
+case "$cmd_word" in
+    /*)
+        if [ ! -x "$cmd_word" ]; then
+            echo "kos-launch: команда не найдена: $cmd_word" >&2
+            exit 127
+        fi
+        ;;
+    *[!A-Za-z0-9_./-]*|'')
+        ;;
+    *)
+        if ! command -v "$cmd_word" >/dev/null 2>&1; then
+            echo "kos-launch: команда не найдена: $cmd_word" >&2
+            exit 127
+        fi
+        ;;
+esac
 
 if [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; then
     swaymsg -- workspace "$ws" >/dev/null 2>&1 || true

@@ -30,6 +30,18 @@ RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
 DEFAULT_TASKBAR="app:term,app:files,app:web,app:settings"
 DEFAULT_DESKTOP="app:term,app:files,app:web,app:settings"
 
+# Пути и имена не должны раскрываться как шаблоны shell.
+set -f
+
+sh_quote() { # $1 -> SH_QUOTED: строка в одинарных кавычках для sh -c
+    SH_QUOTED="'$(printf '%s' "$1" | sed "s/'/'\\\\''/g")'"
+}
+
+json_escape() { # $1 -> stdout: экранирование строки для JSON
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g' -e 's/\r/\\r/g' \
+        | awk 'BEGIN { ORS = "" } NR > 1 { print "\\n" } { print }'
+}
+
 if [ -n "$KOS_SHORTCUTS_USER" ]; then
     USER_CONF="$KOS_SHORTCUTS_USER"
 elif grep -q ' /persist ' /proc/mounts 2>/dev/null; then
@@ -162,7 +174,7 @@ item_icon() { # $1 элемент -> ITEM_ICON (имя файла в /usr/share/
             esac
             ;;
     esac
-    if [ -d "$ICONS_DIR" ] && [ ! -f "$ICONS_DIR/$ITEM_ICON.xpm" ]; then
+    if [ -d "$ICONS_DIR" ] && [ ! -f "$ICONS_DIR/32/$ITEM_ICON.xpm" ]; then
         ITEM_ICON=app
     fi
 }
@@ -171,7 +183,10 @@ item_click() { # $1 элемент -> ITEM_CLICK (команда для on-click
     item_kind "$1"
     case "$KIND" in
         app) ITEM_CLICK="/usr/bin/kos-launch $REST" ;;
-        dir|file) ITEM_CLICK="/usr/bin/kos-open $REST" ;;
+        dir|file)
+            sh_quote "$REST"
+            ITEM_CLICK="/usr/bin/kos-open -- $SH_QUOTED"
+            ;;
     esac
 }
 
@@ -237,7 +252,10 @@ filter_items() { # $1 список через запятую -> FILTERED (тол
     FILTERED=$out
 }
 
-list_has() { case ",$1," in *",$2,"*) return 0 ;; *) return 1 ;; esac; }
+list_has() {
+    [ -n "$2" ] || return 1
+    printf '%s\n' "$1" | tr ',' '\n' | grep -Fxq -- "$2"
+}
 
 raw_add() { # $1 список $2 элемент -> RESULT
     if list_has "$1" "$2"; then RESULT=$1; else RESULT="${1:+$1,}$2"; fi
@@ -263,8 +281,9 @@ render() {
     BORDER="#3a2819"; BORDER_HI="#583f2a"; ACCENT="#e0a97a"; ACCENT2="#e7bc97"
     TEXT="#eadccb"; TEXT_BRIGHT="#f1e8dd"; MUTED="#a6927e"; DIM="#5d4a3a"
     URGENT="#d37e60"
-    if [ -f "$RUN_DIR/theme.env" ]; then
-        . "$RUN_DIR/theme.env"
+    theme_file="${KOS_THEME_RUN:-$RUN_DIR}/theme.env"
+    if [ -f "$theme_file" ]; then
+        . "$theme_file"
         BG=${KOS_BG:-$BG}; BG_DEEP=${KOS_BG_DEEP:-$BG_DEEP}
         PANEL=${KOS_PANEL:-$PANEL}; PANEL_ALT=${KOS_PANEL_ALT:-$PANEL_ALT}
         BORDER=${KOS_BORDER:-$BORDER}; BORDER_HI=${KOS_BORDER_HI:-$BORDER_HI}
@@ -276,7 +295,10 @@ render() {
     conf_read
     filter_items "$CONF_TASKBAR"; tb_items=$FILTERED
 
-    mkdir -p "$out_dir" 2>/dev/null
+    if ! mkdir -p "$out_dir" 2>/dev/null; then
+        echo "Не удалось создать каталог для таскбара: $out_dir" >&2
+        return 1
+    fi
 
     mods_file="$out_dir/bottom.mods.$$"
     body_file="$out_dir/bottom.body.$$"
@@ -294,16 +316,17 @@ render() {
         item_name "$it"; nm=$ITEM_NAME
         item_icon "$it"; ic=$ITEM_ICON
         item_click "$it"; clk=$ITEM_CLICK
+        nm_j=$(json_escape "$nm")
+        clk_j=$(json_escape "$clk")
         if [ -s "$mods_file" ]; then
-            printf ', "image#pin-%d"' "$n" >> "$mods_file"
+            printf ', "custom/pin-%d"' "$n" >> "$mods_file"
         else
-            printf '"image#pin-%d"' "$n" >> "$mods_file"
+            printf '"custom/pin-%d"' "$n" >> "$mods_file"
         fi
-        printf '  "image#pin-%d": {\n' "$n" >> "$body_file"
-        printf '    "path": "%s/32/%s.xpm",\n' "$ICONS_DIR" "$ic" >> "$body_file"
-        printf '    "size": 32,\n' >> "$body_file"
-        printf '    "tooltip": "%s",\n' "$nm" >> "$body_file"
-        printf '    "on-click": "%s"\n' "$clk" >> "$body_file"
+        printf '  "custom/pin-%d": {\n' "$n" >> "$body_file"
+        printf '    "format": " ",\n' >> "$body_file"
+        printf '    "tooltip": "%s",\n' "$nm_j" >> "$body_file"
+        printf '    "on-click": "%s"\n' "$clk_j" >> "$body_file"
         printf '  },\n' >> "$body_file"
         printf '%d|%s|%s\n' "$n" "$ic" "$nm" >> "$out_dir/bottom.icons.$$"
     done
@@ -317,12 +340,11 @@ render() {
         echo '  "position": "bottom",'
         echo '  "height": 56,'
         echo '  "spacing": 6,'
-        echo '  "modules-left": ["image#pin-menu"],'
+        echo '  "modules-left": ["custom/pin-menu"],'
         printf '  "modules-center": [%s],\n' "${mods#, }"
         echo '  "modules-right": ["custom/card"],'
-        echo '  "image#pin-menu": {'
-        echo "    \"path\": \"$ICONS_DIR/32/cup.xpm\","
-        echo '    "size": 32,'
+        echo '  "custom/pin-menu": {'
+        echo '    "format": " ",'
         echo '    "tooltip": "Меню kOS",'
         echo '    "on-click": "/usr/bin/kos-menu-toggle"'
         echo '  },'
@@ -351,25 +373,47 @@ window#waybar {
     border-top: 2px solid $BORDER;
 }
 
-#image {
+#custom-pin-menu {
+    min-width: 32px;
+    min-height: 32px;
+    background-color: $PANEL_ALT;
+    border: 2px solid $BORDER;
+    margin: 6px 8px 6px 12px;
+    padding: 4px;
+    box-shadow: 2px 2px 0 $BG_DEEP;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file://$ICONS_DIR/32/cup.xpm");
+}
+
+#custom-pin-menu:hover {
+    background-color: $PANEL;
+    border-color: $BORDER_HI;
+}
+EOF
+        while IFS='|' read -r pn pic pnm; do
+            cat <<EOF
+#custom-pin-$pn {
+    min-width: 32px;
+    min-height: 32px;
     background-color: $PANEL;
     border: 2px solid $BORDER;
     margin: 6px 0;
     padding: 4px;
     box-shadow: 2px 2px 0 $BG_DEEP;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 32px 32px;
+    background-image: url("file://$ICONS_DIR/32/$pic.xpm");
 }
 
-#image.pin-menu {
-    margin-left: 12px;
-    margin-right: 8px;
-    background-color: $PANEL_ALT;
-}
-
-#image:hover {
+#custom-pin-$pn:hover {
     background-color: $PANEL_ALT;
     border-color: $BORDER_HI;
 }
 EOF
+        done < "$out_dir/bottom.icons.$$"
         cat <<EOF
 
 #custom-card {
@@ -392,8 +436,13 @@ EOF
     rm -f "$mods_file" "$body_file" "$sel_file" "$out_dir/bottom.icons.$$"
 
     if [ -z "$KOS_SHORTCUTS_NO_RELOAD" ]; then
-        pids=$(pidof waybar 2>/dev/null)
-        [ -n "$pids" ] && kill -USR2 $pids 2>/dev/null
+        # Перезагружаем только нижний таскбар: верхняя панель и сайдбар не
+        # пересоздают layer-surface, поэтому рабочий стол не дёргается.
+        for wp in $(pidof waybar 2>/dev/null); do
+            if grep -aq 'bottom\.json' "/proc/$wp/cmdline" 2>/dev/null; then
+                kill -USR2 "$wp" 2>/dev/null
+            fi
+        done
     fi
     return 0
 }
@@ -403,6 +452,7 @@ cmd_list() {
     conf_read
     filter_items "$CONF_TASKBAR"; tb=$FILTERED
     filter_items "$CONF_DESKTOP"; dt=$FILTERED
+    set +f
     for f in "$APPS_DIR"/*.desktop; do
         [ -f "$f" ] || continue
         id=$(basename "$f" .desktop)
@@ -415,6 +465,7 @@ cmd_list() {
         list_has "$dt" "app:$id" && dt_f=1
         printf '%s|%s|%s|%s|%s\n' "$id" "$nm" "$ic" "$tb_f" "$dt_f"
     done
+    set -f
 }
 
 cmd_get() {

@@ -3,12 +3,11 @@
   "position": "top",
   "height": 40,
   "spacing": 8,
-  "modules-left": ["image#logo", "custom/logo", "custom/termbox"],
-  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "image#power"],
+  "modules-left": ["custom/logo-icon", "custom/logo", "custom/termbox"],
+  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power-icon"],
 
-  "image#logo": {
-    "path": "/usr/share/kos/icons/24/cup.xpm",
-    "size": 24,
+  "custom/logo-icon": {
+    "format": " ",
     "tooltip": false,
     "on-click": "swaymsg workspace \"1:home\""
   },
@@ -42,12 +41,12 @@
     "exec": "/usr/bin/kos-clock",
     "interval": 20,
     "format": "{}",
-    "tooltip": false
+    "tooltip": false,
+    "on-click": "/usr/bin/kos-cal-toggle"
   },
 
-  "image#power": {
-    "path": "/usr/share/kos/icons/24/power.xpm",
-    "size": 24,
+  "custom/power-icon": {
+    "format": " ",
     "tooltip": "Выход",
     "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
   }

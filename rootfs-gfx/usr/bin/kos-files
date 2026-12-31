@@ -8,8 +8,24 @@
 export TERM=xterm-256color
 . /usr/bin/kos-theme-env
 # Можно открыть конкретную папку: kos-files /root/Documents
-cd "${1:-/}" 2>/dev/null || cd /
+cd -- "${1:-/}" 2>/dev/null || cd /
 page=0
+
+tmp=""
+cleanup() {
+    if [ -n "$tmp" ]; then
+        rm -f -- "$tmp"
+        tmp=""
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+tmp=$(mktemp "${TMPDIR:-/tmp}/kos-files.XXXXXX") || {
+    printf 'kos-files: не удалось создать временный файл\n' >&2
+    exit 1
+}
 
 while :; do
     . /usr/bin/kos-theme-env
@@ -20,14 +36,14 @@ while :; do
     printf '\033[48;2;%sm\033[2J\033[H' "$KOS_BG_RGB"
     printf '\n  %skOS%s files  %s%s%s\n\n' "$ACC" "$RST" "$MUTE" "$PWD" "$RST"
 
-    ls -1A > /tmp/kos-files.list 2>/dev/null
-    total=$(wc -l < /tmp/kos-files.list 2>/dev/null)
+    ls -1A > "$tmp" 2>/dev/null
+    total=$(wc -l < "$tmp" 2>/dev/null)
     [ -z "$total" ] && total=0
 
     start=$((page * 9 + 1))
     end=$((start + 8))
     i=1
-    sed -n "${start},${end}p" /tmp/kos-files.list 2>/dev/null | while IFS= read -r name; do
+    sed -n "${start},${end}p" "$tmp" 2>/dev/null | while IFS= read -r name; do
         if [ -d "$name" ]; then
             printf '  %s[%d]%s %s/\n' "$DIR" "$i" "$RST" "$name"
         else
@@ -47,14 +63,14 @@ while :; do
         p) [ "$page" -gt 0 ] && page=$((page - 1)) ;;
         [1-9])
             n=$((page * 9 + key))
-            name=$(sed -n "${n}p" /tmp/kos-files.list 2>/dev/null)
+            name=$(sed -n "${n}p" "$tmp" 2>/dev/null)
             if [ -n "$name" ] && [ -d "$name" ]; then
-                cd "$name" 2>/dev/null
+                cd -- "$name" 2>/dev/null
                 page=0
             elif [ -n "$name" ] && [ -f "$name" ]; then
                 clear
                 printf '\n  %s%s%s\n\n' "$ACC" "$name" "$RST"
-                head -n 40 "$name" 2>/dev/null
+                head -n 40 -- "$name" 2>/dev/null
                 printf '\n\n  %sEnter — назад%s' "$MUTE" "$RST"
                 read -r _
             fi

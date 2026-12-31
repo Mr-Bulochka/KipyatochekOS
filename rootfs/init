@@ -131,24 +131,41 @@ fi
 # ------------------------------------------------------------------------------
 PERSIST=""
 FALLBACK=""
+try_persist_dev() {
+    pdev="$1"
+    [ -b "$pdev" ] || return 1
+    # /persist — только данные: без исполнения файлов, устройств и setuid.
+    mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$pdev" /persist 2>/dev/null || return 1
+    label=$(blkid -o value -s LABEL "$pdev" 2>/dev/null)
+    if [ "$label" = "KOSDATA" ] || [ -f /persist/.kos-persist ] || \
+       [ -f /persist/theme ] || [ -f /persist/boot.count ]; then
+        PERSIST="$pdev"
+        return 0
+    fi
+    # Это не /persist (например, загрузочный KOSBOOT) — ищем дальше.
+    umount /persist 2>/dev/null
+    [ -z "$FALLBACK" ] && FALLBACK="$pdev"
+    return 1
+}
 # Сначала ищем раздел KOSDATA (установленная система или persist.img), затем
 # любой vfat, который удалось смонтировать (старое поведение).
 for dev in /dev/vda1 /dev/vda2 /dev/vdb1 /dev/vdb2 /dev/sda1 /dev/sda2 \
            /dev/nvme0n1p1 /dev/nvme0n1p2 /dev/mmcblk0p1 /dev/mmcblk0p2 \
            /dev/vda /dev/vdb /dev/sda; do
-    [ -b "$dev" ] || continue
-    # /persist — только данные: без исполнения файлов, устройств и setuid.
-    mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$dev" /persist 2>/dev/null || continue
-    label=$(blkid -o value -s LABEL "$dev" 2>/dev/null)
-    if [ "$label" = "KOSDATA" ] || [ -f /persist/.kos-persist ] || \
-       [ -f /persist/theme ] || [ -f /persist/boot.count ]; then
-        PERSIST="$dev"
-        break
-    fi
-    # Это не /persist (например, загрузочный KOSBOOT) — ищем дальше.
-    umount /persist 2>/dev/null
-    [ -z "$FALLBACK" ] && FALLBACK="$dev"
+    try_persist_dev "$dev" && break
 done
+# Если kOS установлен на другой диск (/dev/sdb, /dev/nvme1n1 и т.п.),
+# ищем KOSDATA среди всех блочных устройств, которые видит система.
+if [ -z "$PERSIST" ]; then
+    for d in /sys/class/block/*; do
+        [ -e "$d" ] || continue
+        name="${d##*/}"
+        case "$name" in
+            loop*|ram*|zram*|sr*|dm-*|md*|nbd*|fd*) continue ;;
+        esac
+        try_persist_dev "/dev/$name" && break
+    done
+fi
 if [ -z "$PERSIST" ] && [ -n "$FALLBACK" ]; then
     if mount -t vfat -o rw,umask=077,nosuid,nodev,noexec "$FALLBACK" /persist 2>/dev/null; then
         PERSIST="$FALLBACK"
@@ -216,10 +233,16 @@ fi
 PIXBUF_CACHE=/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
 if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
     mkdir -p "${PIXBUF_CACHE%/*}"
-    if ! gdk-pixbuf-query-loaders --update-cache 2>/dev/null || [ ! -s "$PIXBUF_CACHE" ]; then
+    gdk-pixbuf-query-loaders --update-cache 2>/dev/null
+    if [ ! -s "$PIXBUF_CACHE" ] || ! grep -q xpm "$PIXBUF_CACHE" 2>/dev/null; then
         # Запасной путь: пишем кеш сами, если апдейт не сработал.
         gdk-pixbuf-query-loaders > "$PIXBUF_CACHE" 2>/dev/null
     fi
+fi
+# База MIME (shared-mime-info): gdk-pixbuf определяет формат через GIO,
+# и без mime.cache XPM/PNG-иконки Waybar и обои swaybg не распознаются.
+if [ ! -s /usr/share/mime/mime.cache ] && command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database /usr/share/mime >/dev/null 2>&1
 fi
 if command -v fc-cache >/dev/null 2>&1; then
     fc-cache -f >/dev/null 2>&1

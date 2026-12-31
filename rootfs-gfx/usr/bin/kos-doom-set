@@ -22,5 +22,6 @@ sync
 
 # Модуль сайдбара слушает SIGRTMIN+8; если busybox не знает RT-сигналы,
 # он всё равно обновится сам по таймеру (interval в sidebar.json).
+/usr/bin/kos-shortcuts render >/dev/null 2>&1
 pkill -RTMIN+8 waybar 2>/dev/null
 exit 0

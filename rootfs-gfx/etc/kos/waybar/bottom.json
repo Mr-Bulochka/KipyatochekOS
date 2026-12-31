@@ -3,41 +3,31 @@
   "position": "bottom",
   "height": 56,
   "spacing": 6,
-  "modules-left": ["image#pin-menu"],
-  "modules-center": [
-    "image#pin-1",
-    "image#pin-2",
-    "image#pin-3",
-    "image#pin-4"
-  ],
+  "modules-left": ["custom/pin-menu"],
+  "modules-center": ["custom/pin-1", "custom/pin-2", "custom/pin-3", "custom/pin-4"],
   "modules-right": ["custom/card"],
-  "image#pin-menu": {
-    "path": "/usr/share/kos/icons/32/cup.xpm",
-    "size": 32,
+  "custom/pin-menu": {
+    "format": " ",
     "tooltip": "Меню kOS",
     "on-click": "/usr/bin/kos-menu-toggle"
   },
-  "image#pin-1": {
-    "path": "/usr/share/kos/icons/32/term.xpm",
-    "size": 32,
+  "custom/pin-1": {
+    "format": " ",
     "tooltip": "Терминал",
     "on-click": "/usr/bin/kos-launch term"
   },
-  "image#pin-2": {
-    "path": "/usr/share/kos/icons/32/files.xpm",
-    "size": 32,
+  "custom/pin-2": {
+    "format": " ",
     "tooltip": "Файлы",
     "on-click": "/usr/bin/kos-launch files"
   },
-  "image#pin-3": {
-    "path": "/usr/share/kos/icons/32/web.xpm",
-    "size": 32,
+  "custom/pin-3": {
+    "format": " ",
     "tooltip": "Браузер",
     "on-click": "/usr/bin/kos-launch web"
   },
-  "image#pin-4": {
-    "path": "/usr/share/kos/icons/32/settings.xpm",
-    "size": 32,
+  "custom/pin-4": {
+    "format": " ",
     "tooltip": "Настройки",
     "on-click": "/usr/bin/kos-launch settings"
   },

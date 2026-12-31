@@ -59,6 +59,21 @@ title() {
     printf '\033[48;2;%sm\033[2K\n%s' "$KOS_BG_DEEP_RGB" "$RST"
 }
 
+left=""
+right=""
+cleanup() {
+    [ -z "$left" ] || rm -f -- "$left"
+    [ -z "$right" ] || rm -f -- "$right"
+    left=""
+    right=""
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+left=$(mktemp "${TMPDIR:-/tmp}/kos-sys.left.XXXXXX") || exit 1
+right=$(mktemp "${TMPDIR:-/tmp}/kos-sys.right.XXXXXX") || exit 1
+
 while :; do
     # Перечитываем тему на каждом кадре: демон мог сменить день на ночь.
     . /usr/bin/kos-theme-env
@@ -122,8 +137,6 @@ while :; do
     [ -z "$swap_line" ] && swap_line="0M/0M"
 
     # --- левая колонка --------------------------------------------------------
-    left=/tmp/kos-sys.left
-    right=/tmp/kos-sys.right
     : > "$left"
     : > "$right"
 

@@ -115,7 +115,9 @@ EOF
         echo "Ты — пользователь kOS. Создатель этой системы — ты."
         ;;
     info)
-        echo "kOS (KipyatochekOS) 0.1.0-alpha"
+        ver=$(cat /etc/kos/version 2>/dev/null)
+        [ -n "$ver" ] || ver=0.2.0-alpha
+        echo "kOS (KipyatochekOS) $ver"
         echo "Состояние: всё ещё кипяток."
         echo "Ядро: $(uname -r)"
         echo "Хост: $(hostname)"
@@ -239,7 +241,10 @@ EOF
         ;;
     browser)
         if command -v chromium >/dev/null 2>&1; then
-            setsid /usr/bin/kos-browser "$1" >/tmp/kosb.log 2>&1 &
+            browser_log=/run/kos/kosb.log
+            mkdir -p /run/kos 2>/dev/null || true
+            : > "$browser_log" 2>/dev/null || browser_log=/dev/null
+            setsid /usr/bin/kos-browser "$1" >"$browser_log" 2>&1 &
             echo "kOSb запущен: ${1:-стартовая страница}"
         else
             echo "kOSb (текстовый режим) — $1"

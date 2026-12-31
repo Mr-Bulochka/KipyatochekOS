@@ -7,9 +7,12 @@
 # Картинка — файловый менеджер в папке с ней (просмотрщика пока нет).
 # ==============================================================================
 
+if [ "$1" = "--" ]; then
+    shift
+fi
 p="$1"
 if [ -z "$p" ]; then
-    echo "usage: kos-open <путь>" >&2
+    echo "usage: kos-open [--] <путь>" >&2
     exit 2
 fi
 
@@ -19,11 +22,15 @@ fi
 
 if [ -f "$p" ]; then
     case "$(printf '%s' "$p" | tr 'A-Z' 'a-z')" in
-        *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.webp)
-            exec /usr/bin/kos-term -e /usr/bin/kos-files "$(dirname "$p")"
+        *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.webp|*.svg)
+            case "$p" in
+                -*) dir=$(dirname "./$p") ;;
+                *) dir=$(dirname "$p") ;;
+            esac
+            exec /usr/bin/kos-term -e /usr/bin/kos-files "$dir"
             ;;
         *)
-            exec /usr/bin/kos-term -e less "$p"
+            exec /usr/bin/kos-term -e less -- "$p"
             ;;
     esac
 fi

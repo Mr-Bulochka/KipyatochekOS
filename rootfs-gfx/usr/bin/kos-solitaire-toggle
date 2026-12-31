@@ -16,6 +16,8 @@ if [ -d /persist ] && [ -w /persist ]; then
     echo "$new" > /persist/solitaire 2>/dev/null
     sync
 fi
+/usr/bin/kos-shortcuts render >/dev/null 2>&1
+pkill -RTMIN+8 waybar 2>/dev/null
 if [ "$new" = "on" ]; then
     echo "Косынка: вкл"
 else
