@@ -3,9 +3,18 @@
 # kOS — пункт «Doom» в сайдбаре (модуль Waybar)
 # ==============================================================================
 # Пока пасхалка выключена, скрипт ничего не печатает — Waybar прячет модуль.
-# Когда включена, печатаем подпись; иконку Doomguy рисует Waybar
-# (doom.xpm из /usr/share/kos/icons/24/).
+# Когда включена, отдаём JSON: пиксельная иконка Doomguy (Pango-разметка из
+# kos-doom-icon, перекрашивается под тему) и подпись «Doom».
 # ==============================================================================
 
 /usr/bin/kos-doom-enabled || exit 0
-printf 'Doom\n'
+
+. /usr/bin/kos-theme-env
+if [ "${KOS_NIGHT:-0}" -ge 500 ]; then
+    cls="doom-night"
+else
+    cls="doom-day"
+fi
+
+icon=$(/usr/bin/kos-doom-icon)
+printf '{"text":"%s\\nDoom","class":"%s","tooltip":false}\n' "$icon" "$cls"

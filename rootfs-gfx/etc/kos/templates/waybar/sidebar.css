@@ -1,14 +1,13 @@
-/* kOS — левый сайдбар: пиксельные иконки и подписи, всегда на экране. */
+/* kOS — левый сайдбар: тонкие иконки, тёплый активный пункт. */
 * {
-    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
-    font-size: 20px;
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 13px;
     min-height: 0;
 }
 
 window#waybar {
-    background: @PANEL@;
+    background: transparent;
     color: @MUTED@;
-    border-right: 2px solid @BORDER@;
 }
 
 #custom-side-home,
@@ -19,27 +18,26 @@ window#waybar {
 #custom-side-solitaire,
 #custom-side-trash,
 #custom-side-doom {
-    padding: 8px 4px 8px 36px;
-    margin: 4px 3px;
-    background-repeat: no-repeat;
-    background-position: 6px center;
+    padding: 8px 12px;
+    margin: 2px 8px;
+    border-radius: 6px;
     color: @MUTED@;
-    border: 2px solid transparent;
+    background: transparent;
+    border-left: 3px solid transparent;
 }
 
-#custom-side-home { background-image: url("file:///usr/share/kos/icons/24/home.xpm"); }
-#custom-side-term { background-image: url("file:///usr/share/kos/icons/24/term.xpm"); }
-#custom-side-files { background-image: url("file:///usr/share/kos/icons/24/files.xpm"); }
-#custom-side-web { background-image: url("file:///usr/share/kos/icons/24/web.xpm"); }
-#custom-side-settings { background-image: url("file:///usr/share/kos/icons/24/settings.xpm"); }
-#custom-side-solitaire { background-image: url("file:///usr/share/kos/icons/24/solitaire.xpm"); }
-#custom-side-trash { background-image: url("file:///usr/share/kos/icons/24/trash.xpm"); }
-#custom-side-doom { background-image: url("file:///usr/share/kos/icons/24/doom.xpm"); }
+/* Пасхалка Doom: пиксельная иконка Doomguy и подпись. Иконку рисует
+   kos-doom-side полублоками в цветах темы (doom-day/doom-night). */
+#custom-side-doom {
+    padding: 4px 8px;
+    color: @MUTED@;
+}
 
 #custom-side-home {
     color: @TEXT_BRIGHT@;
-    background-color: @PANEL_ALT@;
-    border-color: @BORDER@;
+    background: transparent;
+    border-left: 3px solid @ACCENT@;
+    border-radius: 0;
 }
 
 #custom-side-home:hover,
@@ -51,6 +49,5 @@ window#waybar {
 #custom-side-trash:hover,
 #custom-side-doom:hover {
     color: @ACCENT2@;
-    background-color: @PANEL_ALT@;
-    border-color: @BORDER_HI@;
+    background-color: @PANEL@;
 }

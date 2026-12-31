@@ -1,117 +1,58 @@
-/* kOS — нижний таскбар (пиксельные иконки). Собирает kos-shortcuts render. */
+/* kOS — нижний док-пилюля и карточка «Всё ещё кипяток». */
 * {
-    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
-    font-size: 20px;
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 12px;
     min-height: 0;
 }
 
 window#waybar {
-    background: #1a110b;
-    color: #eadccb;
-    border-top: 2px solid #3a2819;
+    background: transparent;
+    color: @TEXT@;
 }
 
-#custom-pin-menu {
-    min-width: 32px;
-    min-height: 32px;
-    background-color: #2a1d13;
-    border: 2px solid #3a2819;
-    margin: 6px 8px 6px 12px;
-    padding: 4px;
-    box-shadow: 2px 2px 0 #080503;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 32px 32px;
-    background-image: url("file:///usr/share/kos/icons/32/cup.xpm");
-}
-
-#custom-pin-menu:hover {
-    background-color: #1a110b;
-    border-color: #583f2a;
-}
-#custom-pin-1 {
-    min-width: 32px;
-    min-height: 32px;
-    background-color: #1a110b;
-    border: 2px solid #3a2819;
+#custom-dock-term,
+#custom-dock-files,
+#custom-dock-web,
+#custom-dock-settings,
+#custom-dock-power {
+    color: @ACCENT@;
+    background: @PANEL@;
+    border: 1px solid @BORDER@;
+    border-right: none;
+    border-radius: 0;
+    padding: 0 15px;
     margin: 6px 0;
-    padding: 4px;
-    box-shadow: 2px 2px 0 #080503;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 32px 32px;
-    background-image: url("file:///usr/share/kos/icons/32/term.xpm");
+    font-size: 18px;
 }
 
-#custom-pin-1:hover {
-    background-color: #2a1d13;
-    border-color: #583f2a;
-}
-#custom-pin-2 {
-    min-width: 32px;
-    min-height: 32px;
-    background-color: #1a110b;
-    border: 2px solid #3a2819;
-    margin: 6px 0;
-    padding: 4px;
-    box-shadow: 2px 2px 0 #080503;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 32px 32px;
-    background-image: url("file:///usr/share/kos/icons/32/files.xpm");
+#custom-dock-term {
+    color: @ACCENT2@;
+    border-radius: 18px 0 0 18px;
+    padding-left: 18px;
 }
 
-#custom-pin-2:hover {
-    background-color: #2a1d13;
-    border-color: #583f2a;
-}
-#custom-pin-3 {
-    min-width: 32px;
-    min-height: 32px;
-    background-color: #1a110b;
-    border: 2px solid #3a2819;
-    margin: 6px 0;
-    padding: 4px;
-    box-shadow: 2px 2px 0 #080503;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 32px 32px;
-    background-image: url("file:///usr/share/kos/icons/32/web.xpm");
+#custom-dock-power {
+    border-right: 1px solid @BORDER@;
+    border-radius: 0 18px 18px 0;
+    padding-right: 18px;
 }
 
-#custom-pin-3:hover {
-    background-color: #2a1d13;
-    border-color: #583f2a;
-}
-#custom-pin-4 {
-    min-width: 32px;
-    min-height: 32px;
-    background-color: #1a110b;
-    border: 2px solid #3a2819;
-    margin: 6px 0;
-    padding: 4px;
-    box-shadow: 2px 2px 0 #080503;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 32px 32px;
-    background-image: url("file:///usr/share/kos/icons/32/settings.xpm");
-}
-
-#custom-pin-4:hover {
-    background-color: #2a1d13;
-    border-color: #583f2a;
+#custom-dock-term:hover,
+#custom-dock-files:hover,
+#custom-dock-web:hover,
+#custom-dock-settings:hover,
+#custom-dock-power:hover {
+    color: @PANEL@;
+    background: @ACCENT@;
+    border-color: @ACCENT@;
 }
 
 #custom-card {
-    background: #2a1d13;
-    border: 2px solid #3a2819;
-    padding: 2px 12px;
-    margin: 0 20px 0 0;
-    color: #a6927e;
-    font-size: 20px;
-    box-shadow: 2px 2px 0 #080503;
-}
-
-#custom-card:hover {
-    border-color: #583f2a;
+    color: @MUTED@;
+    background: @PANEL@;
+    border: 1px solid @BORDER@;
+    border-radius: 10px;
+    padding: 6px 16px;
+    margin: 5px 30px 5px 0;
+    font-size: 12px;
 }

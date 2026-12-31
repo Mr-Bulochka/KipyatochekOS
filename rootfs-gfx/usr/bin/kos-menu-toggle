@@ -1,46 +1,22 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — открыть/закрыть меню приложений на текущем рабочем столе
+# kOS — открыть/закрыть меню на текущем рабочем столе
 # ==============================================================================
-# Меню — окно SDL2 (kos-menu, app_id=kos-menu). Если оно уже открыто —
-# закрываем; иначе запускаем, ждём окно и ставим его на место.
-# ==============================================================================
+# Важно: шаблон не должен встречаться в имени этого скрипта, иначе pkill -f
+# убивает сам kos-menu-toggle. Ищем именно окно foot с app_id=kos-menu.
+MENU_PAT='foot .*-a kos-menu'
 
-APP=kos-menu
-MENU_X=160
-MENU_Y=100
-MENU_W=340
-MENU_H=420
-
-menu_open() {
-    swaymsg -t get_tree 2>/dev/null | grep -Eq "\"app_id\"[[:space:]]*:[[:space:]]*\"$APP\""
-}
-
-# Закрыть уже открытое меню. Ищем окно по app_id в дереве Sway и процесс по
-# точному имени (не -f), чтобы не задеть сам kos-menu-toggle.
-if menu_open; then
-    swaymsg "[app_id=\"$APP\"] kill" >/dev/null 2>&1
-    pkill -x "$APP" 2>/dev/null
+if pgrep -f "$MENU_PAT" >/dev/null 2>&1; then
+    pkill -f "$MENU_PAT" 2>/dev/null
     exit 0
 fi
-# Процесс без окна (завис на старте) — гасим и запускаем заново.
-if pgrep -x "$APP" >/dev/null 2>&1; then
-    pkill -x "$APP" 2>/dev/null
-    sleep 0.1
-fi
 
-setsid /usr/bin/kos-menu >/dev/null 2>&1 &
-
-# Дождаться окна (SDL стартует не мгновенно), затем поставить его на место.
-i=0
-while [ "$i" -lt 30 ]; do
-    if menu_open; then
-        break
-    fi
-    sleep 0.1
-    i=$((i + 1))
-done
-
-# Позиционируем напрямую, без kos-arrange-once: он временно переключает
-# рабочие столы, а меню закрывается при потере фокуса.
-swaymsg "[app_id=\"$APP\"] floating enable; [app_id=\"$APP\"] move absolute position $MENU_X $MENU_Y; [app_id=\"$APP\"] resize set $MENU_W $MENU_H; [app_id=\"$APP\"] raise; [app_id=\"$APP\"] focus" >/dev/null 2>&1
+FOOT_DIR=/run/kos/foot
+[ -f "$FOOT_DIR/menu.ini" ] || FOOT_DIR=/etc/xdg/foot
+setsid foot -c "$FOOT_DIR/menu.ini" -a kos-menu -e /usr/bin/kos-menu >/dev/null 2>&1 &
+sleep 0.4
+/usr/bin/kos-arrange-once
+# Поднять меню над прозрачным окном чашки: Sway может оставить его ниже,
+# и ASCII-чашка просвечивает сквозь пункты меню.
+swaymsg '[app_id="kos-menu"] raise' >/dev/null 2>&1
+swaymsg '[app_id="kos-menu"] focus' >/dev/null 2>&1

@@ -1,39 +1,48 @@
 {
   "layer": "top",
   "position": "bottom",
-  "height": 56,
-  "spacing": 6,
-  "modules-left": ["custom/pin-menu"],
-  "modules-center": ["custom/pin-1", "custom/pin-2", "custom/pin-3", "custom/pin-4"],
-  "modules-right": ["custom/card"],
-  "custom/pin-menu": {
-    "format": " ",
-    "tooltip": "Меню kOS",
-    "on-click": "/usr/bin/kos-menu-toggle"
-  },
-  "custom/pin-1": {
-    "format": " ",
+  "height": 60,
+  "spacing": 0,
+  "margin-bottom": 16,
+  "modules-left": [],
+  "modules-center": [
+    "custom/dock-term",
+    "custom/dock-files",
+    "custom/dock-web",
+    "custom/dock-settings",
+    "custom/dock-power"
+  ],
+  "modules-right": [
+    "custom/card"
+  ],
+  "custom/dock-term": {
+    "format": "",
     "tooltip": "Терминал",
-    "on-click": "/usr/bin/kos-launch term"
+    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
-  "custom/pin-2": {
-    "format": " ",
+  "custom/dock-files": {
+    "format": "",
     "tooltip": "Файлы",
-    "on-click": "/usr/bin/kos-launch files"
+    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
-  "custom/pin-3": {
-    "format": " ",
+  "custom/dock-web": {
+    "format": "",
     "tooltip": "Браузер",
-    "on-click": "/usr/bin/kos-launch web"
+    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
   },
-  "custom/pin-4": {
-    "format": " ",
+  "custom/dock-settings": {
+    "format": "",
     "tooltip": "Настройки",
-    "on-click": "/usr/bin/kos-launch settings"
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
+  },
+  "custom/dock-power": {
+    "format": "",
+    "tooltip": "Выход",
+    "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
   },
   "custom/card": {
-    "format": "<span foreground='#f1e8dd'>kOS</span>\n<span foreground='#a6927e'>Всё ещё кипяток.</span>",
+    "format": "<span foreground='#e0a97a'></span>  <span foreground='#eadccb'>kOS</span>\n<span foreground='#a6927e'>Всё ещё кипяток.</span>",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace 1:home"
+    "on-click": "swaymsg workspace \"1:home\""
   }
 }

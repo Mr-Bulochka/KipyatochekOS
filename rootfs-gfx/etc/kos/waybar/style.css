@@ -1,75 +1,53 @@
-/* kOS — верхняя панель в пиксельном стиле: кружка, kOS, кнопки и часы. */
+/* kOS — верхняя панель: знак kOS, терминал в рамке, тихие иконки. */
 * {
-    font-family: "kOS Pixel", "CaskaydiaCove NF", monospace;
-    font-size: 20px;
+    font-family: "CaskaydiaCove NF", "DejaVu Sans Mono";
+    font-size: 13px;
     min-height: 0;
 }
 
 window#waybar {
     background: #0d0906;
     color: #eadccb;
-    border-bottom: 2px solid #3a2819;
-}
-
-#custom-logo-icon,
-#custom-power-icon {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 4px;
-    margin: 4px 2px;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 24px 24px;
-}
-
-#custom-logo-icon {
-    margin-left: 8px;
-    background-image: url("file:///usr/share/kos/icons/24/cup.xpm");
-}
-
-#custom-power-icon {
-    margin-right: 8px;
-    background-image: url("file:///usr/share/kos/icons/24/power.xpm");
-}
-
-#custom-logo-icon:hover,
-#custom-power-icon:hover {
-    background-color: #140d08;
+    border-bottom: 1px solid #3a2819;
 }
 
 #custom-logo {
-    padding: 0 12px 0 4px;
+    padding: 0 10px 0 16px;
+    font-size: 16px;
     color: #f1e8dd;
 }
 
 #custom-termbox {
     color: #e0a97a;
     background: #1a110b;
-    border: 2px solid #3a2819;
-    box-shadow: 2px 2px 0 #080604;
-    padding: 0 10px;
-    margin: 4px 0;
+    border: 1px solid #3a2819;
+    border-radius: 6px;
+    padding: 1px 9px;
+    margin: 5px 0 5px 2px;
+    font-size: 13px;
 }
 
 #custom-termbox:hover {
     color: #e7bc97;
-    background: #140d08;
     border-color: #583f2a;
 }
 
 #custom-ip,
 #custom-volume,
-#custom-clock {
+#custom-clock,
+#custom-power {
     color: #a6927e;
-    padding: 0 10px;
+    padding: 0 12px;
 }
 
-#custom-clock {
-    color: #eadccb;
+#custom-power {
+    color: #e0a97a;
+    padding-right: 16px;
 }
 
 #custom-ip:hover,
 #custom-volume:hover,
-#custom-clock:hover {
+#custom-clock:hover,
+#custom-power:hover {
     color: #e7bc97;
 }

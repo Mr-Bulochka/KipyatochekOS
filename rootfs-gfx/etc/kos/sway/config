@@ -84,12 +84,13 @@ workspace $ws1
 for_window [app_id="kos-menu"]   floating enable, border pixel 1
 for_window [app_id="kos-games"]  floating enable, border pixel 1
 for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
-# Пиксельный рабочий стол 1:home (обои, виджеты и ярлыки) — окно SDL2.
-for_window [app_id="kos-desktop"] floating enable, border none, move to workspace $ws1
-no_focus [app_id="kos-desktop"]
+for_window [app_id="kos-dash"]   floating enable, border none
+for_window [app_id="kos-sys"]    floating enable, border pixel 1
+# fetch перезапускается при смене темы: возвращаем его на 1:home и не
+# забираем фокус у активного окна.
+for_window [app_id="kos-fetch"]  floating enable, border pixel 1, move to workspace $ws1
+no_focus [app_id="kos-fetch"]
 for_window [app_id="kos-cal"]    floating enable, border pixel 1
-for_window [app_id="kos-cal-pixel"] floating enable, border none
-for_window [app_id="kos-settings-pixel"] floating enable, border none, move absolute position 340 132
 for_window [app_id="kos-term"]   floating enable, border pixel 1
 for_window [app_id="chromium"]   border pixel 1
 for_window [app_id="foot"]       border pixel 1
@@ -107,8 +108,11 @@ exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/config -s /ru
 exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/bottom.json -s /run/kos/waybar/bottom.css
 exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/sidebar.json -s /run/kos/waybar/sidebar.css
 
-# Пиксельный рабочий стол: обои, кружка, карточка системы и ярлыки.
-exec --no-startup-id /usr/bin/kos-desktop
+# Центр — чашка и цитата, справа — fetch и системный монитор.
+# Конфиги foot с текущей палитрой — в /run/kos/foot/.
+exec --no-startup-id foot -c /run/kos/foot/dash.ini -a kos-dash -e /usr/bin/kos-dash
+exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-fetch -e /usr/bin/kos-fetch
+exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-sys -e /usr/bin/kos-sys
 exec --no-startup-id /usr/bin/kos-arrange
 
 # Уведомления (закрепление окна, громкость и т.п.).

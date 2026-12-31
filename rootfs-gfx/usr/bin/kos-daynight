@@ -640,9 +640,6 @@ render_waybar() {
             rc=1
         fi
     done
-    if [ -x /usr/bin/kos-shortcuts ]; then
-        KOS_SHORTCUTS_NO_RELOAD=1 /usr/bin/kos-shortcuts render "$WAYBAR_DIR" >/dev/null 2>&1 || :
-    fi
     return $rc
 }
 

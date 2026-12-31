@@ -1,10 +1,10 @@
 {
   "layer": "top",
   "position": "left",
-  "width": 160,
+  "width": 150,
   "spacing": 0,
-  "margin-top": 40,
-  "margin-bottom": 56,
+  "margin-top": 20,
+  "margin-bottom": 52,
   "exclusive": false,
   "modules-left": [
     "custom/side-home",
@@ -17,29 +17,29 @@
     "custom/side-doom"
   ],
   "custom/side-home": {
-    "format": "Дом",
+    "format": "   Дом",
     "tooltip": false,
     "on-click": "swaymsg workspace \"1:home\""
   },
   "custom/side-term": {
-    "format": "Терминал",
+    "format": "   Терминал",
     "tooltip": false,
     "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
   "custom/side-files": {
-    "format": "Файлы",
+    "format": "   Файлы",
     "tooltip": false,
     "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
   "custom/side-web": {
-    "format": "Браузер",
+    "format": "   Браузер",
     "tooltip": false,
     "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
   },
   "custom/side-settings": {
-    "format": "Настройки",
+    "format": "   Настройки",
     "tooltip": false,
-    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-settings-pixel"
+    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
   },
   "custom/side-solitaire": {
     "exec": "/usr/bin/kos-side-solitaire",
@@ -49,14 +49,14 @@
     "on-click": "swaymsg exec /usr/bin/kos-solitaire"
   },
   "custom/side-trash": {
-    "format": "Корзина",
+    "format": "   Корзина",
     "tooltip": false,
     "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-term -e /usr/bin/kos-files"
   },
   "custom/side-doom": {
     "exec": "/usr/bin/kos-doom-side",
+    "return-type": "json",
     "interval": 1,
-    "format": "{}",
     "tooltip": false,
     "on-click": "swaymsg workspace \"7:games\", exec /usr/bin/kos-doom"
   }

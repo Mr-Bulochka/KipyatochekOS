@@ -20,7 +20,6 @@ export TERM=xterm-256color
 KOS_READKEY="${KOS_READKEY:-/usr/bin/kos-readkey}"
 KOS_CLI="${KOS_CLI:-/usr/bin/kos}"
 KOS_DAYNIGHT="${KOS_DAYNIGHT:-/usr/bin/kos-daynight}"
-KOS_SHORTCUTS="${KOS_SHORTCUTS:-/usr/bin/kos-shortcuts}"
 
 reveal=0
 msg=""
@@ -495,68 +494,6 @@ secret_section() {
 }
 
 # ------------------------------------------------------------------------------
-# Ярлыки: нижний таскбар и рабочий стол.
-# ------------------------------------------------------------------------------
-shortcuts_pick() {
-    where="$1"
-    while :; do
-        clear_screen
-        if [ "$where" = "taskbar" ]; then wname="нижний таскбар"; else wname="рабочий стол"; fi
-        printf '\n  %sЯрлыки: %s%s\n\n' "$ACC" "$wname" "$RST"
-        list=$("$KOS_SHORTCUTS" list 2>/dev/null)
-        n=0
-        printf '%s\n' "$list" | while IFS='|' read -r id name icon tb dt; do
-            [ -n "$id" ] || continue
-            n=$((n + 1))
-            if [ "$where" = "taskbar" ]; then cur=$tb; else cur=$dt; fi
-            if [ "$cur" = "1" ]; then mark="[x]"; else mark="[ ]"; fi
-            printf '  %s[%d]%s %s %s\n' "$ACC" "$n" "$RST" "$mark" "$name"
-        done
-        printf '\n  %s[a]%s добавить папку или файл по пути\n' "$ACC" "$RST"
-        printf '  %s[r]%s сбросить ярлыки\n' "$ACC" "$RST"
-        printf '  %s[q]%s назад\n\n  > ' "$ACC" "$RST"
-        key=$(read_key)
-        case "$key" in
-            a|A)
-                printf '\n  Путь к папке или файлу: '
-                read -r path
-                if [ -n "$path" ]; then
-                    "$KOS_SHORTCUTS" toggle "$where" "$path"
-                fi
-                ;;
-            r|R) "$KOS_SHORTCUTS" reset >/dev/null ;;
-            q|Q|"") return ;;
-            [1-9])
-                id=$(printf '%s\n' "$list" | sed -n "${key}p" | cut -d'|' -f1)
-                if [ -n "$id" ]; then
-                    "$KOS_SHORTCUTS" toggle "$where" "app:$id" >/dev/null
-                fi
-                ;;
-        esac
-    done
-}
-
-shortcuts_section() {
-    while :; do
-        clear_screen
-        printf '\n  %sЯрлыки%s\n\n' "$ACC" "$RST"
-        printf '  Таскбар: %s\n' "$("$KOS_SHORTCUTS" get taskbar 2>/dev/null)"
-        printf '  Рабочий стол: %s\n\n' "$("$KOS_SHORTCUTS" get desktop 2>/dev/null)"
-        printf '  %s[1]%s закрепить на нижнем таскбаре\n' "$ACC" "$RST"
-        printf '  %s[2]%s закрепить на рабочем столе\n' "$ACC" "$RST"
-        printf '  %s[3]%s сбросить к набору по умолчанию\n' "$ACC" "$RST"
-        printf '  %s[q]%s назад\n\n  > ' "$ACC" "$RST"
-        key=$(read_key)
-        case "$key" in
-            1) shortcuts_pick taskbar ;;
-            2) shortcuts_pick desktop ;;
-            3) "$KOS_SHORTCUTS" reset >/dev/null; msg="Ярлыки сброшены" ;;
-            q|Q|"") return ;;
-        esac
-    done
-}
-
-# ------------------------------------------------------------------------------
 # Главное меню.
 # ------------------------------------------------------------------------------
 # `kos-settings --theme` сразу открывает раздел темы (так работает kos-theme).
@@ -587,7 +524,6 @@ while :; do
         fi
     fi
     printf '  %s[7]%s установить kOS на диск\n' "$ACC" "$RST"
-    printf '  %s[8]%s ярлыки (таскбар и рабочий стол)\n' "$ACC" "$RST"
     printf '  %s[q]%s назад\n' "$ACC" "$RST"
     if [ -n "$msg" ]; then
         printf '\n  %s\n' "$msg"
@@ -613,7 +549,6 @@ while :; do
             fi
             ;;
         7) /usr/bin/kos-install ;;
-        8) shortcuts_section ;;
         k|K) reveal=1 ;;
         q) exit 0 ;;
     esac

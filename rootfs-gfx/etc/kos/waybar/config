@@ -1,39 +1,33 @@
 {
   "layer": "top",
   "position": "top",
-  "height": 40,
-  "spacing": 8,
-  "modules-left": ["custom/logo-icon", "custom/logo", "custom/termbox"],
-  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power-icon"],
-
-  "custom/logo-icon": {
-    "format": " ",
-    "tooltip": false,
-    "on-click": "swaymsg workspace \"1:home\""
-  },
+  "height": 32,
+  "spacing": 0,
+  "modules-left": ["custom/logo", "custom/termbox"],
+  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power"],
 
   "custom/logo": {
-    "format": "kOS",
+    "format": "<span foreground='#f1e8dd' weight='bold'>kOS</span>",
     "tooltip": false,
     "on-click": "swaymsg workspace \"1:home\""
   },
 
   "custom/termbox": {
     "format": "&gt;_",
-    "tooltip": "Терминал",
+    "tooltip": false,
     "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
   },
 
   "custom/ip": {
     "exec": "/usr/bin/kos-ip",
     "interval": 10,
-    "format": "IP {}",
+    "format": "\uF1EB",
     "tooltip": true
   },
 
   "custom/volume": {
-    "format": "Звук",
-    "tooltip": "Звук: включить или выключить",
+    "format": "\uF028",
+    "tooltip": "Звук",
     "on-click": "amixer set Master toggle"
   },
 
@@ -41,12 +35,11 @@
     "exec": "/usr/bin/kos-clock",
     "interval": 20,
     "format": "{}",
-    "tooltip": false,
-    "on-click": "/usr/bin/kos-cal-toggle"
+    "tooltip": false
   },
 
-  "custom/power-icon": {
-    "format": " ",
+  "custom/power": {
+    "format": "<span foreground='#e0a97a'>●</span>",
     "tooltip": "Выход",
     "on-click": "swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'"
   }
