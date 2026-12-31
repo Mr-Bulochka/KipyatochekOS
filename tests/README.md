@@ -17,8 +17,10 @@ bash tests/run-tests.sh
 ## Что проверяется
 
 - `test_shortcuts.py` — `rootfs-gfx/usr/bin/kos-shortcuts`:
-  - `render`: генерация `bottom.json`/`bottom.css` (по умолчанию и в свой
-    каталог), валидность JSON, цвета темы из `theme.env`, экранирование
+  - `render`: генерация `bottom.json`/`bottom.css` утилитой `kos-shortcuts`
+    (утилита остаётся в репозитории; активные шаблоны Waybar — старые, их
+    проверяет `test_templates.py`), по умолчанию и в свой каталог, валидность
+    JSON, цвета темы из `theme.env`, экранирование
     кавычек/обратных слэшей/апострофов, фильтрация скрытых и `Requires`,
     иконки и `on-click` для приложений, папок и файлов;
   - ярлыки из конфигурации: `get`/`add`/`remove`/`toggle`/`reset` для
@@ -27,11 +29,23 @@ bash tests/run-tests.sh
   - окружение изолируется временными `KOS_APPS_DIR`, `KOS_ICONS_DIR`,
     `KOS_RUN_DIR`, `KOS_THEME_RUN`, `KOS_SHORTCUTS_USER`,
     `KOS_SHORTCUTS_NO_RELOAD=1`;
-- `test_templates.py` — валидность JSON всех
-  `rootfs-gfx/etc/kos/templates/waybar/*.json` (а также `config` и
-  установленных копий в `rootfs-gfx/etc/kos/waybar/`) и `.desktop` из
-  `rootfs-gfx/usr/share/kos/apps/` (секция, ключи, `Name`/`Exec`/`Icon`,
-  существование иконок и исполняемых файлов, `Workspace`/`Hidden`/`Requires`);
+- `test_templates.py` — старые шаблоны Waybar и реестр приложений:
+  - валидность JSON всех `rootfs-gfx/etc/kos/templates/waybar/*.json`
+    (а также `config` и установленных копий в `rootfs-gfx/etc/kos/waybar/`);
+  - старую раскладку модулей: верхняя панель (`custom/logo`,
+    `custom/termbox`, `custom/ip`, `custom/volume`, `custom/clock`,
+    `custom/power`), нижний док (`custom/dock-*`, `custom/card`) и сайдбар
+    (`custom/side-*`); пиксельных модулей (`custom/pin-*`,
+    `custom/logo-icon`, `custom/power-icon`) и `kos-launch` в шаблонах нет;
+  - согласованность `modules-*` с определениями `custom/*`, CSS-селекторы
+    под старые модули, токены темы `@...@` вместо жёстких цветов, отсутствие
+    пиксельного шрифта, `box-shadow` и `background-image` в шаблонах;
+  - установленные копии Waybar совпадают с шаблонами после подстановки
+    цветов и не содержат нераскрытых токенов;
+  - команды шаблонов ссылаются на существующие `/usr/bin/kos-*`;
+  - `.desktop` из `rootfs-gfx/usr/share/kos/apps/` (секция, ключи,
+    `Name`/`Exec`/`Icon`, существование иконок и исполняемых файлов,
+    `Workspace`/`Hidden`/`Requires`, рабочие столы описаны в sway config);
 - `test_scripts.py` — наличие shebang и отсутствие CRLF в Unix-скриптах
   (`rootfs*/usr/bin/kos-*`, `rootfs/init`, `*.sh`, `*.py` вне `tests/` и
   файлы с `#!`), а также `sh -n` для всех `rootfs*/usr/bin/kos-*` (ELF-
