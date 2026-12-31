@@ -34,16 +34,18 @@ kos daynight reset                  # вернуть значения по ум�
 тёплым акцентом. Обои для каждого часа лежат в
 `/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png`.
 
-## Пиксельные обои, иконки и шрифт
+## Обои, панели и шрифт
 
-Всё пиксельное оформление рисуется генераторами в `build/`.
+Графический слой — тёплое кофейное оформление: плавные обои, панели Waybar
+со шрифтом CaskaydiaCove NF (Nerd Font) и виджеты в окнах foot.
 
 ### Обои
 
-`build/gen_wallpaper.py` делает 24 кадра 1280x800 (по одному на каждый час)
-и дневной запасной `wallpaper.png`. Картинка рисуется на холсте 320x200 и
-увеличивается в 4 раза без сглаживания: небо с дизерингом, звёзды, море с
-бликами, солнце с ореолом и луна с кратерами. В системе кадры лежат в
+`build/gen_wallpaper.py` делает 24 кадра 1920x1080 (по одному на каждый час)
+и дневной запасной `wallpaper.png` (кадр на 12:00). Фон — вертикальный
+градиент, в нижней трети тонкие контурные волны, утром и днём над ними
+поднимается солнце с мягким свечением, вечером оно опускается к горизонту,
+ночью появляется луна; по краям виньетка. В системе кадры лежат в
 `/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png` и
 `/etc/kos/wallpaper.png` (в репозитории — `rootfs-gfx/etc/kos/wallpapers/`).
 
@@ -54,84 +56,71 @@ python build/gen_wallpaper.py --hour 19 --out build/out/test-19.png
 python build/gen_wallpaper.py --config rootfs-gfx/etc/kos/theme.conf
 ```
 
-Цвета неба, солнца и луны берутся из `theme.conf` (по умолчанию
+Цвета неба, волн, солнца и луны берутся из `theme.conf` (по умолчанию
 `rootfs-gfx/etc/kos/theme.conf`; другой файл можно указать через
 `--config`), поэтому кадры можно пересобрать под свою палитру. Уже готовые
 обои от `kos daynight set ...` не перекрашиваются — для новых цветов нужно
 пересобрать кадры генератором.
 
-### Иконки
-
-`build/gen_pixel_icons.py` рисует 21 цветную иконку 16x16 (`app`,
-`calendar`, `cup`, `doom`, `file`, `file-image`, `file-text`, `files`,
-`folder`, `games`, `home`, `install`, `monitor`, `music`, `power`,
-`settings`, `snake`, `solitaire`, `term`, `trash`, `web`) и раскладывает её
-в пяти размерах:
-
-- 16, 24 и 32 — XPM (для Waybar) и PNG;
-- 48 и 64 — PNG (для `kos-desktop`).
-
-Готовые файлы лежат в `rootfs-gfx/usr/share/kos/icons/` (в системе —
-`/usr/share/kos/icons/`), превью — `build/out/pixel-icons.png`. Чтобы
-добавить иконку, допиши сетку 16x16 из символов палитры в словарь `ICONS`
-(или поменяй цвета в `PALETTE`) и пересобери:
-
-```
-python build/gen_pixel_icons.py
-```
-
-Потом укажи её имя в поле `Icon=` у приложения (без расширения).
-
-### Шрифт
-
-`build/gen_pixel_font.py` собирает настоящий TrueType-шрифт «kOS Pixel»
-(`rootfs-gfx/usr/share/fonts/kos/kos-pixel.ttf`) из пиксельных глифов 5x7
-«Косынки» (`games/solitaire/src/font.rs`): латиница, кириллица, цифры и
-знаки. Один пиксель глифа — 100 единиц при размере 1000, поэтому в Waybar
-шрифт чёткий при `font-size: 20px` (1 пиксель = 2 px). Строчные буквы ведут
-на те же глифы, что и заглавные.
-
-```
-python build/gen_pixel_font.py
-```
-
-Скрипту нужен `fontTools` (`pip install fonttools`). Шрифт используется в
-CSS панелей (`font-family: "kOS Pixel", ...` в
-`rootfs-gfx/etc/kos/templates/waybar/*.css`) и в `kos-desktop`. Чтобы
-поменять глифы, правь `games/solitaire/src/font.rs` или сам генератор и
-пересобирай шрифт.
-
 ### Панели Waybar
 
-Шаблоны верхней панели, сайдбара и таскбара лежат в
-`rootfs-gfx/etc/kos/templates/waybar/` (`config`, `style.css`, `bottom.*`,
-`sidebar.*`). Цвета подставляются из палитры:
+Верхняя панель, левый сайдбар и нижний док — три окна Waybar. Шаблоны лежат
+в `rootfs-gfx/etc/kos/templates/waybar/`:
+
+- `config` и `style.css` — верхняя панель (высота 32 px): `kOS`, кнопка
+  терминала `>_`, IP-адрес, звук, часы и выход;
+- `sidebar.json` и `sidebar.css` — левый сайдбар (ширина 150 px): Дом,
+  Терминал, Файлы, Браузер, Настройки, Корзина, а также «Косынка» и Doom,
+  когда включены пасхалки;
+- `bottom.json` и `bottom.css` — нижний док (высота 60 px): Терминал, Файлы,
+  Браузер, Настройки, Выход и карточка «kOS · Всё ещё кипяток».
+
+В шаблонах вместо цветов стоят токены `@BG@`, `@PANEL@`, `@ACCENT@` и другие.
+Во время работы `kos-daynight --render` подставляет палитру текущей фазы в
+`/run/kos/waybar/`. Статические копии для запасного варианта в
+`rootfs-gfx/etc/kos/waybar/` обновляет:
 
 ```
 python build/gen_theme_assets.py
 ```
 
-Это обновляет запасные файлы в `rootfs-gfx/etc/kos/waybar/`. Во время
-работы `kos-daynight --render` рендерит те же шаблоны в `/run/kos/waybar/`
-и вызывает `kos-shortcuts render` для нижнего таскбара.
+### Шрифт и иконки
 
-### Рабочий стол kos-desktop
+Панели, меню, виджеты и терминал используют шрифт `CaskaydiaCove NF` из
+пакета Alpine `font-cascadia-code-nerd` (в `build/apkfetch.py`; запасной —
+`DejaVu Sans Mono`). Он задан в CSS Waybar
+(`font-family: "CaskaydiaCove NF", "DejaVu Sans Mono"` в
+`rootfs-gfx/etc/kos/templates/waybar/*.css`), в конфиге Sway
+(`font pango:CaskaydiaCove NF 10`) и в конфигах foot
+(`rootfs-gfx/etc/xdg/foot/*.ini`).
 
-Исходник — `rust/kos-desktop/src/main.rs`, бинарник —
-`rootfs-gfx/usr/bin/kos-desktop`. Он рисует обои, кружку, карточку системы,
-системный монитор и ярлыки. Пересобрать:
+Иконки — глифы Nerd Font из `/usr/bin/kos-icons` (файл подключают
+`kos-menu`, `kos-dash`, `kos-sys` и другие скрипты). Вместе с логотипом,
+иконкой «Косынки» и Doomguy его генерирует:
 
 ```
-python rust/build-desktop.py
+python build/gen_ui_assets.py
 ```
 
-Нужны `rustc` с целью `x86_64-unknown-linux-musl` и скачанные пакеты в
-`build/pkgs` (`musl`, `sdl2-compat` или `sdl2`, `sdl2_ttf`, `sdl2_image`);
-скрипт сам достаёт из них библиотеки для линковки. Готовый бинарник
-кладётся в `rootfs-gfx/usr/bin/kos-desktop`. При обычной сборке образа
-(`build/build-alpha.ps1`) генераторы обоев, иконок, шрифта и шаблонов Waybar
-запускаются автоматически, а `kos-desktop` собирается отдельно командой
-`python rust/build-desktop.py`.
+### Виджеты рабочего стола
+
+На столе `1:home` работают три виджета в окнах foot:
+
+- `kos-dash` — центр экрана: ASCII-чашка из `/etc/kos/ascii/cup-big.txt`,
+  имя «KipyatochekOS» и цитата; окно прозрачное (`dash.ini`);
+- `kos-fetch` — карточка системы справа сверху: ОС, версия из
+  `/etc/kos/version`, ядро, пакеты, разрешение, DE/WM, тема, шрифт и
+  мини-чашка из `cup-mini.txt`. Бинарник на Rust, исходник —
+  `rust/kos-fetch/`, сборка — `build\build-rust.ps1` или `rust/build.sh`;
+- `kos-sys` — системный монитор справа снизу: CPU, память, swap и таблица
+  процессов (`panel.ini`).
+
+Цвета виджеты берут из `/run/kos/theme.env`; `kos-fetch` читает его при
+старте, поэтому `kos-daynight` перезапускает его при смене темы. Позиции окон
+задаёт `kos-arrange-once` (его несколько раз вызывает `kos-arrange`): сайдбар
+слева, чашка в центре, fetch и sys — в правой колонке. Если поменять размеры
+окон или добавить свой виджет, поправь координаты в
+`rootfs-gfx/usr/bin/kos-arrange-once`.
 
 ## Горячие клавиши и рабочие столы
 
@@ -149,130 +138,70 @@ python rust/build-desktop.py
 bindsym $mod+x exec /usr/bin/моя-программа
 ```
 
-## Меню, сайдбар и таскбар
+## Меню, сайдбар и док
 
-- `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Space` (пункты и цифры);
+- `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Space`: плавающее окно foot
+  (`app_id kos-menu`), иконки Nerd Font, пункты `1`..`9`, `0` — выход,
+  `q` — закрыть. Открывает и закрывает его `kos-menu-toggle`.
 - `rootfs-gfx/etc/kos/templates/waybar/sidebar.json` и `sidebar.css` — левый
   сайдбар (Дом, Терминал, Файлы, Браузер, Настройки, Корзина; «Косынка» и
   Doom появляются, когда включены пасхалки). Он всегда на экране и не
-  закрепляется;
+  закрепляется.
 - `rootfs-gfx/etc/kos/templates/waybar/config` и `style.css` — верхняя
-  панель (меню, терминал, IP, звук, часы, выход);
-- `rootfs-gfx/etc/kos/templates/waybar/bottom.json` и `bottom.css` —
-  шаблон нижнего таскбара. Сам `bottom.json` в `/run/kos/waybar/` собирает
-  `kos-shortcuts render` из `/persist/kos-shortcuts.conf`, поэтому ярлыки
-  таскбара лучше менять командой `kos shortcut`, а не руками.
+  панель (меню, терминал, IP, звук, часы, выход).
+- `rootfs-gfx/etc/kos/templates/waybar/bottom.json` и `bottom.css` — нижний
+  док и карточка «kOS · Всё ещё кипяток».
 
 Пункт меню — это строка `item "иконка" "Название" "цифра"` и строка в
-`case` с командой. Пункт сайдбара — объект в `sidebar.json` с полями
-`format` и `on-click`; иконка задаётся в `sidebar.css` через
-`background-image` из `/usr/share/kos/icons/24/`.
+`case` с командой; иконка берётся из `/usr/bin/kos-icons`. Пункт сайдбара —
+объект в `sidebar.json` с полями `format` и `on-click`.
 
-## Ярлыки рабочего стола и таскбара
+## Настройки и календарь
 
-Ярлыки устроены как в Windows: приложения описаны в реестре, а что где
-закреплено — в отдельном конфиге. По умолчанию и на рабочем столе, и в
-нижнем таскбаре закреплены четыре ярлыка: Терминал, Файлы, Браузер,
-Настройки.
+- `rootfs-gfx/usr/bin/kos-settings` — текстовые настройки (TUI в терминале):
+  `[1] тема и день/ночь`, `[2] пресеты`, `[3] система`, `[4] нижняя полоса`,
+  `[5] секретный раздел`, `[6] Косынка` (после `k`) и `[7] установить kOS на
+  диск`. Открываются из меню (пункт 8), из сайдбара и дока (кнопка
+  «Настройки») или командой `kos-settings`; `kos-settings --theme` (и
+  `kos-theme`) сразу открывает раздел темы.
+- `rootfs-gfx/usr/bin/kos-cal` — текстовый календарь в окне foot
+  (`app_id kos-cal`): русский месяц, сетка Пн–Вс и подсветка сегодняшнего
+  дня; позицию окна задаёт `kos-arrange-once`.
 
-### Как закрепить и открепить
+Оба скрипта читают палитру из `/run/kos/theme.env` и перерисовываются при
+смене темы.
 
-Команды `kos shortcut ...` (то же самое делает `kos-shortcuts ...`):
+## Экспериментальный пиксельный слой и ярлыки
 
-```
-kos shortcut list                          # приложения: id|имя|иконка|таскбар|стол
-kos shortcut get taskbar                   # что закреплено на таскбаре
-kos shortcut get desktop                   # что закреплено на рабочем столе
-kos shortcut add taskbar term              # закрепить программу по id
-kos shortcut add desktop files             # ещё одну программу
-kos shortcut add taskbar /root/Documents   # закрепить папку
-kos shortcut add desktop /root/readme.txt  # закрепить файл
-kos shortcut remove taskbar term           # открепить
-kos shortcut toggle desktop app:web        # переключить (есть — убрать, нет — добавить)
-kos shortcut reset                         # вернуть набор по умолчанию
-```
+В репозитории остаются наработки пиксельного оформления и ярлыков «как в
+Windows», не включённые в стандартный интерфейс. Sway не запускает
+`kos-desktop`, а меню, настройки и календарь по умолчанию — терминальные
+скрипты выше.
 
-Вместо id можно писать `app:<id>`, а путь — сразу `dir:/путь` или
-`file:/путь`; обычный путь существующей папки или файла тоже понимается.
-У `kos-shortcuts` есть ещё служебные команды: `render [каталог]` (пересобрать
-`bottom.json` и `bottom.css` и перезагрузить Waybar), `icon <элемент>` и
-`name <элемент>` (имя иконки и подпись элемента).
+- **Пиксельные приложения на Rust + SDL2.** Исходники —
+  `rust/kos-desktop/`, `rust/kos-menu/`, `rust/kos-cal/`,
+  `rust/kos-settings/`; сборка — `python rust/build-desktop.py`,
+  `rust/build-menu.py`, `rust/build-cal.py`, `rust/build-settings.py`
+  (нужны `rustc` с целью `x86_64-unknown-linux-musl` и пакеты в
+  `build/pkgs`). Готовые бинарники `kos-desktop`, `kos-settings-pixel`,
+  `kos-cal-pixel` лежат в `rootfs-gfx/usr/bin/`, пиксельные иконки — в
+  `rootfs-gfx/usr/share/kos/icons/`, шрифт «kOS Pixel» — в
+  `rootfs-gfx/usr/share/fonts/kos/kos-pixel.ttf`. Генераторы —
+  `build/gen_pixel_icons.py` и `build/gen_pixel_font.py` (второму нужен
+  `fontTools`, `pip install fonttools`).
+- **Реестр приложений и ярлыки.** Приложения описаны в
+  `/usr/share/kos/apps/<id>.desktop` (в репозитории —
+  `rootfs-gfx/usr/share/kos/apps/`): `Name`, `Exec`, `Icon`, `Category`,
+  `Workspace`, `Hidden`, `Requires`. Что где закреплено, хранит
+  `/persist/kos-shortcuts.conf`
+  (`taskbar=app:term,app:files,app:web,app:settings`, `desktop=...`;
+  элементы `app:<id>`, `dir:<путь>`, `file:<путь>`), позиции ярлыков —
+  `/persist/kos-desktop.conf` (`app:term=184,64`). Команды:
+  `kos shortcut list|get|add|remove|toggle|reset` (то же самое у
+  `kos-shortcuts`), запуск — `kos-launch <id>` и `kos-open <путь>`.
 
-То же самое можно делать без терминала: в `kos-settings` открой раздел
-`[8] ярлыки (таскбар и рабочий стол)` — там включаются и выключаются
-программы, добавляется папка или файл по пути и сбрасывается набор.
-
-На рабочем столе ярлыки ещё и управляются мышью: перетаскивание меняет
-позицию, двойной клик открывает, правая кнопка по ярлыку показывает меню
-«Открыть» / «Убрать с рабочего стола», а правая кнопка на пустом месте —
-«Добавить на стол» (список программ из реестра) и «Сбросить ярлыки».
-`Enter` на выбранном ярлыке открывает его, `Esc` закрывает меню.
-
-### Где что хранится
-
-- `/persist/kos-shortcuts.conf` — что закреплено на таскбаре и столе
-  (если `/persist` не смонтирован — `/run/kos/kos-shortcuts.conf`):
-
-  ```
-  taskbar=app:term,app:files,app:web,app:settings
-  desktop=app:term,dir:/root/Documents,file:/root/readme.txt
-  ```
-
-  Элемент — `app:<id>` (программа из реестра), `dir:<путь>` (папка) или
-  `file:<путь>` (файл). Строки `taskbar=` и `desktop=` можно править руками;
-  после правки выполни `kos-shortcuts render`, чтобы пересобрать таскбар, а
-  `kos-desktop` подхватит изменения сам в течение секунды.
-- `/persist/kos-desktop.conf` — позиции ярлыков рабочего стола (если
-  `/persist` нет — `/run/kos/kos-desktop.conf`). Формат — `ключ=x,y`,
-  например `app:term=184,64`. Файл перезаписывается после каждого
-  перетаскивания; чтобы вернуть ярлыки на места по умолчанию, удали этот
-  файл (или поправь координаты вручную).
-- Запускают ярлыки `kos-launch <id>` (программа из реестра: переключает
-  `Workspace`, проверяет `Requires` и запускает `Exec`) и `kos-open <путь>`
-  (папка — в `kos-files`, текстовый файл — в `less`, картинка — в
-  `kos-files` в её папке).
-
-### Как добавить своё приложение
-
-Положи файл `/usr/share/kos/apps/<id>.desktop` (в репозитории —
-`rootfs-gfx/usr/share/kos/apps/<id>.desktop`). `<id>` — только латинские
-буквы, цифры, `_` и `-` (например, `myapp`). Внутри — обычный
-`[Desktop Entry]`:
-
-```
-[Desktop Entry]
-Name=Моя программа
-Exec=/usr/bin/my-app
-Icon=app
-Category=Система
-Workspace=6:sys
-```
-
-Поля:
-
-- `Name` — подпись на ярлыке и в списке;
-- `Exec` — команда запуска (запускается в фоне через `sh -c`);
-- `Icon` — имя пиксельной иконки из `/usr/share/kos/icons` без расширения
-  (`term`, `folder`, `file-text`…); если такой иконки нет, берётся `app`;
-- `Category` — категория (например, `Система`, `Игры`, `Интернет`);
-  хранится в реестре, на показ ярлыков сейчас не влияет;
-- `Workspace` — необязательный рабочий стол Sway, на который переключиться
-  перед запуском (например, `2:term` или `6:sys`);
-- `Hidden=true` — скрыть приложение из списков (так скрыты `games` и
-  `snake`);
-- `Requires=solitaire` или `Requires=doom` — показывать и запускать только
-  когда включена соответствующая пасхалка.
-
-После этого приложение появится в `kos shortcut list`, и его можно закрепить:
-
-```
-kos shortcut add taskbar myapp
-kos shortcut add desktop myapp
-```
-
-Исходники и бинарники приложения тоже нужно положить в образ
-(`rootfs-gfx/usr/bin/my-app` должен быть исполняемым), затем пересобрать
-`initramfs` через `build/build-alpha.ps1`.
+Эти файлы и команды остаются рабочими, но стандартный интерфейс их не
+вызывает.
 
 ## Пресеты и текстовый режим
 
@@ -325,10 +254,11 @@ kos install
 
 После установки система грузится сама: на разделе `KOSBOOT` лежат syslinux,
 ядро `/boot/vmlinuz` и `/boot/initrd.gz`, а на `KOSDATA` — `/persist`.
-Хост, ISO и интернет для загрузки не нужны. Рабочий стол и все новые файлы
-графического слоя (`kos-desktop`, `kos-settings`, `kos-cal-pixel`,
-`kos-menu`, `kos-launch`, `kos-open`, `kos-shortcuts`, иконки, шрифт и обои)
-уже внутри initramfs, поэтому установщик копирует их вместе с системой.
+Хост, ISO и интернет для загрузки не нужны. Рабочий стол и все файлы
+графического слоя (`kos-dash`, `kos-fetch`, `kos-sys`, `kos-menu`,
+`kos-settings`, `kos-cal`, панели Waybar, обои 1920x1080 и шрифт
+CaskaydiaCove NF) уже внутри initramfs, поэтому установщик копирует их вместе
+с системой.
 В меню загрузчика можно выбрать `kos` (графика), `tui` (текст) или
 `minimal` (консоль).
 
@@ -341,9 +271,14 @@ kos install
 ## Своё ядро
 
 В папке `kernel/` — отдельное экспериментальное ядро на Rust: свой shell
-(136 команд), файловая система в памяти, планировщик, сеть (ping), процессы
-(`fork`, `exec`, `waitpid`) и сигналы (`SIGINT`, `SIGTERM`, `SIGKILL`,
-`Ctrl+C`, команды `wait` и `kill`). Собрать и запустить:
+(148 команд), файловая система в памяти, планировщик, сеть (e1000, ARP, IPv4,
+ICMP, DHCP, UDP, TCP-клиент, DNS), процессы и сигналы (`fork`, `exec`,
+`waitpid`, job control, 13 сигналов, `Ctrl+C`, команды `wait` и `kill`),
+пользовательская память (`brk`, `mmap`, `munmap`), ACPI и FAT32
+(`mkdir`/`rmdir`/`mv`, `cd /disk`). В milestone 9 появился графический режим:
+VBE-фреймбуфер 1024x768x32, шрифт 8x16 с кириллицей, верхняя панель с часами
+RTC, окно-терминал 80x25, PS/2-мышь и переключение в текст по `F1`/`text`.
+Собрать и запустить:
 
 ```
 cd kernel

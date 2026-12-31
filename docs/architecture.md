@@ -17,12 +17,11 @@
    - `minimal` — чистая консоль.
 3. В графическом режиме `/usr/bin/kos-session` поднимает D-Bus и Sway.
 4. Sway запускает три окна Waybar (верхняя панель, левый сайдбар, нижний
-   таскбар), `kos-desktop` (пиксельный рабочий стол: обои, кружка, карточка
-   системы, монитор и ярлыки), `kos-arrange` (расстановка окон),
-   `kos-daynight` (тема по времени суток, обои и панели) и, если включено,
-   kOSb. Ярлыки таскбара собирает `kos-shortcuts render` из
-   `/persist/kos-shortcuts.conf`, позиции ярлыков рабочего стола хранит
-   `/persist/kos-desktop.conf`.
+   док), виджеты в окнах foot — `kos-dash` (чашка, имя, цитата), `kos-fetch`
+   (сводка о системе) и `kos-sys` (монитор), — а также `kos-arrange`
+   (расстановка окон), `kos-daynight` (тема по времени суток, обои и панели)
+   и, если включено, kOSb. Меню (`kos-menu`), настройки (`kos-settings`) и
+   календарь (`kos-cal`) — терминальные скрипты в окнах foot.
 
 ## Что где лежит
 
@@ -37,34 +36,40 @@ rootfs/                 базовый слой: init, TUI, пресеты, ко
 
 rootfs-gfx/             графический слой
   etc/kos/sway/         конфиг Sway (клавиши, столы, правила окон)
-  etc/kos/templates/waybar/  шаблоны Waybar (верхняя панель, сайдбар, таскбар)
+  etc/kos/templates/waybar/  шаблоны Waybar (верхняя панель, сайдбар, док)
   etc/kos/waybar/       готовые панели по умолчанию (дневная палитра)
   etc/kos/theme.conf    палитра «день/ночь» по умолчанию
-  etc/kos/wallpapers/   24 пиксельных кадра обоев (по часу)
+  etc/kos/wallpapers/   24 кадра обоев 1920x1080 (по часу)
   etc/kos/wallpaper.png дневной запасной кадр обоев
-  etc/kos/ascii/        ASCII-арт (чашка для kos-fetch и старого kos-dash)
+  etc/kos/ascii/        ASCII-арт (чашка для kos-dash и kos-fetch)
+  etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
   etc/kosb/             стартовая страница и расширение kOSb
-  usr/share/kos/apps/   реестр приложений (*.desktop)
-  usr/share/kos/icons/  21 пиксельная иконка (16/24/32/48/64)
-  usr/share/fonts/kos/  шрифт «kOS Pixel»
-  usr/bin/kos-desktop   пиксельный рабочий стол (Rust + SDL2)
-  usr/bin/kos-shortcuts ярлыки таскбара и рабочего стола
-  usr/bin/kos-launch    запуск приложения из реестра
-  usr/bin/kos-open      открыть папку или файл
+  usr/bin/kos-dash      центральный виджет (чашка, имя, цитата)
   usr/bin/kos-fetch     сводка о системе (Rust)
   usr/bin/kos-sys       системный монитор
-  usr/bin/kos-menu      меню по Super+Space
-  usr/bin/kos-daynight  тема по времени суток
+  usr/bin/kos-menu      меню по Super+Space (окно foot)
+  usr/bin/kos-daynight  тема по времени суток, обои и панели
   usr/bin/kos-settings  настройки (TUI)
+  usr/bin/kos-cal       календарь (TUI, окно foot)
+  usr/bin/kos-arrange*  расстановка плавающих окон на 1:home
   usr/bin/kos-solitaire пасьянс «Косынка» (Rust + SDL2)
   usr/bin/doom          оригинальный Doom (пасхалка)
   usr/bin/kos-snake     kOS Snake (Rust + SDL2)
+  usr/share/kos/apps/   реестр приложений (*.desktop, экспериментальный слой)
+  usr/share/kos/icons/  пиксельные иконки (экспериментальный слой)
+  usr/share/fonts/kos/  шрифт «kOS Pixel» (экспериментальный слой)
+  usr/bin/kos-desktop, kos-settings-pixel, kos-cal-pixel  экспериментальный
+                        пиксельный слой (Rust + SDL2)
+  usr/bin/kos-shortcuts, kos-launch, kos-open  экспериментальные ярлыки
 
-rust/                   исходники на Rust (kos-fetch, kos-snake, kos-desktop)
+rust/                   исходники на Rust (kos-fetch, kos-snake и
+                        экспериментальные kos-desktop, kos-menu, kos-cal,
+                        kos-settings)
 games/                  исходники игр (solitaire, doom)
 kernel/                 экспериментальное ядро на Rust
 kosb/                   браузер kOSb (Chromium + расширение)
 build/                  сборка образов, генераторы, запуск и тесты в QEMU
+tests/                  автотесты скриптов, шаблонов, ярлыков и гигиены
 docs/                   эта документация
 ```
 
@@ -85,10 +90,14 @@ docs/                   эта документация
   в памяти);
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
 - `build/mkfat.py` — диск `/persist` (FAT32);
-- `build/gen_wallpaper.py`, `gen_pixel_icons.py`, `gen_pixel_font.py`,
-  `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы
-  пиксельных обоев, иконок, шрифта, шаблонов Waybar и загрузочного чайника;
-- `rust/build-desktop.py` — сборка `kos-desktop` (Rust + SDL2).
+- `build/gen_wallpaper.py`, `gen_ui_assets.py`, `gen_theme_assets.py`,
+  `gen_cup.py`, `gen_teapot.py` — генераторы обоев 1920x1080, иконок Nerd
+  Font (`kos-icons`), шаблонов Waybar, ASCII-чашки и загрузочного чайника;
+- `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты экспериментального
+  пиксельного слоя (иконки и шрифт «kOS Pixel»);
+- `rust/build-desktop.py`, `build-menu.py`, `build-cal.py`,
+  `build-settings.py` — сборка экспериментальных пиксельных приложений
+  (Rust + SDL2).
 
 ## Установка на диск и независимая загрузка
 
@@ -105,11 +114,11 @@ docs/                   эта документация
   `/persist/logs/install.log`.
 
 На диск кладётся initramfs целиком, поэтому все файлы графического слоя
-(`rootfs-gfx`: `kos-desktop`, `kos-settings`, `kos-cal-pixel`, `kos-menu`,
-`kos-launch`, `kos-open`, `kos-shortcuts`, иконки, шрифт «kOS Pixel», обои
-1280x800) попадают в установленную систему автоматически — отдельно их
-копировать не нужно. При загрузке прошивка запускает syslinux с раздела
-`KOSBOOT`, syslinux загружает ядро и initramfs, а `/init` находит `KOSDATA`
+(`rootfs-gfx`: `kos-dash`, `kos-fetch`, `kos-sys`, `kos-menu`, `kos-settings`,
+`kos-cal`, панели Waybar, обои 1920x1080, шрифт CaskaydiaCove NF) попадают в
+установленную систему автоматически — отдельно их копировать не нужно. При
+загрузке прошивка запускает syslinux с раздела `KOSBOOT`, syslinux загружает
+ядро и initramfs, а `/init` находит `KOSDATA`
 по метке (на любом диске, не только `/dev/vda`) и монтирует его как
 `/persist`. В меню загрузчика три режима: `kos` (графический рабочий стол),
 `tui` (текстовый рабочий стол) и `minimal` (консоль).
@@ -126,6 +135,8 @@ docs/                   эта документация
 
 ## Проверка
 
+- `tests/` (`sh tests/run-tests.sh`) — лёгкие автотесты без QEMU: скрипты,
+  шаблоны Waybar, реестр приложений, `kos-shortcuts` и гигиена репозитория;
 - `build/graphical-test.ps1` — загрузка alpha в QEMU, скриншоты, отправка
   клавиш и кликов, хвост serial-лога;
 - `build/iso-test.ps1` — проверка ISO (BIOS и UEFI);
@@ -136,7 +147,13 @@ docs/                   эта документация
 
 `kernel/` — отдельное ядро на Rust (не связано с Linux-альфой): multiboot,
 VGA-текст, serial, клавиатура, PIC/PIT, paging, аллокатор, ramfs,
-кооперативный планировщик, сеть (e1000, ARP, IP, ICMP), диск ATA PIO и FAT32,
-процессы (`fork`, `exec`, `waitpid`), сигналы (`SIGINT`, `SIGTERM`,
-`SIGKILL`, `Ctrl+C`), shell со 136 командами. Сборка — `kernel/build.ps1`,
-запуск — `kernel/run.ps1`.
+планировщик, сеть (e1000, ARP, IPv4, ICMP, DHCP, UDP, TCP-клиент, DNS), диск
+ATA PIO и FAT32 (`mkdir`/`rmdir`/`mv`, `cd /disk`), процессы и сигналы
+(`fork`, `exec`, `waitpid`, job control, 13 сигналов, `Ctrl+C`), ACPI
+(`RSDP`/`RSDT`/`FACP`/`DSDT`, `_S5`, reset), пользовательская память
+(`brk`/`mmap`/`munmap`), shell со 148 командами. В milestone 9 добавлен
+графический режим: VBE-фреймбуфер 1024x768x32, шрифт 8x16 с кириллицей,
+верхняя панель с часами RTC, окно-терминал 80x25, PS/2-мышь и переключение
+в текст по `F1`/`text`/`gfx off` с fallback в VGA-текст. Сборка —
+`kernel/build.ps1`, запуск — `kernel/run.ps1`; скриншоты и логи — в
+`kernel/docs/`.
