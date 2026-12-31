@@ -1338,20 +1338,20 @@ fn compute_layout() -> Layout {
     let mut buttons = Vec::new();
     let mut x = 12;
     for (b, w) in [
-        (Btn::Back, 62),
-        (Btn::Forward, 70),
-        (Btn::Up, 58),
-        (Btn::Home, 64),
-        (Btn::Refresh, 82),
+        (Btn::Back, 74),
+        (Btn::Forward, 84),
+        (Btn::Up, 70),
+        (Btn::Home, 76),
+        (Btn::Refresh, 96),
     ] {
         buttons.push((b, SdlRect { x, y: BTN_Y, w, h: BTN_H }));
         x += w + 6;
     }
     let mut rx = 12 + SIDEBAR_W + 12 + LIST_W;
     for (b, w) in [
-        (Btn::Terminal, 86),
-        (Btn::Delete, 72),
-        (Btn::NewFolder, 104),
+        (Btn::Terminal, 100),
+        (Btn::Delete, 86),
+        (Btn::NewFolder, 122),
     ] {
         rx -= w;
         buttons.push((b, SdlRect { x: rx, y: BTN_Y, w, h: BTN_H }));
@@ -1390,6 +1390,19 @@ fn button_label(b: Btn) -> &'static str {
         Btn::NewFolder => "Новая папка",
         Btn::Delete => "Удалить",
         Btn::Terminal => "Терминал",
+    }
+}
+
+fn button_icon(b: Btn) -> &'static str {
+    match b {
+        Btn::Back => "back",
+        Btn::Forward => "forward",
+        Btn::Up => "up",
+        Btn::Home => "home",
+        Btn::Refresh => "refresh",
+        Btn::NewFolder => "folder",
+        Btn::Delete => "trash",
+        Btn::Terminal => "term",
     }
 }
 
@@ -1454,11 +1467,14 @@ fn draw_ui(
         frame(renderer, r.x, r.y, r.w, r.h, if hover { t.accent } else { t.border }, 255, 1);
         let label = button_label(b);
         let (tw, _) = text_size(fonts.f_main, label);
+        let content_w = 18 + 4 + tw;
+        let start_x = r.x + (r.w - content_w).max(4) / 2;
+        icons.draw(renderer, 24, button_icon(b), start_x, r.y + (r.h - 18) / 2, 18);
         draw_text_vcenter(
             renderer,
             fonts.f_main,
             label,
-            r.x + (r.w - tw) / 2,
+            start_x + 22,
             r.y + r.h / 2,
             if enabled { t.text } else { t.dim },
         );

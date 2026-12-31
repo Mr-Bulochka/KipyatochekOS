@@ -176,10 +176,10 @@ lock_screen() {
         set -- swaylock \
             -c "$bg" \
             -s fill \
-            --inside-color "${bg}cc" \
-            --inside-ver-color "${bg}dd" \
+            --inside-color "${bg}e6" \
+            --inside-ver-color "${bg}f2" \
             --inside-wrong-color "${urgent}cc" \
-            --ring-color "${border}cc" \
+            --ring-color "${accent}99" \
             --ring-ver-color "$accent" \
             --ring-wrong-color "$urgent" \
             --key-hl-color "$accent" \
@@ -191,7 +191,11 @@ lock_screen() {
             --text-ver-color "$textb" \
             --text-wrong-color "$urgent" \
             --font "CaskaydiaCove Nerd Font" \
-            --indicator-idle-visible --show-failed-attempts
+            --font-size 20 \
+            --indicator-radius 36 \
+            --indicator-thickness 3 \
+            --hide-keyboard-layout \
+            --show-failed-attempts
         if [ -n "$wallpaper" ]; then
             set -- "$@" -i "$wallpaper"
         fi
