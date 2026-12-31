@@ -75,6 +75,12 @@ docs/                   эта документация
 - `build/build.ps1` — базовый initramfs (busybox, модули ядра, persist-диск);
 - `build/build-alpha.ps1` — полный alpha-образ: базовый слой + пакеты +
   `rootfs/` + `rootfs-gfx/` + обои и ассеты;
+- `build/build-beta.ps1` — бета-образ тем же конвейером (версия из `VERSION`):
+  `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
+  `kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и общий
+  `SHA256SUMS`;
+- `build/mkrelease.py`, `build/release-github.ps1` — метаданные релиза,
+  проверка контрольных сумм и публикация GitHub-релиза;
 - `build/mkcpio.py` — упаковка в cpio.gz (потоково, чтобы не держать образ
   в памяти);
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
@@ -83,6 +89,40 @@ docs/                   эта документация
   `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы
   пиксельных обоев, иконок, шрифта, шаблонов Waybar и загрузочного чайника;
 - `rust/build-desktop.py` — сборка `kos-desktop` (Rust + SDL2).
+
+## Установка на диск и независимая загрузка
+
+`kos install` ставит kOS на диск или флешку так, что потом система грузится
+сама — без хоста, ISO и интернета:
+
+- создаёт таблицу MBR и два раздела FAT32: `KOSBOOT` (syslinux для BIOS и
+  UEFI, `/boot/vmlinuz`, `/boot/initrd.gz`, модули `linux.c32`) и `KOSDATA`
+  (раздел `/persist`: тема, пресеты, ярлыки, счётчик загрузок);
+- берёт ядро и initramfs с загрузочного носителя (ISO, флешка или каталог
+  `--source`) либо из уже установленной системы; понимает имена
+  `initrd.gz`, `kOS-alpha-initramfs.cpio.gz` и `kOS-beta-initramfs.cpio.gz`;
+- переносит настройки с текущего `/persist` и пишет лог установки в
+  `/persist/logs/install.log`.
+
+На диск кладётся initramfs целиком, поэтому все файлы графического слоя
+(`rootfs-gfx`: `kos-desktop`, `kos-settings`, `kos-cal-pixel`, `kos-menu`,
+`kos-launch`, `kos-open`, `kos-shortcuts`, иконки, шрифт «kOS Pixel», обои
+1280x800) попадают в установленную систему автоматически — отдельно их
+копировать не нужно. При загрузке прошивка запускает syslinux с раздела
+`KOSBOOT`, syslinux загружает ядро и initramfs, а `/init` находит `KOSDATA`
+по метке (на любом диске, не только `/dev/vda`) и монтирует его как
+`/persist`. В меню загрузчика три режима: `kos` (графический рабочий стол),
+`tui` (текстовый рабочий стол) и `minimal` (консоль).
+
+Бета собирается тем же конвейером: `build/build-beta.ps1` берёт версию из
+`VERSION` (`0.2.0-beta`) и кладёт в `build/out` образ
+`kOS-beta-initramfs.cpio.gz`, ISO `kOS-beta.iso`, копию ядра
+`kOS-beta-vmlinuz`, контрольную сумму `kOS-beta.sha256`, файл версии
+`kOS-beta.version`, описание сборки `kOS-beta-build.txt` и общий
+`SHA256SUMS`. Версия и метаданные записываются в образ как
+`/etc/kos/version` и `/etc/kos/build` и показываются командой `kos info`.
+Обычный `build/build-alpha.ps1` продолжает собирать alpha как раньше; с
+флагом `-Beta` он также умеет собрать beta-initramfs.
 
 ## Проверка
 

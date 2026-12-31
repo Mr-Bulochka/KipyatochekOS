@@ -312,7 +312,7 @@ kos selftest
 фингерпринтинга, запрет Referer и очистка данных при выходе. Подробности и
 честные ограничения — в `kosb/README.md`.
 
-## Установка на диск
+## Установка на диск и независимая загрузка
 
 ```
 kos install
@@ -322,6 +322,21 @@ kos install
 Установщик покажет диски, спросит подтверждение, разметит диск (FAT32),
 скопирует ядро и систему, поставит загрузчик (BIOS и UEFI) и перенесёт
 настройки из `/persist`. Можно сразу указать диск: `kos install --disk /dev/vda`.
+
+После установки система грузится сама: на разделе `KOSBOOT` лежат syslinux,
+ядро `/boot/vmlinuz` и `/boot/initrd.gz`, а на `KOSDATA` — `/persist`.
+Хост, ISO и интернет для загрузки не нужны. Рабочий стол и все новые файлы
+графического слоя (`kos-desktop`, `kos-settings`, `kos-cal-pixel`,
+`kos-menu`, `kos-launch`, `kos-open`, `kos-shortcuts`, иконки, шрифт и обои)
+уже внутри initramfs, поэтому установщик копирует их вместе с системой.
+В меню загрузчика можно выбрать `kos` (графика), `tui` (текст) или
+`minimal` (консоль).
+
+Бету собирает `build/build-beta.ps1` (тот же конвейер, что и alpha, версия
+берётся из `VERSION` — `0.2.0-beta`): в `build/out` появятся
+`kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
+`kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и `SHA256SUMS`.
+Установщик понимает и alpha-, и beta-initramfs; версия видна в `kos info`.
 
 ## Своё ядро
 
