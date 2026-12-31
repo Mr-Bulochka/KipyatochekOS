@@ -189,6 +189,9 @@ loadmod drm_shmem_helper
 loadmod drm_client_lib
 loadmod virtio-gpu
 loadmod bochs
+loadmod amdgpu
+loadmod radeon
+loadmod i915
 
 # Звук: intel-hda (QEMU) и virtio-snd — оба есть в ядре Alpine.
 loadmod snd

@@ -47,3 +47,5 @@ Thumbs.db
 
 # Temporary marker baked only into the New Year edition initramfs
 /rootfs-gfx/etc/kos/festive.conf
+
+/rootfs/lib/firmware/
