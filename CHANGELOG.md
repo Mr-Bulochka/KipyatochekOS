@@ -66,6 +66,42 @@
   добавлены разделы «Первый запуск», «Экран блокировки», «Раскладка и
   язык», «Обои и день/ночь».
 
+### Пересборка беты: исправления рабочего стола — 1 января 2027
+
+- Ярлыки и виджеты `1:home` (`kos-desktop --band`, `kos-dash`, `kos-fetch`,
+  `kos-sys` и новогодние спрайты) больше не перекрывают окна: `kos-window
+  daemon` убирает их на скрытый стол `9:home-widgets`, пока на `1:home`
+  открыто обычное окно приложения, и возвращает обратно (с перерасстановкой
+  `kos-arrange-once`), когда окон нет. Меню, шпаргалка, питание, игры,
+  календарь и салют их не скрывают.
+- `kos-launch` запускает приложение на текущем рабочем столе и больше не
+  переключает воркспейс из поля `Workspace` в `.desktop`; старое поведение —
+  `kos-launch --workspace <app>` или `KOS_LAUNCH_WORKSPACE=1`.
+- `kos-files-gui` — обычное окно с серверной шапкой Sway и кнопками
+  свернуть/развернуть/закрыть (`border normal 1`, `SDL_WINDOW_RESIZABLE`),
+  раскладка адаптируется под размер окна (компактные кнопки при ширине
+  < 760 px).
+- `kos-fetch` и `kos-sys` используют штатную шапку Sway с рабочими кнопками
+  вместо нарисованной в TUI полосы заголовка (`border normal 1`, имя окна
+  через OSC 0: `kOS — fetch`, `kOS — система`).
+- Системный часовой пояс: `kos-daynight` при выборе пояса обновляет
+  `/etc/localtime` и `/etc/timezone` (резервно `/run/kos/localtime`,
+  `/run/kos/timezone.env` и `/run/kos/tz.env` для shell), поэтому `date`,
+  терминал, часы Waybar и виджеты показывают одно местное время; часы
+  обновляются сразу сигналом Waybar `SIGRTMIN+8`.
+- `kos-welcome` показывает выбранный часовой пояс (учитывает
+  `/run/kos/kos-theme.conf` и `/persist/kos-theme.conf`), проверяет имя зоны
+  по `/usr/share/zoneinfo` и сразу обновляет цвета после смены пояса/темы.
+- Новогодний салют: `kos-festive-auto` запускает его только 1 января по
+  местному времени в окне `[00:00:00, 00:02:00)` (TZ из темы/системы через
+  `kos-newyear-lib`), `kos-salute --auto` сам закрывается в 00:02:00; при
+  входе в 00:02 и позже, днём 1 января или в другой день салют не
+  запускается и не повторяется в том же году. Ручной `kos-salute` работает
+  до `q`/`Esc`. `kos-festive status` показывает часовой пояс и окно салюта.
+- Пересобраны образы 0.2.0-beta (commit `8036677`): обновлены
+  `kOS-beta.iso`, `kOS-newyear.iso`, initramfs, `.sha256`, `build.txt` и
+  `SHA256SUMS`.
+
 ### Оформление рабочего стола
 
 - Обои — плавная анимация `kos-wallpaperd` (Wayland layer-shell, 2 кадра/с):
@@ -389,9 +425,11 @@
   (12 PNG-кадров, часы 00:00, «С НОВЫМ ГОДОМ!», Enter — повторить, q/Esc —
   закрыть), спрайты `dash-newyear.png`, `welcome-newyear.png`, `garland.png`;
   генератор `build/gen_newyear.py`, сборка `rust/build-newyear-art.py`.
-- `kos-festive-auto` — фоновый таймер из Sway: 1 января в 00:00 один раз в
-  год запускает салют (флаг `/persist/kos-festive-salute.done`) и при
-  необходимости сам включает праздничный режим; `--check`, `--fire`.
+- `kos-festive-auto` — фоновый таймер из Sway: 1 января по местному времени
+  в окне 00:00–00:02 один раз в год запускает салют (флаг
+  `/persist/kos-festive-salute.done`, салют сам закрывается в 00:02) и при
+  необходимости сам включает праздничный режим; `--check`, `--window`,
+  `--fire`.
 - Новогоднее издание `kOS-newyear.iso`: `build/build-beta.ps1 -Newyear`
   собирает `kOS-newyear-initramfs.cpio.gz`, `kOS-newyear.iso`,
   `kOS-newyear-vmlinuz`, `kOS-newyear.sha256`, `kOS-newyear.version`,

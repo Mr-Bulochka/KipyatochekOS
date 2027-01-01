@@ -23,10 +23,14 @@
    (сводка о системе) и `kos-sys` (монитор), — полосу ярлыков
    `kos-desktop --band`, а также `kos-arrange` (расстановка окон),
    `kos-window daemon` (кнопки свернуть/развернуть/закрыть в шапке активного
-   окна и трей свёрнутых), `kos-layout-watch` (индикатор раскладки в часах),
-   `kos-daynight` (тема по времени суток, обои и панели; он же запускает
-   `kos-wallpaperd` для плавной анимации обоев), `kos-festive-auto` (таймер
-   салюта 1 января) и через 2 секунды `kos-festive boot` (обои праздничного
+   окна, трей свёрнутых и скрытие виджетов `1:home` на стол
+   `9:home-widgets`, пока открыто окно приложения), `kos-layout-watch`
+   (индикатор раскладки в часах), `kos-daynight` (тема по времени суток,
+   обои, панели и системный часовой пояс через `/etc/localtime` и
+   `/etc/timezone`; он же запускает `kos-wallpaperd` для плавной анимации
+   обоев), `kos-festive-auto` (таймер салюта 1 января в окне 00:00–00:02 по
+   местному времени через `kos-newyear-lib`) и через 2 секунды
+   `kos-festive boot` (обои праздничного
    режима, если он включён), и, если включено, kOSb. Меню (`kos-menu`),
    настройки (`kos-settings`) и календарь (`kos-cal`) — терминальные скрипты
    в окнах foot. Через 4 секунды после старта Sway запускает
@@ -75,7 +79,7 @@ rootfs-gfx/             графический слой
   usr/bin/kos-sys       системный монитор
   usr/bin/kos-menu      меню по Super+Shift+M (окно foot)
   usr/bin/kos-sidebar   лаунчер окон в сайдбаре (текущий стол, 1:home)
-  usr/bin/kos-window    кнопки окон в шапке и трей свёрнутых
+  usr/bin/kos-window    кнопки окон в шапке, трей свёрнутых и скрытие виджетов 1:home
   usr/bin/kos-layout-toggle, kos-layout-watch, kos-layout-get, kos-layout-lib
                         раскладка EN/RU и индикатор в часах
   usr/bin/kos-daynight  тема по времени суток, обои и панели
@@ -85,6 +89,7 @@ rootfs-gfx/             графический слой
   usr/bin/kos-browser   запуск Chromium/kOSb (профиль, флаги, лог)
   usr/bin/kos-clock     часы верхней панели с текущей раскладкой
   usr/bin/kos-festive, kos-festive-auto  праздничный режим и таймер салюта
+  usr/bin/kos-newyear-lib  общий TZ и окно салюта 00:00–00:02 для kos-festive*
   usr/bin/kos-salute, kos-newyear-art  окно салюта и PNG-спрайты (Rust + SDL2)
   usr/bin/kos-lang, kos-lang-env  язык интерфейса ru/en и функция t()
   usr/share/kos/i18n/   словари ru/en (*.tsv: common, menu, welcome, keys,
@@ -95,7 +100,8 @@ rootfs-gfx/             графический слой
   usr/bin/kos-settings  настройки (TUI)
   usr/bin/kos-cal       календарь (TUI, окно foot)
   usr/bin/kos-arrange*  расстановка плавающих окон на 1:home (включая полосу
-                        ярлыков kos-desktop 537x190 в 160,40)
+                        ярлыков kos-desktop 537x190 в 160,40; скрытые на
+                        9:home-widgets виджеты не перекладывает)
   usr/bin/kos-desktop   полоса ярлыков рабочего стола (--band) и полный
                         пиксельный режим (Rust + SDL2)
   usr/bin/kos-settings-pixel, kos-cal-pixel  пиксельные приложения (не
@@ -132,10 +138,12 @@ docs/                   эта документация
 
 Стандартный интерфейс: Sway запускает `kos-desktop --band` (полоса ярлыков
 рабочего стола), терминальные `kos-menu`, `kos-settings`, `kos-cal`,
-`kos-window` (кнопки в шапках окон и трей свёрнутых), `kos-layout-watch`
-(индикатор раскладки), `kos-daynight`/`kos-wallpaperd` (тема и плавные
-обои), `kos-welcome --if-needed` (первый вход) и модули Waybar (верхняя
-панель, сайдбар-лаунчер `kos-sidebar`, нижний док). Полный режим
+`kos-window` (кнопки в шапках окон, трей свёрнутых и скрытие ярлыков/виджетов
+`1:home` при открытом окне), `kos-layout-watch` (индикатор раскладки),
+`kos-daynight`/`kos-wallpaperd` (тема, системный TZ и плавные обои),
+`kos-welcome --if-needed` (первый вход) и модули Waybar (верхняя панель,
+сайдбар-лаунчер `kos-sidebar`, нижний док). `kos-launch` запускает
+приложения на текущем столе, не переключая воркспейс. Полный режим
 `kos-desktop` и пиксельные `kos-settings-pixel`/`kos-cal-pixel` в нём не
 запускаются; `kos-shortcuts render` умеет собирать нижний таскбар по
 конфигу ярлыков.
@@ -228,10 +236,11 @@ docs/                   эта документация
 - `build/install-test.py` — установка на диск и загрузка с него;
 - `build/test-boot.ps1` — быстрая проверка текстовых режимов;
 - проверка вручную в гостевой системе: `kos-festive status`,
-  `kos-festive on`/`off`, `kos-festive-auto --check`, `kos-lang get`,
-  `kos-lang set en`/`ru`, `kos-layout-get`, `kos-wallpaperd --status`,
-  `kos-window status`, `kos-screenlock status`, `kos-welcome --status`,
-  `apk update` и `apk add --no-network kos-meta` (локальный репозиторий kOS).
+  `kos-festive on`/`off`, `kos-festive-auto --check` и `--window`,
+  `kos-lang get`, `kos-lang set en`/`ru`, `kos-layout-get`,
+  `kos-wallpaperd --status`, `kos-window status`, `kos-screenlock status`,
+  `kos-welcome --status`, `date` и `kos-clock` (общий TZ), `apk update` и
+  `apk add --no-network kos-meta` (локальный репозиторий kOS).
 
 ## Экспериментальное ядро
 
