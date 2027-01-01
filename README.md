@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/brand/png/logo-cup-256.png" alt="kOS — пиксельная кружка >_" width="160" height="160" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/logo-cup-256.png">
+    <img src="assets/brand/png/logo-cup-dark-256.png" alt="kOS — пиксельная кружка >_" width="160" height="160" />
+  </picture>
 </p>
 
 # kOS (KipyatochekOS)

@@ -7,11 +7,17 @@ the pack can be rebuilt without the original sheet:
 
     python assets/brand/tools/generate_brand_assets.py
 
+Cut-outs (the `>_` face and the handle hole) are TRUE transparency (alpha=0)
+in the primary mark, its SVG and the 15x15 master, matching the canon in
+brandbook/assets/logo. Tiles (marketing, favicon, apple-touch, maskable) put
+the mark on an opaque espresso #1A120C tile, so the cut-outs show the tile.
+
 Outputs (relative to the repository root):
   assets/brand/png/        transparent logo (primary + dark for light backgrounds)
   assets/brand/marketing/  square tile with espresso background
-  assets/brand/favicon/    favicon.ico, PNG favicons, apple-touch-icon, manifest icons
-  assets/brand/svg/        vector versions of the mark
+  assets/brand/favicon/    favicon.ico, PNG favicons on a rounded espresso tile,
+                           favicon.svg, apple-touch-icon, manifest icons
+  assets/brand/svg/        vector versions of the mark (true cut-outs)
   assets/brand/social/     GitHub social preview and avatar
   assets/brand/master/     raw 15x15 master
   website/public/          the same icons and marks used by the site
@@ -35,7 +41,7 @@ PIXEL_FONT = SITE_PUBLIC / "assets" / "fonts" / "kos-pixel.ttf"
 #   .  transparent
 #   C  cup body (cream)
 #   P  steam and saucer (peach)
-#   D  face and handle cut-outs (dark)
+#   D  face and handle cut-outs (transparent cut-outs, never painted)
 GRID = [
     "....P....P.....",
     "...P....P......",
@@ -56,9 +62,9 @@ GRID = [
 
 CREAM = (242, 233, 218)   # #F2E9DA
 PEACH = (230, 169, 119)   # #E6A977
-INK = (28, 18, 12)        # #1C120C (dark cut-outs, sheet tile background)
+INK = (28, 18, 12)        # #1C120C (dark-on-light variant; brandbook panel_bg #1C120A)
 ORANGE = (224, 123, 58)   # #E07B3A (accents of the dark-on-light variant)
-TILE_BG = (26, 18, 12)    # #1A120C (tile background of the sheet)
+TILE_BG = (26, 18, 12)    # #1A120C (tile background of the sheet, favicon tile)
 SITE_BG = (10, 12, 15)    # #0A0C0F
 SITE_GRID = (16, 19, 24)  # #101318
 TEXT_STRONG = (251, 246, 232)  # #FBF6E8
@@ -67,7 +73,7 @@ ACCENT_BRIGHT = (244, 197, 108)  # #F4C56C
 MUTED = (169, 162, 144)   # #A9A290
 LINE = (58, 46, 32)       # #3A2E20
 
-PRIMARY = {"C": CREAM, "P": PEACH, "D": INK}
+PRIMARY = {"C": CREAM, "P": PEACH, "D": None}
 DARK = {"C": INK, "P": ORANGE, "D": None}
 
 
@@ -75,72 +81,102 @@ def _grid_size() -> int:
     return len(GRID)
 
 
+def _draw_mark(px, palette: dict[str, tuple[int, int, int] | None],
+               cell: int, margin_x: int, margin_y: int) -> None:
+    """Paint only coloured cells; cut-outs (D / None) stay untouched."""
+    for cy, row in enumerate(GRID):
+        for cx, ch in enumerate(row):
+            colour = palette.get(ch)
+            if colour is None:
+                continue
+            rgba = (*colour, 255)
+            x0 = margin_x + cx * cell
+            y0 = margin_y + cy * cell
+            for yy in range(y0, y0 + cell):
+                for xx in range(x0, x0 + cell):
+                    px[xx, yy] = rgba
+
+
 def render_logo(size: int, palette: dict[str, tuple[int, int, int] | None],
                 cell: int | None = None, margin: int | None = None,
                 background: tuple[int, int, int] | None = None) -> Image.Image:
-    """Render the 15x15 mark to a square RGBA image.
+    """Render the 15x15 mark to a square RGBA image with transparent cut-outs.
 
-    Sizes that are multiples of 16 (32, 64, 128, 256, 512, 1024) use integer
-    cell sizes with a half-cell margin, so every pixel stays crisp and centred.
-    Small sizes that are not multiples of 16 (16, 48) fall back to symmetric
-    nearest-neighbour sampling.
+    Geometry matches brandbook/assets/logo: cell = size // 16, margin =
+    (size - 15 * cell) // 2 (so 512 -> cell 32/margin 16, 16 -> cell 1/margin 0).
     """
     n = _grid_size()
     bg = (0, 0, 0, 0) if background is None else (*background, 255)
     im = Image.new("RGBA", (size, size), bg)
-    px = im.load()
-
-    def paint(cx: int, cy: int, x0: int, y0: int, x1: int, y1: int) -> None:
-        colour = palette.get(GRID[cy][cx])
-        if colour is None:
-            return
-        rgba = (*colour, 255)
-        for yy in range(y0, y1):
-            for xx in range(x0, x1):
-                px[xx, yy] = rgba
-
     if cell is None:
-        if size % 16 == 0 and size >= 32:
-            cell = size // 16
-            margin = (size - cell * n) // 2
-        else:
-            for y in range(size):
-                sy = min(n - 1, int((y + 0.5) * n / size))
-                for x in range(size):
-                    sx = min(n - 1, int((x + 0.5) * n / size))
-                    colour = palette.get(GRID[sy][sx])
-                    if colour is not None:
-                        px[x, y] = (*colour, 255)
-            return im
+        cell = max(1, size // 16)
     if margin is None:
         margin = (size - cell * n) // 2
-    for cy in range(n):
-        for cx in range(n):
-            x0 = margin + cx * cell
-            y0 = margin + cy * cell
-            paint(cx, cy, x0, y0, x0 + cell, y0 + cell)
+    _draw_mark(im.load(), palette, cell, margin, margin)
     return im
 
 
-def render_tile(size: int, palette: dict[str, tuple[int, int, int] | None],
+def render_tile(size: int, palette: dict[str, tuple[int, int, int] | None] | None = None,
                 background: tuple[int, int, int] = TILE_BG,
                 cell: int | None = None, margin: int | None = None) -> Image.Image:
-    """Square marketing tile: the mark centred on an opaque espresso square."""
+    """Opaque square tile: the mark on espresso, cut-outs show the tile."""
+    palette = palette or PRIMARY
     if cell is None:
-        if size % 16 == 0:
-            cell = size // 16
-            margin = (size - cell * _grid_size()) // 2
-        else:
-            cell = size // _grid_size()
-            margin = (size - cell * _grid_size()) // 2
+        cell = max(1, size // 16)
+    if margin is None:
+        margin = (size - cell * _grid_size()) // 2
     return render_logo(size, palette, cell=cell, margin=margin, background=background)
 
 
+def _corner_cells(corner: int) -> set[tuple[int, int]]:
+    """Cells cut from each corner of a 16x16 tile (pixel-rounded corners)."""
+    cut: set[tuple[int, int]] = set()
+    for dy in range(corner):
+        for dx in range(corner):
+            if dx + dy < corner:
+                cut.add((dx, dy))
+    return cut
+
+
+def render_tile_rounded(size: int, corner: int = 2,
+                        background: tuple[int, int, int] = TILE_BG) -> Image.Image:
+    """Favicon/app icon: espresso tile with pixel-rounded transparent corners.
+
+    The tile lives on a 16x16 unit grid (unit = size // 16 px); the cup is drawn
+    at cell = size // 16 with a half-cell margin so it is centred for sizes 32+.
+    Cut-outs are left unpainted and therefore show the opaque tile colour.
+    """
+    unit = max(1, size // 16)
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    px = im.load()
+    cut = _corner_cells(corner)
+    bg = (*background, 255)
+    for uy in range(16):
+        for ux in range(16):
+            dx = min(ux, 15 - ux)
+            dy = min(uy, 15 - uy)
+            if (dx, dy) in cut:
+                continue
+            x0, y0 = ux * unit, uy * unit
+            for yy in range(y0, min(size, y0 + unit)):
+                for xx in range(x0, min(size, x0 + unit)):
+                    px[xx, yy] = bg
+    cell = max(1, size // 16)
+    margin = (size - cell * _grid_size()) // 2
+    _draw_mark(px, PRIMARY, cell, margin, margin)
+    return im
+
+
 def grid_paths(palette: dict[str, tuple[int, int, int] | None]) -> dict[str, str]:
-    """Merge horizontal runs of each colour into compact SVG paths."""
-    runs: dict[str, list[str]] = {}
-    for colour in {c for c in palette.values() if c is not None}:
-        runs[colour] = []
+    """Merge horizontal runs of each painted colour into compact SVG paths.
+
+    Cut-outs map to None and are skipped, so the SVG has real holes.
+    """
+    colours = []
+    for value in palette.values():
+        if value is not None and value not in colours:
+            colours.append(value)
+    runs: dict[tuple[int, int, int], list[str]] = {c: [] for c in colours}
     for cy, row in enumerate(GRID):
         cx = 0
         while cx < len(row):
@@ -155,6 +191,10 @@ def grid_paths(palette: dict[str, tuple[int, int, int] | None]) -> dict[str, str
     return {f"#{r:02X}{g:02X}{b:02X}": "".join(parts) for (r, g, b), parts in runs.items()}
 
 
+def _hex(colour: tuple[int, int, int]) -> str:
+    return f"#{colour[0]:02X}{colour[1]:02X}{colour[2]:02X}"
+
+
 def make_svg(palette: dict[str, tuple[int, int, int] | None], title: str,
              background: str | None = None, marketing: bool = False) -> str:
     paths = grid_paths(palette)
@@ -166,7 +206,8 @@ def make_svg(palette: dict[str, tuple[int, int, int] | None], title: str,
         for fill, d in paths.items():
             body.append(f'    <path fill="{fill}" d="{d}"/>')
         body.append("  </g>")
-        view = f'0 0 {w} {h}'
+        view = f"0 0 {w} {h}"
+        width = height = 1024
     else:
         body = []
         if background:
@@ -176,10 +217,48 @@ def make_svg(palette: dict[str, tuple[int, int, int] | None], title: str,
             body.append(f'    <path fill="{fill}" d="{d}"/>')
         body.append("  </g>")
         view = "0 0 15 15"
+        width = height = 512
     lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" width="{1024 if marketing else 512}" height="{1024 if marketing else 512}" role="img" aria-label="{title}">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" width="{width}" height="{height}" role="img" aria-label="{title}">',
         f"  <title>{title}</title>",
         *body,
+        "</svg>",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def make_favicon_svg(corner: int = 2) -> str:
+    """Rounded espresso tile with the cup centred on a half-unit margin."""
+    cut = _corner_cells(corner)
+    runs: list[str] = []
+    for uy in range(16):
+        ux = 0
+        while ux < 16:
+            dx = min(ux, 15 - ux)
+            dy = min(uy, 15 - uy)
+            if (dx, dy) in cut:
+                ux += 1
+                continue
+            start = ux
+            while ux < 16 and (min(ux, 15 - ux), dy) not in cut:
+                ux += 1
+            runs.append(f"M{start - 0.5:g} {uy - 0.5:g}h{ux - start}v1h{start - ux}z")
+    tile = "".join(runs)
+    paths = grid_paths(PRIMARY)
+    body = [
+        f'  <path fill="{_hex(TILE_BG)}" d="{tile}"/>',
+        '  <g transform="translate(0.5 0.5)" shape-rendering="crispEdges">',
+    ]
+    for fill, d in paths.items():
+        body.append(f'    <path fill="{fill}" d="{d}"/>')
+    body.append("  </g>")
+    lines = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.5 -0.5 16 16" width="512" height="512" role="img" aria-label="kOS — Кружка >_">',
+        "  <title>kOS — Кружка >_</title>",
+        '  <g shape-rendering="crispEdges">',
+        *body,
+        "  </g>",
         "</svg>",
         "",
     ]
@@ -334,18 +413,10 @@ def render_avatar(size: int, out: Path) -> None:
 def main() -> None:
     for folder in ("png", "marketing", "favicon", "svg", "social", "master"):
         (BRAND / folder).mkdir(parents=True, exist_ok=True)
-    for folder in ("assets/brand",):
-        (SITE_PUBLIC / folder).mkdir(parents=True, exist_ok=True)
+    (SITE_PUBLIC / "assets" / "brand").mkdir(parents=True, exist_ok=True)
 
-    # --- master -----------------------------------------------------------
-    master = Image.new("RGBA", (_grid_size(), _grid_size()), (0, 0, 0, 0))
-    mp = master.load()
-    for cy, row in enumerate(GRID):
-        for cx, ch in enumerate(row):
-            colour = PRIMARY.get(ch)
-            if colour is not None:
-                mp[cx, cy] = (*colour, 255)
-    master.save(BRAND / "master" / "logo-cup-15x15.png")
+    # --- master (1 px = 1 logical pixel, transparent cut-outs) ------------
+    render_logo(15, PRIMARY, cell=1, margin=0).save(BRAND / "master" / "logo-cup-15x15.png")
 
     # --- transparent logos (primary for dark backgrounds, dark for light) --
     logo_sizes = [1024, 512, 256, 128, 64, 32, 16]
@@ -353,15 +424,15 @@ def main() -> None:
         render_logo(size, PRIMARY).save(BRAND / "png" / f"logo-cup-{size}.png", optimize=True)
         render_logo(size, DARK).save(BRAND / "png" / f"logo-cup-dark-{size}.png", optimize=True)
 
-    # --- marketing tiles ---------------------------------------------------
+    # --- marketing tiles (opaque espresso tile, cut-outs show the tile) ----
     for size in [1024, 512, 256, 128, 64, 32]:
         render_tile(size, PRIMARY).save(BRAND / "marketing" / f"kos-cup-marketing-{size}.png", optimize=True)
 
-    # --- favicons ----------------------------------------------------------
-    fav16 = render_logo(16, PRIMARY)
-    fav32 = render_logo(32, PRIMARY)
-    fav48 = render_logo(48, PRIMARY)
-    fav64 = render_logo(64, PRIMARY)
+    # --- favicons: rounded espresso tile, transparent corners --------------
+    fav16 = render_tile_rounded(16, corner=1)
+    fav32 = render_tile_rounded(32, corner=2)
+    fav48 = render_tile_rounded(48, corner=2)
+    fav64 = render_tile_rounded(64, corner=2)
     favicon_pngs = {
         "favicon-16x16.png": fav16,
         "favicon-32x32.png": fav32,
@@ -374,12 +445,17 @@ def main() -> None:
     write_ico(BRAND / "favicon" / "favicon.ico", [fav16, fav32, fav48, fav64])
     write_ico(SITE_PUBLIC / "favicon.ico", [fav16, fav32, fav48, fav64])
 
-    apple = render_tile(180, PRIMARY, cell=12, margin=0)
+    favicon_svg = make_favicon_svg(corner=2)
+    (BRAND / "favicon" / "favicon.svg").write_text(favicon_svg, encoding="utf-8")
+    (SITE_PUBLIC / "favicon.svg").write_text(favicon_svg, encoding="utf-8")
+
+    # iOS masks corners itself: opaque full-bleed tile with generous padding.
+    apple = render_tile(180, PRIMARY, cell=10, margin=15)
     apple.save(BRAND / "favicon" / "apple-touch-icon.png", optimize=True)
     apple.save(SITE_PUBLIC / "apple-touch-icon.png", optimize=True)
 
-    icon192 = render_tile(192, PRIMARY, cell=12, margin=6)
-    icon512 = render_tile(512, PRIMARY, cell=32, margin=16)
+    icon192 = render_tile_rounded(192, corner=2)
+    icon512 = render_tile_rounded(512, corner=2)
     maskable = render_tile(512, PRIMARY, cell=20, margin=106)
     icon192.save(BRAND / "favicon" / "icon-192.png", optimize=True)
     icon512.save(BRAND / "favicon" / "icon-512.png", optimize=True)
@@ -408,14 +484,13 @@ def main() -> None:
     (BRAND / "favicon" / "site.webmanifest").write_text(manifest, encoding="utf-8")
     (SITE_PUBLIC / "site.webmanifest").write_text(manifest, encoding="utf-8")
 
-    # --- SVG ---------------------------------------------------------------
+    # --- SVG (true cut-outs: only cream and peach are painted) -------------
     svg_primary = make_svg(PRIMARY, "kOS — Кружка >_")
     svg_dark = make_svg(DARK, "kOS — Кружка >_ (тёмный знак)")
-    svg_marketing = make_svg(PRIMARY, "kOS — Кружка >_", background="#1A120C", marketing=True)
+    svg_marketing = make_svg(PRIMARY, "kOS — Кружка >_", background=_hex(TILE_BG), marketing=True)
     (BRAND / "svg" / "logo-cup.svg").write_text(svg_primary, encoding="utf-8")
     (BRAND / "svg" / "logo-cup-dark.svg").write_text(svg_dark, encoding="utf-8")
     (BRAND / "svg" / "logo-cup-marketing.svg").write_text(svg_marketing, encoding="utf-8")
-    (SITE_PUBLIC / "favicon.svg").write_text(svg_primary, encoding="utf-8")
     (SITE_PUBLIC / "assets" / "brand" / "kos-cup.svg").write_text(svg_primary, encoding="utf-8")
 
     # --- social ------------------------------------------------------------
@@ -426,10 +501,8 @@ def main() -> None:
     render_avatar(460, BRAND / "social" / "avatar-460.png")
 
     # --- website assets ----------------------------------------------------
-    for size in [32, 64, 96, 128, 256, 512]:
+    for size in [32, 64, 128, 256, 512]:
         render_logo(size, PRIMARY).save(SITE_PUBLIC / "assets" / "brand" / f"kos-cup-{size}.png", optimize=True)
-    # Backward-compatible alias: the old stretched wordmark path now serves the square cup.
-    render_logo(64, PRIMARY).save(SITE_PUBLIC / "assets" / "kos-mark.png", optimize=True)
     render_logo(256, DARK).save(SITE_PUBLIC / "assets" / "brand" / "kos-cup-dark-256.png", optimize=True)
     for size in [128, 512, 1024]:
         render_tile(size, PRIMARY).save(SITE_PUBLIC / "assets" / "brand" / f"kos-cup-marketing-{size}.png", optimize=True)

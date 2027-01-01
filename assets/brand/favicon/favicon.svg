@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.5 -0.5 16 16" width="512" height="512" role="img" aria-label="kOS — Кружка >_">
+  <title>kOS — Кружка >_</title>
+  <g shape-rendering="crispEdges">
+  <path fill="#1A120C" d="M1.5 -0.5h12v1h-12zM0.5 0.5h14v1h-14zM-0.5 1.5h16v1h-16zM-0.5 2.5h16v1h-16zM-0.5 3.5h16v1h-16zM-0.5 4.5h16v1h-16zM-0.5 5.5h16v1h-16zM-0.5 6.5h16v1h-16zM-0.5 7.5h16v1h-16zM-0.5 8.5h16v1h-16zM-0.5 9.5h16v1h-16zM-0.5 10.5h16v1h-16zM-0.5 11.5h16v1h-16zM-0.5 12.5h16v1h-16zM0.5 13.5h14v1h-14zM1.5 14.5h12v1h-12z"/>
+  <g transform="translate(0.5 0.5)" shape-rendering="crispEdges">
+    <path fill="#F2E9DA" d="M1 4h11v1h-11zM1 5h14v1h-14zM1 6h1v1h-1zM4 6h7v1h-7zM13 6h2v1h-2zM1 7h2v1h-2zM5 7h6v1h-6zM14 7h1v1h-1zM1 8h3v1h-3zM6 8h5v1h-5zM14 8h1v1h-1zM1 9h2v1h-2zM5 9h6v1h-6zM13 9h2v1h-2zM1 10h1v1h-1zM4 10h2v1h-2zM9 10h6v1h-6zM1 11h11v1h-11zM2 12h9v1h-9z"/>
+    <path fill="#E6A977" d="M4 0h1v1h-1zM9 0h1v1h-1zM3 1h1v1h-1zM8 1h1v1h-1zM4 2h1v1h-1zM9 2h1v1h-1zM0 14h14v1h-14z"/>
+  </g>
+  </g>
+</svg>
