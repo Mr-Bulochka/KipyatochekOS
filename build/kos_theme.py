@@ -6,12 +6,17 @@
 # формулы на shell. Этот файл — источник правды для генераторов на этапе
 # сборки: build/gen_wallpaper.py и build/gen_theme_assets.py.
 #
-# Ключевые точки суток:
-#   00:00–05:00  ночь (лунная палитра, луна в небе)
-#   05:00–06:00  рассвет (плавный переход ночь -> день, солнце встаёт)
-#   06:00–17:00  утро и день (тёплая кофейная палитра, солнце высоко)
-#   17:00–21:00  вечер (солнце садится, палитра плавно уходит в холодную)
-#   21:00–24:00  ночь
+# Ключевые точки суток (переходы растянуты, чтобы смена была медленной):
+#   04:30–07:00  рассвет (плавный переход ночь -> день, луна тает, солнце встаёт)
+#   07:00–16:00  день (тёплая кофейная палитра, солнце высоко)
+#   16:00–22:00  вечер (солнце медленно садится и превращается в луну,
+#                палитра так же медленно уходит в холодную)
+#   22:00–04:30  ночь (лунная палитра, луна в небе)
+#
+# Солнце и луна — одно светило на общей непрерывной кривой высоты:
+# вечером солнце опускается к горизонту и в той же точке плавно
+# «перетекает» в луну (альфы sun_alpha и moon_alpha в сумме дают 1),
+# утром луна так же плавно превращается обратно в солнце.
 # ==============================================================================
 
 import os
@@ -47,26 +52,38 @@ COLOR_KEYS = (
     "night_muted", "sun_morning", "sun_evening", "moon",
 )
 
-# Высота солнца по часам: утром/днём высоко (0.34–0.40), к вечеру
-# опускается к горизонту (0.54–0.66), к 21:00 уходит за край.
-SUN_Y_KEYS = (
-    (5.0, 0.62), (6.0, 0.42), (9.0, 0.36), (12.0, 0.34),
-    (15.0, 0.37), (17.0, 0.44), (19.0, 0.56), (20.0, 0.62), (21.0, 0.66),
+# Границы плавных переходов (часы 0..24).
+DAY_START = 7.0        # 07:00 — ночная палитра полностью ушла
+EVENING_START = 16.0   # 16:00 — начинается медленный закат
+NIGHT_START = 22.0     # 22:00 — ночная палитра полностью
+DAWN_START = 4.5       # 04:30 — начинает светать
+SUN_RISE_START = 5.0   # 05:00 — солнце показывается из-за горизонта
+SUN_RISE_END = 6.5     # 06:30 — солнце полностью в небе
+SUN_SET_START = 19.0   # 19:00 — солнце начинает таять в луну
+SUN_SET_END = 21.0     # 21:00 — солнце полностью превратилось в луну
+
+# Единая кривая высоты светила: утром/днём солнце высоко (0.34–0.40),
+# к вечеру опускается к горизонту (0.57–0.65), ночью луна медленно
+# дрейфует у горизонта и к утру возвращается к 0.62. Кривая периодична:
+# 29:00 — это 05:00 следующего дня (то же значение 0.62).
+LUMINARY_Y_KEYS = (
+    (5.0, 0.62), (6.0, 0.44), (9.0, 0.36), (12.0, 0.34),
+    (15.0, 0.37), (17.0, 0.45), (19.0, 0.57), (20.5, 0.64),
+    (21.5, 0.65), (23.0, 0.59), (24.0, 0.56), (27.0, 0.54), (29.0, 0.62),
 )
-# Луна ночью тоже не висит в зените: держится низко, у горизонта.
-MOON_Y = 0.56
-# Ночь идёт через полночь: 21..24 и дальше 24..29 — это 0..5 часов.
-MOON_Y_KEYS = (
-    (21.0, 0.60), (23.0, 0.57), (24.0, 0.55), (27.0, 0.53), (29.0, 0.60),
-)
+
+
+def luminary_y(hour):
+    """Высота центра светила (солнца или луны) — доля высоты кадра."""
+    h = hour % 24.0
+    if h < 5.0:
+        h += 24.0
+    return interp_keys(LUMINARY_Y_KEYS, h)
 
 
 def moon_y(hour):
-    """Высота центра луны (доля высоты) по часу ночи."""
-    h = hour % 24.0
-    if h < 21.0:
-        h += 24.0
-    return interp_keys(MOON_Y_KEYS, h)
+    """Высота центра луны: та же непрерывная кривая, что и у солнца."""
+    return luminary_y(hour)
 
 
 def parse_hex(value, fallback=(0, 0, 0)):
@@ -123,24 +140,24 @@ def read_conf(path=None):
 
 
 def night_amount(hour):
-    """Доля ночной палитры 0..1 для часа 0..24 (плавные переходы)."""
+    """Доля ночной палитры 0..1 для часа 0..24 (медленные переходы)."""
     h = hour % 24.0
-    if h < 5.0 or h >= 21.0:
-        return 1.0
-    if h < 6.0:
-        return 1.0 - smoothstep(h - 5.0)
-    if h < 17.0:
+    if DAY_START <= h < EVENING_START:
         return 0.0
-    return smoothstep((h - 17.0) / 4.0)
+    if EVENING_START <= h < NIGHT_START:
+        return smoothstep((h - EVENING_START) / (NIGHT_START - EVENING_START))
+    if h >= NIGHT_START or h < DAWN_START:
+        return 1.0
+    return 1.0 - smoothstep((h - DAWN_START) / (DAY_START - DAWN_START))
 
 
 def phase_for(hour):
     h = hour % 24.0
-    if 6.0 <= h < 12.0:
+    if DAY_START <= h < 12.0:
         return "morning"
-    if 12.0 <= h < 17.0:
+    if 12.0 <= h < EVENING_START:
         return "day"
-    if 17.0 <= h < 21.0:
+    if EVENING_START <= h < NIGHT_START:
         return "evening"
     return "night"
 
@@ -159,32 +176,35 @@ def interp_keys(keys, hour):
 
 def sun_y(hour):
     """Высота центра солнца (доля высоты) или None, если солнце не видно."""
-    h = hour % 24.0
-    if h < 5.0 or h >= 21.0:
+    if sun_alpha(hour) <= 0.0:
         return None
-    return interp_keys(SUN_Y_KEYS, h)
+    return luminary_y(hour)
 
 
 def sun_alpha(hour):
+    """Видимость солнца 0..1: плавно встаёт утром, вечером тает в луну."""
     h = hour % 24.0
-    if h < 5.0 or h >= 21.0:
+    if h < SUN_RISE_START or h >= SUN_SET_END:
         return 0.0
-    if h < 5.5:
-        return (h - 5.0) / 0.5
-    if h > 20.5:
-        return (21.0 - h) / 0.5
-    return 1.0
+    if h < SUN_RISE_END:
+        return smoothstep((h - SUN_RISE_START) / (SUN_RISE_END - SUN_RISE_START))
+    if h <= SUN_SET_START:
+        return 1.0
+    return 1.0 - smoothstep((h - SUN_SET_START) / (SUN_SET_END - SUN_SET_START))
 
 
 def moon_alpha(hour):
+    """Видимость луны 0..1; в сумерках sun_alpha + moon_alpha == 1."""
     h = hour % 24.0
-    if 5.5 <= h < 20.5:
+    if SUN_RISE_END <= h < SUN_SET_START:
         return 0.0
-    if 20.5 <= h < 21.0:
-        return (h - 20.5) / 0.5
-    if 5.0 <= h < 5.5:
-        return (5.5 - h) / 0.5
-    return 1.0
+    if h >= SUN_SET_START:
+        if h < SUN_SET_END:
+            return smoothstep((h - SUN_SET_START) / (SUN_SET_END - SUN_SET_START))
+        return 1.0
+    if h < SUN_RISE_START:
+        return 1.0
+    return 1.0 - smoothstep((h - SUN_RISE_START) / (SUN_RISE_END - SUN_RISE_START))
 
 
 def sun_color(hour, conf):
@@ -192,7 +212,7 @@ def sun_color(hour, conf):
     morning = parse_hex(conf["sun_morning"], (232, 181, 106))
     evening = parse_hex(conf["sun_evening"], (224, 122, 69))
     h = hour % 24.0
-    keys = ((5.0, evening), (7.0, morning), (17.0, morning), (21.0, evening))
+    keys = ((5.0, evening), (7.0, morning), (16.0, morning), (21.0, evening))
     if h <= keys[0][0] or h >= keys[-1][0]:
         return evening
     for (h0, c0), (h1, c1) in zip(keys, keys[1:]):

@@ -1,5 +1,6 @@
 title	kOS — горячие клавиши	kOS — keyboard shortcuts
 k_menu	меню (e — вторая страница)	menu (e — second page)
+k_layout	переключить раскладку EN/RU	switch keyboard layout EN/RU
 k_term	терминал	terminal
 k_files	файловый менеджер	file manager
 k_browser	браузер kOSb	kOSb browser
@@ -16,5 +17,6 @@ k_next	следующее окно	next window
 k_focus	фокус на окно (с Shift — перенести)	focus window (Shift — move)
 k_pin	закрепить поверх окон	pin above other windows
 k_power	меню питания / перечитать Sway	power menu / reload Sway
+k_min_restore	свернуть / вернуть окно	minimize / restore window
 hint_close	закрыть	close
 hint_any	любая клавиша	any key

@@ -2,7 +2,7 @@
 Name=Знакомство
 Name[ru]=Знакомство
 Name[en]=Welcome
-Exec=/usr/bin/kos-term -e /usr/bin/kos-welcome
+Exec=/usr/bin/kos-term -a kos-welcome -e /usr/bin/kos-welcome
 Icon=cup
 Category=Система
 Category[ru]=Система

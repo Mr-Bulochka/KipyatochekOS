@@ -5,8 +5,51 @@
 # Запускает foot с конфигом, который демон kos-daynight перегенерировал в
 # /run/kos/foot/foot.ini. Если рендера ещё не было — берём статический
 # /etc/xdg/foot/foot.ini. Все аргументы (например -e top) передаются foot.
+#
+# app_id окна: если пользователь не задал -a/--app-id явно, вычисляем его из
+# команды после -e (basename: kos-settings, kos-welcome, top, ...), иначе
+# kos-term. Так Sway-правила для kos-settings/kos-welcome и сайдбар находят
+# нужное окно, а обычный kos-term больше не притворяется app_id=foot.
 # ==============================================================================
 
 cfg=/run/kos/foot/foot.ini
 [ -f "$cfg" ] || cfg=/etc/xdg/foot/foot.ini
-exec foot -c "$cfg" "$@"
+
+explicit=0
+for arg in "$@"; do
+    case "$arg" in
+        -a|--app-id|--app-id=*)
+            explicit=1
+            ;;
+    esac
+done
+
+if [ "$explicit" = "1" ]; then
+    exec foot -c "$cfg" "$@"
+fi
+
+cmd=""
+want_cmd=0
+for arg in "$@"; do
+    if [ "$want_cmd" = "1" ]; then
+        cmd=$arg
+        break
+    fi
+    case "$arg" in
+        -e|--execute|--)
+            want_cmd=1
+            ;;
+    esac
+done
+
+app_id=kos-term
+if [ -n "$cmd" ]; then
+    app_id=${cmd##*/}
+    case "$app_id" in
+        ''|*[!A-Za-z0-9._-]*)
+            app_id=kos-term
+            ;;
+    esac
+fi
+
+exec foot -c "$cfg" -a "$app_id" "$@"

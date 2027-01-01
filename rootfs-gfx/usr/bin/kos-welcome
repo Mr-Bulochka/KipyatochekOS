@@ -3,42 +3,88 @@
 # kOS — «Добро пожаловать» (Welcome Center)
 # ==============================================================================
 # Показывает версию, железо, память, диск и быстрые действия для первого
-# знакомства: тема день/ночь, часовой пояс, магазин приложений, центр
-# обновлений, резервные копии, безопасность, настройки и документация.
+# знакомства: язык интерфейса (ru/en), часовой пояс, доступность (крупный
+# шрифт, контраст, анимации), блокировка экрана (пароль, Super+L), тема
+# день/ночь, магазин, обновления, бэкапы, безопасность, настройки и docs.
 #
 # Флаг «больше не показывать» — /persist/kos-welcome.done. Для автозапуска
 # при первом входе в графическую сессию используйте `kos-welcome --if-needed`
-# (если флаг уже есть — тихо выходит). Скрипт не меняет kos-session/sway.
+# (если флаг уже есть — тихо выходит; без tty сам открывается в foot с
+# app_id=kos-welcome). Без смонтированного /persist флаг живёт до
+# перезагрузки в /run/kos/kos-welcome.done.
 #
 # Использование:
 #   kos-welcome              открыть меню (TUI)
 #   kos-welcome --status     версия, железо, память, диск, режим
 #   kos-welcome --if-needed  показать окно, только если флага ещё нет
 #   kos-welcome --dismiss    поставить флаг «больше не показывать»
+#   kos-welcome --reset      снять флаг (показать приветствие снова)
 #   kos-welcome --help
 #
 # Переменные окружения (для тестов):
 #   KOS_VERSION_FILE  файл версии kOS (по умолчанию /etc/kos/version)
 #   KOS_PERSIST_DIR   каталог постоянных данных (по умолчанию /persist)
+#   KOS_RUN_DIR       каталог сессии (по умолчанию /run/kos)
 #   KOS_DAYNIGHT_BIN  путь к kos-daynight (по умолчанию /usr/bin/kos-daynight)
+#   KOS_LANG_BIN, KOS_LANG_ENV, KOS_ACCESSIBILITY_BIN, KOS_SCREENLOCK_BIN
 # ==============================================================================
 
 VERSION_FILE="${KOS_VERSION_FILE:-/etc/kos/version}"
 PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
 DAYNIGHT_BIN="${KOS_DAYNIGHT_BIN:-/usr/bin/kos-daynight}"
+LANG_BIN="${KOS_LANG_BIN:-/usr/bin/kos-lang}"
+LANG_ENV="${KOS_LANG_ENV:-/usr/bin/kos-lang-env}"
+A11Y_BIN="${KOS_ACCESSIBILITY_BIN:-/usr/bin/kos-accessibility}"
+SCREENLOCK_BIN="${KOS_SCREENLOCK_BIN:-/usr/bin/kos-screenlock}"
+TERM_BIN="${KOS_TERM_BIN:-/usr/bin/kos-term}"
 DOC_FILE="${KOS_DOC_FILE:-/usr/share/doc/kos/README.md}"
 STORE_BIN="${KOS_STORE_BIN:-/usr/bin/kos-store}"
 UPDATE_BIN="${KOS_UPDATE_BIN:-/usr/bin/kos-update}"
 BACKUP_BIN="${KOS_BACKUP_BIN:-/usr/bin/kos-backup}"
 SECURITY_BIN="${KOS_SECURITY_BIN:-/usr/bin/kos-security}"
 SETTINGS_BIN="${KOS_SETTINGS_BIN:-/usr/bin/kos-settings}"
-FLAG_FILE="$PERSIST_DIR/kos-welcome.done"
+PERSIST_FLAG="$PERSIST_DIR/kos-welcome.done"
+RUN_FLAG="$RUN_DIR/kos-welcome.done"
+LOCK_FILE="$RUN_DIR/kos-welcome.lock"
 
 KOS_I18N_DOMAIN=welcome
-[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+[ -r "$LANG_ENV" ] && . "$LANG_ENV"
 
 persist_ready() {
-    [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]
+    [ -d "$PERSIST_DIR" ] || return 1
+    [ -w "$PERSIST_DIR" ] || return 1
+    # Явный KOS_PERSIST_DIR (тесты) считаем постоянным диском.
+    [ -n "${KOS_PERSIST_DIR:-}" ] && return 0
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q "$PERSIST_DIR" 2>/dev/null && return 0
+    fi
+    grep -q " $PERSIST_DIR " /proc/mounts 2>/dev/null
+}
+
+flag_present() {
+    [ -f "$PERSIST_FLAG" ] || [ -f "$RUN_FLAG" ]
+}
+
+flag_display_path() {
+    if [ -f "$PERSIST_FLAG" ]; then
+        printf '%s' "$PERSIST_FLAG"
+    elif [ -f "$RUN_FLAG" ]; then
+        printf '%s' "$RUN_FLAG"
+    else
+        printf '%s' "$PERSIST_FLAG"
+    fi
+}
+
+tui_running() {
+    [ -f "$LOCK_FILE" ] || return 1
+    _lp=$(tr -dc '0-9' < "$LOCK_FILE" 2>/dev/null)
+    [ -n "$_lp" ] || return 1
+    kill -0 "$_lp" 2>/dev/null || return 1
+    if [ -r "/proc/$_lp/cmdline" ]; then
+        tr '\0' ' ' < "/proc/$_lp/cmdline" 2>/dev/null | grep -q 'kos-welcome' || return 1
+    fi
+    return 0
 }
 
 kos_version() {
@@ -142,8 +188,8 @@ show_status() {
     tf st_theme "$(theme_value mode)" "$(theme_value timezone)"; echo
     tf st_net "$(net_info)"; echo
     tf st_pkg "$(apk_state)"; echo
-    if [ -f "$FLAG_FILE" ]; then
-        tf st_welcome_on "$FLAG_FILE"; echo
+    if flag_present; then
+        tf st_welcome_on "$(flag_display_path)"; echo
     else
         t st_welcome_off; echo
     fi
@@ -159,27 +205,42 @@ kos-welcome — добро пожаловать в kOS
   kos-welcome --status     показать версию, железо, память, диск и режим
   kos-welcome --if-needed  открыть меню, только если флага «не показывать» нет
   kos-welcome --dismiss    больше не показывать приветствие
+  kos-welcome --reset      снять флаг и показать приветствие снова
   kos-welcome --help       эта справка
 
-В меню: тема день/ночь, часовой пояс, магазин приложений (kos-store),
-центр обновлений (kos-update), резервные копии (kos-backup), безопасность
-(kos-security), настройки (kos-settings) и документация kOS.
-Флаг «больше не показывать»: /persist/kos-welcome.done.
+В меню: язык интерфейса (ru/en, kos-lang), время и часовой пояс
+(kos-daynight), доступность (kos-accessibility: крупный шрифт, контраст,
+уменьшение анимаций, озвучка), блокировка экрана (kos-screenlock: задать
+пароль, заблокировать сейчас, Super+L), тема день/ночь, магазин (kos-store),
+обновления (kos-update), бэкапы (kos-backup), безопасность (kos-security),
+настройки (kos-settings) и документация kOS.
+Флаг «больше не показывать»: /persist/kos-welcome.done (без /persist —
+/run/kos/kos-welcome.done до перезагрузки).
 EOF
 }
 
 dismiss() {
     if persist_ready; then
-        if : > "$FLAG_FILE" 2>/dev/null; then
-            tf dismiss_done "$FLAG_FILE"; echo
+        if : > "$PERSIST_FLAG" 2>/dev/null; then
+            rm -f "$RUN_FLAG" 2>/dev/null
+            tf dismiss_done "$PERSIST_FLAG"; echo
             return 0
         fi
-        tf dismiss_fail "$FLAG_FILE"; echo
+        tf dismiss_fail "$PERSIST_FLAG"; echo
         return 1
     fi
-    tf dismiss_nopersist "$PERSIST_DIR"; echo
-    t dismiss_live; echo
+    if mkdir -p "$RUN_DIR" 2>/dev/null && : > "$RUN_FLAG" 2>/dev/null; then
+        tf dismiss_live_session "$RUN_FLAG"; echo
+        return 0
+    fi
+    tf dismiss_fail "$RUN_FLAG"; echo
     return 1
+}
+
+reset_welcome() {
+    rm -f "$PERSIST_FLAG" "$RUN_FLAG" 2>/dev/null || true
+    printf '%s\n' "kos-welcome: флаг приветствия снят."
+    return 0
 }
 
 # ------------------------------------------------------------------------------
@@ -227,11 +288,22 @@ tui_leave() {
     fi
 }
 
-cleanup() { tui_leave; }
+TUI_LOCK_OWNER=0
+cleanup() {
+    tui_leave
+    if [ "$TUI_LOCK_OWNER" = "1" ]; then
+        rm -f "$LOCK_FILE" 2>/dev/null || true
+        TUI_LOCK_OWNER=0
+    fi
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+# Перезагрузка foot (SIGUSR1 из kos-accessibility) меняет размер сетки и
+# шлёт SIGWINCH; не выходим из TUI, а перерисовываем текущее меню.
+WINCH_SEEN=0
+trap 'WINCH_SEEN=1' WINCH USR1 USR2
 
 term_rows() {
     _r=$(stty size 2>/dev/null | cut -d' ' -f1)
@@ -241,30 +313,66 @@ term_rows() {
 }
 
 read_key() {
+    rk_saved=""
     if [ -n "$TTY_STATE" ]; then
-        stty raw -echo min 1 time 0 2>/dev/null
+        rk_saved=$(stty -g 2>/dev/null)
+        # Без raw: opost/onlcr остаются включены, иначе после первого
+        # нажатия \n печатается без возврата каретки («лесенка»).
+        # -icrnl нужен, чтобы Enter приходил как \r (а не \n, который
+        # съедает command substitution).
+        stty -echo -icanon -icrnl min 1 time 0 2>/dev/null
     fi
-    rk_c=$(dd bs=1 count=1 2>/dev/null)
     rk_cr=$(printf '\r')
     rk_nl='
 '
+    rk_tries=0
+    while :; do
+        # WINCH_SEEN сбрасывает select_from_list в родительской оболочке:
+        # read_key вызывается через $(...), поэтому присваивание здесь
+        # потерялось бы и меню перерисовывалось бы бесконечно.
+        if [ "$WINCH_SEEN" = "1" ]; then
+            [ -n "$rk_saved" ] && stty "$rk_saved" 2>/dev/null
+            printf 'RESIZE'
+            return
+        fi
+        # Сентинел X сохраняет завершающий \n (command substitution его срезает).
+        rk_c=$(dd bs=1 count=1 2>/dev/null; printf X)
+        rk_c=${rk_c%X}
+        [ -n "$rk_c" ] && break
+        # Пустой ответ — это EINTR/SIGWINCH (foot перечитал конфиг) или
+        # настоящий EOF. При сигнале перерисуем меню, при EOF (закрытый
+        # stdin) несколько мгновенных пустых чтений подряд.
+        if [ "$WINCH_SEEN" = "1" ]; then
+            [ -n "$rk_saved" ] && stty "$rk_saved" 2>/dev/null
+            printf 'RESIZE'
+            return
+        fi
+        rk_tries=$((rk_tries + 1))
+        if [ "$rk_tries" -ge 3 ]; then
+            [ -n "$rk_saved" ] && stty "$rk_saved" 2>/dev/null
+            printf 'EOF'
+            return
+        fi
+    done
     case "$rk_c" in
-        '') printf 'EOF'; return ;;
         "$(printf '\033')")
             if [ -n "$TTY_STATE" ]; then
                 stty -icanon min 0 time 1 2>/dev/null
             fi
-            rk_s=$(dd bs=2 count=1 2>/dev/null)
+            rk_s=$(dd bs=2 count=1 2>/dev/null; printf X)
+            rk_s=${rk_s%X}
             case "$rk_s" in
-                '[A'|'OA') printf 'UP' ;;
-                '[B'|'OB') printf 'DOWN' ;;
-                *) printf 'ESC' ;;
+                '[A'|'OA') rk_out='UP' ;;
+                '[B'|'OB') rk_out='DOWN' ;;
+                *) rk_out='ESC' ;;
             esac
             ;;
-        "$rk_cr"|"$rk_nl") printf 'ENTER' ;;
-        q|Q) printf 'q' ;;
-        *) printf '%s' "$rk_c" ;;
+        "$rk_cr"|"$rk_nl") rk_out='ENTER' ;;
+        q|Q) rk_out='q' ;;
+        *) rk_out="$rk_c" ;;
     esac
+    [ -n "$rk_saved" ] && stty "$rk_saved" 2>/dev/null
+    printf '%s' "$rk_out"
 }
 
 select_from_list() {
@@ -311,6 +419,7 @@ select_from_list() {
                 SEL_REST=${SEL_LINE#*|}
                 return 0
                 ;;
+            RESIZE) WINCH_SEEN=0; continue ;;
             q|ESC|EOF) return 1 ;;
         esac
     done
@@ -357,6 +466,142 @@ daynight_set() {
     "$DAYNIGHT_BIN" "$@"
 }
 
+run_bin() { # $1 путь, $2 имя для сообщения, далее аргументы
+    _rb_bin="$1"; _rb_name="$2"; shift 2
+    if [ ! -x "$_rb_bin" ]; then
+        tui_leave
+        tf bin_missing "$_rb_name" "$_rb_bin"; echo
+        press_enter
+        tui_enter
+        return 1
+    fi
+    tui_run_op "$_rb_bin" "$@"
+}
+
+a11y_get() { # $1 ключ -> on/off/число (off, если kos-accessibility нет)
+    _ag=""
+    if [ -x "$A11Y_BIN" ]; then
+        _ag=$("$A11Y_BIN" get "$1" 2>/dev/null)
+    fi
+    [ -n "$_ag" ] || _ag="off"
+    printf '%s' "$_ag"
+}
+
+a11y_label() {
+    if [ "$1" = "on" ]; then t a11y_on; else t a11y_off; fi
+}
+
+lock_password_set() {
+    if [ -x "$SCREENLOCK_BIN" ] && "$SCREENLOCK_BIN" has-password >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+menu_language() {
+    _ml_file="${TMPDIR:-/tmp}/kos-welcome-lang.$$"
+    while :; do
+        _cur=""
+        if [ -x "$LANG_BIN" ]; then
+            _cur=$("$LANG_BIN" get 2>/dev/null)
+        fi
+        [ -n "$_cur" ] || _cur="${KOS_LANG:-ru}"
+        {
+            printf 'lang:ru|%s\n' "$(t lang_ru)"
+            printf 'lang:en|%s\n' "$(t lang_en)"
+            printf 'back|%s\n' "$(t back)"
+        } > "$_ml_file"
+        _sel=1
+        [ "$_cur" = "en" ] && _sel=2
+        if ! select_from_list "$_ml_file" "$(tf lang_title "$(t language_value)")" "$_sel" "$(t hint_apply)"; then
+            rm -f "$_ml_file" 2>/dev/null
+            return 0
+        fi
+        case "$SEL_KEY" in
+            lang:*)
+                _lg="${SEL_KEY#lang:}"
+                if run_bin "$LANG_BIN" "kos-lang" set "$_lg"; then
+                    [ -r "$LANG_ENV" ] && . "$LANG_ENV"
+                fi
+                ;;
+            back)
+                rm -f "$_ml_file" 2>/dev/null
+                return 0 ;;
+        esac
+    done
+}
+
+menu_accessibility() {
+    _ma_file="${TMPDIR:-/tmp}/kos-welcome-a11y.$$"
+    while :; do
+        _lf=$(a11y_get large_font)
+        _hc=$(a11y_get high_contrast)
+        _rm=$(a11y_get reduce_motion)
+        _lf_l=$(a11y_label "$_lf")
+        _hc_l=$(a11y_label "$_hc")
+        _rm_l=$(a11y_label "$_rm")
+        {
+            printf 'lf|%s\n' "$(tf a11y_large_font "$_lf_l")"
+            printf 'hc|%s\n' "$(tf a11y_high_contrast "$_hc_l")"
+            printf 'rm|%s\n' "$(tf a11y_reduce_motion "$_rm_l")"
+            printf 'on|%s\n' "$(t a11y_all_on)"
+            printf 'off|%s\n' "$(t a11y_all_off)"
+            if command -v espeak-ng >/dev/null 2>&1 || command -v espeak >/dev/null 2>&1; then
+                printf 'speak|%s\n' "$(t a11y_speak_test)"
+            fi
+            printf 'status|%s\n' "$(t a11y_status_item)"
+            printf 'back|%s\n' "$(t back)"
+        } > "$_ma_file"
+        if ! select_from_list "$_ma_file" "$(tf a11y_header "$_lf_l" "$_hc_l" "$_rm_l")" 1 "$(t hint_apply)"; then
+            rm -f "$_ma_file" 2>/dev/null
+            return 0
+        fi
+        case "$SEL_KEY" in
+            lf) run_bin "$A11Y_BIN" "kos-accessibility" large-font toggle ;;
+            hc) run_bin "$A11Y_BIN" "kos-accessibility" high-contrast toggle ;;
+            rm) run_bin "$A11Y_BIN" "kos-accessibility" reduce-motion toggle ;;
+            on) run_bin "$A11Y_BIN" "kos-accessibility" on ;;
+            off) run_bin "$A11Y_BIN" "kos-accessibility" off ;;
+            speak) run_bin "$A11Y_BIN" "kos-accessibility" speak "kOS" ;;
+            status) run_bin "$A11Y_BIN" "kos-accessibility" status ;;
+            back)
+                rm -f "$_ma_file" 2>/dev/null
+                return 0 ;;
+        esac
+    done
+}
+
+menu_lock() {
+    _mlk_file="${TMPDIR:-/tmp}/kos-welcome-lock.$$"
+    while :; do
+        if lock_password_set; then
+            _pw=$(t lock_pw_set_label)
+        else
+            _pw=$(t lock_pw_unset_label)
+        fi
+        {
+            printf 'lock|%s\n' "$(t lock_now)"
+            printf 'set|%s\n' "$(t lock_set_pw)"
+            printf 'clear|%s\n' "$(t lock_clear_pw)"
+            printf 'status|%s\n' "$(t lock_status_item)"
+            printf 'back|%s\n' "$(t back)"
+        } > "$_mlk_file"
+        if ! select_from_list "$_mlk_file" "$(tf lock_title "$_pw")" 1 "$(t lock_hint)"; then
+            rm -f "$_mlk_file" 2>/dev/null
+            return 0
+        fi
+        case "$SEL_KEY" in
+            lock) run_bin "$SCREENLOCK_BIN" "kos-screenlock" lock ;;
+            set) run_bin "$SCREENLOCK_BIN" "kos-screenlock" set-password ;;
+            clear) run_bin "$SCREENLOCK_BIN" "kos-screenlock" clear-password ;;
+            status) run_bin "$SCREENLOCK_BIN" "kos-screenlock" status ;;
+            back)
+                rm -f "$_mlk_file" 2>/dev/null
+                return 0 ;;
+        esac
+    done
+}
+
 menu_theme() {
     _mt_file="${TMPDIR:-/tmp}/kos-welcome-theme.$$"
     while :; do
@@ -392,12 +637,18 @@ menu_timezone() {
         [ -n "$_cur" ] || _cur="Asia/Yekaterinburg"
         {
             printf 'now|%s\n' "$(t tz_now)"
+            printf 'manual|%s\n' "$(t tz_manual)"
             printf 'tz:Asia/Yekaterinburg|Asia/Yekaterinburg (UTC+5)\n'
             printf 'tz:Europe/Moscow|Europe/Moscow (UTC+3)\n'
             printf 'tz:Europe/Kaliningrad|Europe/Kaliningrad (UTC+2)\n'
             printf 'tz:Asia/Omsk|Asia/Omsk (UTC+6)\n'
             printf 'tz:Asia/Novosibirsk|Asia/Novosibirsk (UTC+7)\n'
+            printf 'tz:Asia/Krasnoyarsk|Asia/Krasnoyarsk (UTC+7)\n'
+            printf 'tz:Asia/Irkutsk|Asia/Irkutsk (UTC+8)\n'
+            printf 'tz:Asia/Yakutsk|Asia/Yakutsk (UTC+9)\n'
             printf 'tz:Asia/Vladivostok|Asia/Vladivostok (UTC+10)\n'
+            printf 'tz:Asia/Magadan|Asia/Magadan (UTC+11)\n'
+            printf 'tz:Asia/Kamchatka|Asia/Kamchatka (UTC+12)\n'
             printf 'tz:UTC|UTC\n'
             printf 'back|%s\n' "$(t tz_back)"
         } > "$_tz_file"
@@ -408,6 +659,25 @@ menu_timezone() {
         case "$SEL_KEY" in
             now)
                 tui_run_op show_time ;;
+            manual)
+                tui_leave
+                printf '%s ' "$(t tz_manual_prompt)"
+                _mtz_in=""
+                IFS= read -r _mtz_in || _mtz_in=""
+                printf '\n'
+                tui_enter
+                _mtz_in=$(printf '%s' "$_mtz_in" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                if [ -n "$_mtz_in" ]; then
+                    if [ -x "$DAYNIGHT_BIN" ]; then
+                        tui_run_op "$DAYNIGHT_BIN" timezone "$_mtz_in"
+                    else
+                        tui_leave
+                        tf bin_missing "kos-daynight" "$DAYNIGHT_BIN"; echo
+                        press_enter
+                        tui_enter
+                    fi
+                fi
+                ;;
             tz:*)
                 _tz="${SEL_KEY#tz:}"
                 tui_run_op daynight_set timezone "$_tz" ;;
@@ -460,11 +730,52 @@ place_welcome_art() {
     ) &
 }
 
+in_terminal() {
+    [ "${KOS_TUI_FORCE:-0}" = "1" ] && return 0
+    if [ "$IN_TERM" = "1" ]; then
+        [ -t 0 ] && [ -t 1 ]
+        return $?
+    fi
+    [ -t 0 ] && [ -t 1 ] || return 1
+    # Sway запускает exec-команды с fd 0/1/2 на /dev/console: это тоже tty,
+    # но не окно терминала — туда TUI писать нельзя (уйдёт в serial-лог).
+    if [ -r /proc/self/fd/0 ]; then
+        case "$(readlink /proc/self/fd/0 2>/dev/null)" in
+            /dev/console|/dev/tty0|/dev/tty1|/dev/tty2|/dev/tty3|/dev/tty4|/dev/tty5|/dev/tty6|/dev/ttyS*) return 1 ;;
+        esac
+    fi
+    # Настоящий терминал — foot/kos-term (TERM=xterm-256color/foot) и аналоги.
+    case "${TERM:-}" in
+        xterm*|foot*|screen*|tmux*|alacritty*|kitty*) return 0 ;;
+    esac
+    return 1
+}
+
+launch_in_term() { # $@ — аргументы kos-welcome для окна foot
+    [ "${KOS_WELCOME_IN_TERM:-0}" = "1" ] && return 1
+    [ "$IN_TERM" = "1" ] && return 1
+    [ -x "$TERM_BIN" ] || return 1
+    command -v foot >/dev/null 2>&1 || return 1
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 1
+    export KOS_WELCOME_IN_TERM=1
+    _lt_title="kOS — $(t title)"
+    # app_id=kos-welcome и --title: Sway применяет правило окна 1084x648
+    # по центру, а в заголовке — «Добро пожаловать в kOS» вместо «foot».
+    exec "$TERM_BIN" -a kos-welcome --title "$_lt_title" \
+        -e /usr/bin/kos-welcome --in-term "$@"
+}
+
 run_tui() {
     if [ "${KOS_TUI_FORCE:-0}" != "1" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
         echo "kos-welcome: menu requires a terminal (run it in kos-term or foot)." >&2
         usage >&2
         exit 2
+    fi
+    if [ "${KOS_TUI_FORCE:-0}" != "1" ] && tui_running; then
+        exit 0
+    fi
+    if mkdir -p "$RUN_DIR" 2>/dev/null && printf '%s\n' "$$" > "$LOCK_FILE" 2>/dev/null; then
+        TUI_LOCK_OWNER=1
     fi
     setup_colors
     _menu="${TMPDIR:-/tmp}/kos-welcome.$$"
@@ -483,9 +794,17 @@ run_tui() {
         if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
             _festive_on=1
         fi
+        if lock_password_set; then
+            _lock_label=$(tf m_lock "$(t lock_pw_set_label)")
+        else
+            _lock_label=$(tf m_lock "$(t lock_pw_unset_label)")
+        fi
         {
-            printf 'theme|%s\n' "$(tf m_theme "$(theme_value mode)")"
+            printf 'lang|%s\n' "$(tf m_language "$(t language_value)")"
             printf 'tz|%s\n' "$(tf m_tz "$(theme_value timezone)")"
+            printf 'a11y|%s\n' "$(t m_accessibility)"
+            printf 'lock|%s\n' "$_lock_label"
+            printf 'theme|%s\n' "$(tf m_theme "$(theme_value mode)")"
             if [ "$_festive_on" = "1" ]; then
                 printf 'festive|%s\n' "$(t m_festive_on)"
             else
@@ -498,18 +817,22 @@ run_tui() {
             printf 'security|%s\n' "$(t m_security)"
             printf 'settings|%s\n' "$(t m_settings)"
             printf 'docs|%s\n' "$(t m_docs)"
-            printf 'lang|%s\n' "$(tf m_language "$(t language_value)")"
             printf 'dismiss|%s\n' "$(t m_dismiss)"
             printf 'quit|%s\n' "$(t m_quit)"
         } > "$_menu"
         _title=$(t title)
         [ "$_festive_on" = "1" ] && _title=$(t title_ny)
+        # OSC 0 — заголовок окна foot/Sway (не «foot»).
+        printf '\033]0;%s\007' "$_title"
         if ! select_from_list "$_menu" "$_title" 1 "$_hint"; then
             break
         fi
         case "$SEL_KEY" in
-            theme) menu_theme ;;
+            lang) menu_language ;;
             tz) menu_timezone ;;
+            a11y) menu_accessibility ;;
+            lock) menu_lock ;;
+            theme) menu_theme ;;
             festive)
                 tui_run_op /usr/bin/kos-festive toggle
                 if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x /usr/bin/kos-newyear-art ]; then
@@ -533,10 +856,6 @@ run_tui() {
             backup) open_bin "$BACKUP_BIN" "Резервные копии" ;;
             security) open_bin "$SECURITY_BIN" "Безопасность" ;;
             settings) open_bin "$SETTINGS_BIN" "Настройки" ;;
-            lang)
-                tui_run_op /usr/bin/kos-lang toggle
-                [ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
-                ;;
             docs) show_docs ;;
             dismiss)
                 tui_leave
@@ -554,31 +873,63 @@ run_tui() {
 # ------------------------------------------------------------------------------
 # Разбор аргументов
 # ------------------------------------------------------------------------------
-case "${1:-}" in
+IN_TERM="${KOS_WELCOME_IN_TERM:-0}"
+ACTION=""
+for _arg in "$@"; do
+    case "$_arg" in
+        --in-term) IN_TERM=1 ;;
+        --if-needed) [ -n "$ACTION" ] || ACTION="if-needed" ;;
+        --dismiss) [ -n "$ACTION" ] || ACTION="dismiss" ;;
+        --reset) [ -n "$ACTION" ] || ACTION="reset" ;;
+        --status|status) [ -n "$ACTION" ] || ACTION="status" ;;
+        -h|--help|help) ACTION="help" ;;
+        "") ;;
+        *)
+            echo "kos-welcome: неизвестная команда '$_arg'" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$ACTION" in
     "")
-        if [ ! -t 1 ] && [ -x /usr/bin/kos-term ] && command -v foot >/dev/null 2>&1; then
-            exec /usr/bin/kos-term -e /usr/bin/kos-welcome
+        if in_terminal; then
+            run_tui
+        elif launch_in_term; then
+            exit 0
+        elif [ -t 0 ] && [ -t 1 ]; then
+            run_tui
+        else
+            echo "kos-welcome: menu requires a terminal (run it in kos-term or foot)." >&2
+            usage >&2
+            exit 2
         fi
-        run_tui
         ;;
-    -h|--help|help)
+    help)
         usage
         ;;
-    --status|status)
+    status)
         show_status
         ;;
-    --dismiss)
+    dismiss)
         dismiss
         ;;
-    --if-needed)
-        if [ -f "$FLAG_FILE" ]; then
+    reset)
+        reset_welcome
+        ;;
+    if-needed)
+        if flag_present; then
             exit 0
         fi
-        run_tui
-        ;;
-    *)
-        echo "kos-welcome: неизвестная команда '$1'" >&2
-        usage >&2
-        exit 2
+        if tui_running; then
+            exit 0
+        fi
+        if in_terminal; then
+            run_tui
+        else
+            launch_in_term --if-needed && exit 0
+            exit 0
+        fi
         ;;
 esac

@@ -18,6 +18,7 @@
 #   kos-accessibility high-contrast [on|off|toggle]
 #   kos-accessibility reduce-motion [on|off|toggle]
 #   kos-accessibility apply
+#   kos-accessibility get <ключ>     значение (large_font|high_contrast|...)
 #   kos-accessibility magnifier      (честно: недоступно)
 #   kos-accessibility speak [ТЕКСТ]  (espeak/espeak-ng, если установлен)
 #   kos-accessibility --help
@@ -65,6 +66,9 @@ kos-accessibility — быстрые настройки доступности k
   kos-accessibility reduce-motion [on|off|toggle]
                                       отключить переходы/анимации
   kos-accessibility apply             применить текущие настройки
+  kos-accessibility get <ключ>        показать значение ключа
+                                      (large_font|high_contrast|reduce_motion|
+                                      font_size|large_font_size|conf)
   kos-accessibility magnifier         экранная лупа (честно: недоступна)
   kos-accessibility speak [ТЕКСТ]     озвучка через espeak/espeak-ng
   kos-accessibility -h | --help       эта справка
@@ -72,10 +76,10 @@ kos-accessibility — быстрые настройки доступности k
 Конфиг: /persist/kos-accessibility.conf (или /run/kos/kos-accessibility.conf
 без постоянного диска); значения по умолчанию — /etc/kos/accessibility.conf.
 
-По умолчанию все функции выключены. Крупный шрифт и контраст применяются к
-конфигам foot в /run/kos/foot (терминал и панели kOS); при смене темы
-kos-daynight перегенерирует их, поэтому запустите kos-accessibility apply
-ещё раз (или переключите настройку).
+По умолчанию все функции выключены. Крупный шрифт, контраст и уменьшение
+анимаций применяются к конфигам foot и CSS Waybar в /run/kos (терминал и
+панели kOS); при смене темы kos-daynight перегенерирует их, поэтому запустите
+kos-accessibility apply ещё раз (или переключите настройку).
 
 Коды возврата: 0 — успех; 1 — недоступно/ошибка; 2 — неверные аргументы;
 3 — нет прав на запись конфига.
@@ -99,9 +103,12 @@ trim() {
 load_file() {
     f=$1
     [ -f "$f" ] || return 0
+    cr=$(printf '\r')
     while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+        k=${k%"$cr"}
         k=$(trim "$k")
-        v=$(trim "${v:-}")
+        v="${v:-}"
+        v=${v%"$cr"}
         v=${v%%#*}
         v=$(trim "$v")
         case "$k" in
@@ -183,12 +190,19 @@ print_status() {
     else
         speech_txt="недоступна (espeak/espeak-ng не установлен)"
     fi
+    if command -v wvkbd >/dev/null 2>&1 || command -v wvkbd-mobintl >/dev/null 2>&1 || command -v onboard >/dev/null 2>&1; then
+        osk_txt="доступна"
+    else
+        osk_txt="недоступна (wvkbd/onboard не установлен)"
+    fi
     printf 'Доступность (kos-accessibility)\n'
     printf '  Конфиг: %s\n' "$USER_CONF"
     printf '  Крупный шрифт: %s (размер %s, крупный %s)\n' "$(bool_label "$large_font")" "$font_size" "$large_font_size"
     printf '  Высокий контраст: %s\n' "$(bool_label "$high_contrast")"
     printf '  Уменьшить анимации: %s\n' "$(bool_label "$reduce_motion")"
     printf '  Экранная лупа: недоступна (в Sway-сессии нет поддержки лупы)\n'
+    printf '  Экранная клавиатура: %s\n' "$osk_txt"
+    printf '  Крупный курсор: недоступен (XCURSOR_SIZE задаётся при старте сессии)\n'
     printf '  Озвучка: %s\n' "$speech_txt"
     printf '  Состояние: %s\n' "$state_txt"
 }
@@ -271,14 +285,17 @@ apply_foot() {
     return 0
 }
 
-apply_waybar_motion() {
+apply_waybar_a11y() {
     [ -d "$WAYBAR_DIR" ] || return 0
+    wb_font=$font_size
+    [ "$large_font" = "on" ] && wb_font=$large_font_size
+    wb_px=$((wb_font + 2))
     for css in "$WAYBAR_DIR"/*.css; do
         [ -f "$css" ] || continue
         tmp="${css}.kos-a11y.$$"
         awk '
-            /^\/\* kos-accessibility: reduce-motion begin \*\// { skip = 1; next }
-            /^\/\* kos-accessibility: reduce-motion end \*\// { skip = 0; next }
+            /^\/\* kos-accessibility: .* begin \*\/$/ { skip = 1; next }
+            /^\/\* kos-accessibility: .* end \*\/$/ { skip = 0; next }
             !skip { print }
         ' "$css" > "$tmp" || { rm -f "$tmp"; continue; }
         if [ "$reduce_motion" = "on" ]; then
@@ -286,6 +303,22 @@ apply_waybar_motion() {
 /* kos-accessibility: reduce-motion begin */
 * { transition: none !important; animation: none !important; }
 /* kos-accessibility: reduce-motion end */
+EOF
+        fi
+        if [ "$large_font" = "on" ]; then
+            cat >> "$tmp" <<EOF
+/* kos-accessibility: large-font begin */
+* { font-size: ${wb_px}px; }
+/* kos-accessibility: large-font end */
+EOF
+        fi
+        if [ "$high_contrast" = "on" ]; then
+            cat >> "$tmp" <<'EOF'
+/* kos-accessibility: high-contrast begin */
+window#waybar { background: #000000; color: #ffffff; border-color: #ffffff; }
+window#waybar * { color: #ffffff !important; }
+window#waybar #custom-termbox { background: #000000; border-color: #ffffff; }
+/* kos-accessibility: high-contrast end */
 EOF
         fi
         mv "$tmp" "$css" 2>/dev/null || rm -f "$tmp"
@@ -307,7 +340,7 @@ reload_ui() {
 apply_accessibility() {
     fresh=0
     if [ "${KOS_ACCESSIBILITY_RENDER:-1}" != "0" ] && [ -x "$DAYNIGHT" ]; then
-        if "$DAYNIGHT" --render >/dev/null 2>&1; then
+        if KOS_THEME_RUN="$RUN_DIR" "$DAYNIGHT" --render >/dev/null 2>&1; then
             fresh=1
         fi
     fi
@@ -318,7 +351,7 @@ apply_accessibility() {
     else
         printf 'Конфиги foot не найдены (рендер ещё не готов) — настройки применятся позже.\n'
     fi
-    apply_waybar_motion
+    apply_waybar_a11y
     write_state
     reload_ui
     return 0
@@ -345,6 +378,18 @@ set_toggle() { # $1 ключ, $2 значение (пусто/toggle => пере
         reduce_motion) printf 'Уменьшить анимации: %s\n' "$(bool_label "$new")" ;;
     esac
     return 0
+}
+
+cmd_get() {
+    case "$1" in
+        large_font|high_contrast|reduce_motion)
+            eval "printf '%s\\n' \"\$$1\"" ;;
+        font_size|large_font_size)
+            eval "printf '%s\\n' \"\$$1\"" ;;
+        conf|conf_path) printf '%s\n' "$USER_CONF" ;;
+        *)
+            die "неизвестный ключ: ${1:-} (large_font|high_contrast|reduce_motion|font_size|large_font_size|conf)" 2 ;;
+    esac
 }
 
 cmd_magnifier() {
@@ -395,6 +440,8 @@ case "$cmd" in
         set_toggle reduce_motion "${1:-}" ;;
     apply|reload)
         apply_accessibility ;;
+    get|value)
+        cmd_get "${1:-}" ;;
     magnifier|magnify|zoom)
         cmd_magnifier ;;
     speak|say)

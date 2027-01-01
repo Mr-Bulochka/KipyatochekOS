@@ -20,8 +20,13 @@ set $ws7 7:games
 
 font pango:CaskaydiaCove NF 10
 
-default_border pixel 1
-default_floating_border pixel 1
+default_border normal 1
+default_floating_border normal 1
+# Серверные шапки Sway 1.12: заголовок окна — за него можно тащить, а
+# kos-window рисует поверх правого края кнопки свернуть/развернуть/закрыть.
+titlebar_padding 8 3
+titlebar_border_thickness 1
+title_align left
 default_orientation auto
 workspace_layout default
 
@@ -65,6 +70,10 @@ exec --no-startup-id /usr/bin/kos-daynight
 # Запасной вариант: если демон не запустил wbg, через 4 секунды ставим
 # дневной wallpaper.png.
 exec --no-startup-id sh -c 'sleep 4; pgrep -x wbg >/dev/null 2>&1 || wbg -s /etc/kos/wallpaper.png'
+# Кнопки окон (layer-shell поверх titlebar) и трей свёрнутых окон.
+exec --no-startup-id /usr/bin/kos-window daemon
+# Индикатор раскладки в Waybar обновляется по SIGRTMIN+8 без ожидания таймера.
+exec --no-startup-id /usr/bin/kos-layout-watch
 
 # --- верхняя полоса -----------------------------------------------------------
 # Верхняя панель — Waybar (см. автозапуск ниже). Swaybar отключён: его
@@ -81,12 +90,12 @@ input type:keyboard repeat_rate 40
 workspace $ws1
 
 # --- окна kOS -----------------------------------------------------------------
-for_window [app_id="kos-menu"]   floating enable, border pixel 1
-for_window [app_id="kos-welcome"] floating enable, border pixel 1, resize set 1084 648, move position center
-for_window [app_id="kos-keys"]   floating enable, border pixel 1, move position center
-for_window [app_id="kos-power"]  floating enable, border pixel 1, move position center
-for_window [app_id="kos-games"]  floating enable, border pixel 1
-for_window [app_id="kos-snake"]  floating enable, border pixel 1, move position center
+for_window [app_id="kos-menu"]   floating enable, border normal 1
+for_window [app_id="kos-welcome"] floating enable, border normal 1, resize set 1084 648, move position center
+for_window [app_id="kos-keys"]   floating enable, border normal 1, move position center
+for_window [app_id="kos-power"]  floating enable, border normal 1, move position center
+for_window [app_id="kos-games"]  floating enable, border normal 1
+for_window [app_id="kos-snake"]  floating enable, border normal 1, move position center
 for_window [app_id="kos-dash"]   floating enable, border none
 # Новогодний режим: PNG-спрайты kos-newyear-art (welcome, салют).
 # Позицию welcome-спрайта kos-welcome ставит сам под текущее разрешение.
@@ -102,10 +111,11 @@ for_window [app_id="kos-sys"]    floating enable, border pixel 1
 # забираем фокус у активного окна.
 for_window [app_id="kos-fetch"]  floating enable, border pixel 1, move to workspace $ws1
 no_focus [app_id="kos-fetch"]
-for_window [app_id="kos-cal"]    floating enable, border pixel 1
-for_window [app_id="kos-term"]   floating enable, border pixel 1
-for_window [app_id="chromium"]   border pixel 1
-for_window [app_id="foot"]       border pixel 1
+for_window [app_id="kos-cal"]    floating enable, border normal 1
+for_window [app_id="kos-settings"] floating enable, border normal 1, move position center
+for_window [app_id="kos-term"]   floating enable, border normal 1
+for_window [app_id="chromium"]   border normal 1
+for_window [app_id="foot"]       border normal 1
 # «Косынка» — игра на весь экран (app_id задаёт SDL_VIDEO_WAYLAND_WMCLASS).
 for_window [app_id="kos-solitaire"] fullscreen enable, border none
 # Пасхалка Doom: окно SDL2 (app_id=doom) сразу разворачивается на весь экран.
@@ -119,6 +129,11 @@ for_window [app_id="doom"]       fullscreen enable, border none
 exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/config -s /run/kos/waybar/style.css
 exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/bottom.json -s /run/kos/waybar/bottom.css
 exec --no-startup-id dbus-run-session -- waybar -c /run/kos/waybar/sidebar.json -s /run/kos/waybar/sidebar.css
+# Одноразовый watchdog: если панель не успела подняться или её убил ранний
+# SIGUSR2 от kos-festive-auto/reload_waybar — поднимаем недостающую панель.
+exec --no-startup-id sh -c 'sleep 8; pgrep -f "^waybar -c /run/kos/waybar/config" >/dev/null || dbus-run-session -- waybar -c /run/kos/waybar/config -s /run/kos/waybar/style.css'
+exec --no-startup-id sh -c 'sleep 8; pgrep -f "^waybar -c /run/kos/waybar/bottom.json" >/dev/null || dbus-run-session -- waybar -c /run/kos/waybar/bottom.json -s /run/kos/waybar/bottom.css'
+exec --no-startup-id sh -c 'sleep 8; pgrep -f "^waybar -c /run/kos/waybar/sidebar.json" >/dev/null || dbus-run-session -- waybar -c /run/kos/waybar/sidebar.json -s /run/kos/waybar/sidebar.css'
 
 # Центр — чашка и цитата, справа — fetch и системный монитор.
 # Конфиги foot с текущей палитрой — в /run/kos/foot/.
@@ -130,7 +145,9 @@ exec --no-startup-id foot -c /run/kos/foot/panel.ini -a kos-sys -e /usr/bin/kos-
 exec --no-startup-id sh -c 'sleep 3; pidof kos-desktop >/dev/null 2>&1 || exec /usr/bin/kos-desktop --band'
 exec --no-startup-id /usr/bin/kos-arrange
 # Новогодний салют 1 января 00:00 (один раз в год) и спрайтовые обои с ёлкой.
-exec --no-startup-id /usr/bin/kos-festive-auto
+# Пауза перед festive-auto: 1 января он вызывает kos-festive on -> reload_waybar
+# (SIGUSR2 всем waybar); даём всем трём панелям время установить обработчик.
+exec --no-startup-id sh -c 'sleep 4; /usr/bin/kos-festive-auto'
 exec --no-startup-id sh -c 'sleep 2; /usr/bin/kos-festive boot'
 
 # Уведомления (закрепление окна, громкость и т.п.).
@@ -139,57 +156,65 @@ exec --no-startup-id mako -c /etc/kos/mako/config
 # Автозапуск kOSb для проверки: добавить в cmdline kos.browser=1
 exec --no-startup-id sh -c 'grep -q kos.browser=1 /proc/cmdline && sleep 8 && /usr/bin/kos-browser'
 
+# Приветствие при первом входе (если флаг уже стоит — тихо выйдет) и
+# автоблокировка, если она включена в screenlock.conf.
+exec --no-startup-id sh -c 'sleep 4; /usr/bin/kos-welcome --if-needed'
+exec --no-startup-id /usr/bin/kos-login-start
+
 # --- горячие клавиши ----------------------------------------------------------
 bindsym $mod+Return      workspace "2:term", exec /usr/bin/kos-term
-bindsym $mod+b           workspace "3:web", exec /usr/bin/kos-browser
-bindsym $mod+e           workspace "4:files", exec /usr/bin/kos-files-gui
-bindsym $mod+m           workspace "5:music", exec /usr/bin/kos-term -e /usr/bin/kos-music
-bindsym $mod+s           workspace "6:sys", exec /usr/bin/kos-term -e top
-bindsym $mod+g           exec /usr/bin/kos-games-toggle
-bindsym $mod+space       exec /usr/bin/kos-menu-toggle
+bindsym --to-code $mod+b           workspace "3:web", exec /usr/bin/kos-browser
+bindsym --to-code $mod+e           workspace "4:files", exec /usr/bin/kos-files-gui
+bindsym --to-code $mod+m           workspace "5:music", exec /usr/bin/kos-term -e /usr/bin/kos-music
+bindsym --to-code $mod+s           workspace "6:sys", exec /usr/bin/kos-term -e top
+bindsym --to-code $mod+g           exec /usr/bin/kos-games-toggle
+bindsym $mod+space       exec /usr/bin/kos-layout-toggle
+bindsym --to-code $mod+Shift+m     exec /usr/bin/kos-menu-toggle
+bindsym --to-code $mod+z           exec /usr/bin/kos-window restore-next
+bindsym --to-code $mod+Shift+z     exec /usr/bin/kos-window minimize
 bindsym $mod+F1          exec foot -c /run/kos/foot/menu.ini -a kos-keys -e /usr/bin/kos-keys
-bindsym $mod+Shift+p     exec foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power
+bindsym --to-code $mod+Shift+p     exec foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power
 
 # Как в Windows: Super+D — показать рабочий стол (вернуться на 1:home).
-bindsym $mod+d           workspace $ws1
+bindsym --to-code $mod+d           workspace $ws1
 
-bindsym $mod+q           kill
-bindsym $mod+Shift+q     exec swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'
-bindsym $mod+f           fullscreen toggle
+bindsym --to-code $mod+q           kill
+bindsym --to-code $mod+Shift+q     exec swaynag -t warning -m 'Выйти из kOS?' -B 'Да, выйти' 'swaymsg exit'
+bindsym --to-code $mod+f           fullscreen toggle
 bindsym $mod+Shift+space floating toggle
-bindsym $mod+r           reload
-bindsym $mod+Shift+c     reload
-bindsym $mod+Shift+i     exec /usr/bin/kos-debug-tree
+bindsym --to-code $mod+r           reload
+bindsym --to-code $mod+Shift+c     reload
+bindsym --to-code $mod+Shift+i     exec /usr/bin/kos-debug-tree
 
 # Закрепить окно поверх всех (повторное нажатие — открепить).
-bindsym $mod+Ctrl+t      exec /usr/bin/kos-pin
+bindsym --to-code $mod+Ctrl+t      exec /usr/bin/kos-pin
 
 # Alt+Tab как в Windows: следующее / предыдущее окно.
 bindsym Alt+Tab          focus next
 bindsym Alt+Shift+Tab    focus prev
 
 # Разделение окна как в i3: вертикально / горизонтально / переключить.
-bindsym $mod+v           split vertical
-bindsym $mod+Shift+v     split horizontal
-bindsym $mod+Shift+e     split toggle
+bindsym --to-code $mod+v           split vertical
+bindsym --to-code $mod+Shift+v     split horizontal
+bindsym --to-code $mod+Shift+e     split toggle
 
 # Переключение и перенос окон.
 bindsym $mod+Tab         focus next
 bindsym $mod+Shift+Tab   focus prev
-bindsym $mod+h           focus left
-bindsym $mod+j           focus down
-bindsym $mod+k           focus up
-bindsym $mod+l           focus right
+bindsym --to-code $mod+h           focus left
+bindsym --to-code $mod+j           focus down
+bindsym --to-code $mod+k           focus up
+bindsym --to-code $mod+l           focus right
 bindsym $mod+Right       focus right
-bindsym $mod+Shift+h     move left
-bindsym $mod+Shift+j     move down
-bindsym $mod+Shift+k     move up
-bindsym $mod+Shift+l     move right
+bindsym --to-code $mod+Shift+h     move left
+bindsym --to-code $mod+Shift+j     move down
+bindsym --to-code $mod+Shift+k     move up
+bindsym --to-code $mod+Shift+l     move right
 
 # Раскладки.
-bindsym $mod+Shift+t     layout tabbed
-bindsym $mod+Shift+s     layout stacking
-bindsym $mod+Shift+d     layout default
+bindsym --to-code $mod+Shift+t     layout tabbed
+bindsym --to-code $mod+Shift+s     layout stacking
+bindsym --to-code $mod+Shift+d     layout default
 
 # Рабочие столы.
 bindsym $mod+1 workspace $ws1

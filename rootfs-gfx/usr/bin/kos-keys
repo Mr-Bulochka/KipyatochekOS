@@ -30,7 +30,8 @@ RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_PANEL_ALT_RGB")
 
 printf '\033[48;2;%sm\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
 printf '  %s%s%s %s%s%s\n' "$ACC2" "$I_KEYBOARD" "$RST" "$ACC" "$(t title)" "$RST"
-row "Super+Space" "$(t k_menu)"
+row "Super+Space" "$(t k_layout)"
+row "Super+Shift+M" "$(t k_menu)"
 row "Super+Return" "$(t k_term)"
 row "Super+E" "$(t k_files)"
 row "Super+B" "$(t k_browser)"
@@ -47,6 +48,7 @@ row "Super+Tab / Alt+Tab" "$(t k_next)"
 row "Super+H/J/K/→" "$(t k_focus)"
 row "Super+Ctrl+T" "$(t k_pin)"
 row "Super+Shift+P / Super+R" "$(t k_power)"
+row "Super+Z / Shift+Z" "$(t k_min_restore)"
 printf '  %s%s%s %s%s%s  %s·%s  %s%s%s %s%s%s\n' \
     "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_close)" "$RST" "$DIM" "$RST" "$ACC2" "$I_TERM" "$RST" "$MUTE" "$(t hint_any)" "$RST"
 printf '\033[?25h'

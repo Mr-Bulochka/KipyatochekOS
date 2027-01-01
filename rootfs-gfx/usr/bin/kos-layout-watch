@@ -1,0 +1,59 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — следит за сменой раскладки клавиатуры через Sway IPC.
+# ==============================================================================
+# Нужен для мгновенного обновления индикатора в Waybar, когда раскладку
+# меняют не через kos-layout-toggle (например, Caps Lock с grp:caps_toggle).
+# Запуск из Sway:
+#   exec --no-startup-id /usr/bin/kos-layout-watch
+# ==============================================================================
+
+_kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_kos_layout_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_kos_layout_lib" ]; then
+    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _kos_layout_lib=/usr/bin/kos-layout-lib
+    fi
+fi
+if [ -z "$_kos_layout_lib" ] || [ ! -r "$_kos_layout_lib" ]; then
+    echo "kos-layout-watch: не найден kos-layout-lib" >&2
+    exit 1
+fi
+. "$_kos_layout_lib"
+kl_load_conf
+
+_sm=$(kl_swaymsg_bin) || {
+    kl_log "swaymsg не найден"
+    exit 1
+}
+
+sync_layout() {
+    kl_sync_state >/dev/null 2>&1 || true
+    kl_poke_waybar
+}
+
+sync_layout
+
+if [ -n "${SWAYSOCK:-}" ]; then
+    "$_sm" -t subscribe -m -r '["input"]' 2>/dev/null | while IFS= read -r _line; do
+        case "$_line" in
+            *'"change":"xkb_layout"'*|*'"change": "xkb_layout"'*)
+                sync_layout
+                ;;
+        esac
+    done
+else
+    _sock=$(kl_sway_sock 2>/dev/null) || {
+        kl_log "сокет Sway не найден"
+        exit 1
+    }
+    "$_sm" -s "$_sock" -t subscribe -m -r '["input"]' 2>/dev/null | while IFS= read -r _line; do
+        case "$_line" in
+            *'"change":"xkb_layout"'*|*'"change": "xkb_layout"'*)
+                sync_layout
+                ;;
+        esac
+    done
+fi

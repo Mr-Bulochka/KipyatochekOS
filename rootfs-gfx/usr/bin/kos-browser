@@ -6,10 +6,25 @@
 # Флаги выбраны под live-систему: root, Wayland, программный рендер в QEMU.
 #
 # Профиль:
-#   /persist/kosb-profile, если /persist смонтирован (живёт между перезагрузками),
-#   иначе /run/kos/kosb-profile. Старый /root/.config/kosb переносится при первом
-#   запуске (best-effort). Каталоги загрузок — /persist/Downloads (или
-#   /run/kos/Downloads) через политику DownloadDirectory.
+#   Chromium в своём каталоге профиля создаёт симлинки SingletonLock /
+#   SingletonSocket и Unix-сокет (process_singleton_posix.cc). На FAT32/exFAT
+#   (раздел /persist) симлинки не поддерживаются: Chromium пишет
+#   "Failed to create a ProcessSingleton ... Aborting now to avoid profile
+#   corruption" и сразу выходит — окно не появляется. Поэтому профиль
+#   выбирается только на ФС с поддержкой симлинков (проверка ln -s):
+#     1) /persist/kosb-profile, если /persist смонтирован и это не FAT32;
+#     2) /run/kos/kosb-profile (tmpfs/ramfs) — основной путь на live-USB;
+#     3) /root/.config/kosb — запасной вариант.
+#   Старый /root/.config/kosb переносится при первом запуске (best-effort).
+#   Загрузки — /persist/Downloads, если /persist — настоящий KOSDATA или ФС
+#   с симлинками, иначе /run/kos/Downloads.
+#
+# Диагностика:
+#   Весь вывод Chromium и все попытки запуска пишутся в /run/kos/browser.log
+#   (fallback /tmp/kos-browser.log, затем /dev/null). Если запуск с полным
+#   набором флагов завершается до появления окна, скрипт автоматически
+#   пробует минимальный набор флагов Wayland и, при наличии $DISPLAY, X11.
+#   Если не помогло — пробует чистый профиль /run/kos/kosb-profile.
 #
 # Приватность:
 #   --disable-sync                  — без синхронизации профиля
@@ -45,15 +60,40 @@
 # его расширение подменяет на kOSb стартовую страницу.
 umask 077
 
-# Профиль и загрузки: на /persist, если постоянный диск подключён.
-if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
-    PROFILE_DIR="/persist/kosb-profile"
-    DOWNLOAD_DIR="/persist/Downloads"
-else
-    PROFILE_DIR="/run/kos/kosb-profile"
-    DOWNLOAD_DIR="/run/kos/Downloads"
-fi
-LEGACY_PROFILE="/root/.config/kosb"
+LOG_FILE=""
+
+init_log() {
+    LOG_FILE=""
+    for _cand in /run/kos/browser.log /tmp/kos-browser.log; do
+        _dir=${_cand%/*}
+        mkdir -p "$_dir" 2>/dev/null || true
+        if ( : >> "$_cand" ) 2>/dev/null; then
+            LOG_FILE="$_cand"
+            break
+        fi
+    done
+    [ -n "$LOG_FILE" ] || LOG_FILE="/dev/null"
+    if [ "$LOG_FILE" != "/dev/null" ]; then
+        _size=$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d ' \t\r\n')
+        case "$_size" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$_size" -gt 1048576 ]; then
+                    mv -f "$LOG_FILE" "$LOG_FILE.old" 2>/dev/null || true
+                    : > "$LOG_FILE" 2>/dev/null || true
+                fi
+                ;;
+        esac
+    fi
+}
+
+log() {
+    [ -n "$LOG_FILE" ] || LOG_FILE="/dev/null"
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$$" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+init_log
+log "=== kos-browser start: args: $* ==="
 
 usage() {
     cat <<'EOF'
@@ -79,9 +119,10 @@ kOSb — kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
   --doh-provider=NAME  DoH-провайдер: cloudflare | quad9 | google | adguard | custom
   --doh-template=URL   свой DoH-шаблон (https://...) для provider=custom
 
-Постоянный профиль: /persist/kosb-profile (если смонтирован /persist),
-иначе /run/kos/kosb-profile. Загрузки: /persist/Downloads
-(или /run/kos/Downloads).
+Профиль: /persist/kosb-profile (если /persist не FAT32), иначе
+/run/kos/kosb-profile. Загрузки: /persist/Downloads (KOSDATA) или
+/run/kos/Downloads. Лог запуска и ошибок: /run/kos/browser.log
+(fallback /tmp/kos-browser.log).
 EOF
 }
 
@@ -238,10 +279,171 @@ case "$CLI_DOH_TEMPLATE" in
         ;;
 esac
 
-if ! command -v chromium >/dev/null 2>&1; then
+find_chromium() {
+    for _name in chromium chromium-browser; do
+        if command -v "$_name" >/dev/null 2>&1; then
+            command -v "$_name"
+            return 0
+        fi
+    done
+    for _path in /usr/bin/chromium /usr/bin/chromium-browser /usr/lib/chromium/chromium; do
+        if [ -x "$_path" ]; then
+            echo "$_path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+CHROMIUM_BIN=$(find_chromium)
+if [ -z "$CHROMIUM_BIN" ]; then
+    log "ERROR: chromium binary not found"
     echo "kos-browser: Chromium не найден в системе" >&2
     exit 127
 fi
+
+# Окружение Wayland/Sway. При запуске из Waybar/Sway переменные уже есть,
+# но при ручном запуске из TTY/скрипта их может не быть — подставляем.
+: "${HOME:=/root}"
+export HOME
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "${XDG_RUNTIME_DIR:-}" ]; then
+    if [ -d /run/user/0 ]; then
+        XDG_RUNTIME_DIR=/run/user/0
+    fi
+fi
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    export XDG_RUNTIME_DIR
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    for _sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+        case "$_sock" in
+            *.lock) continue ;;
+        esac
+        if [ -S "$_sock" ]; then
+            WAYLAND_DISPLAY="${_sock##*/}"
+            break
+        fi
+    done
+fi
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export WAYLAND_DISPLAY
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+fi
+# app_id окна Chromium на Wayland = --class или базовое имя .desktop файла.
+export CHROME_DESKTOP="${CHROME_DESKTOP:-chromium.desktop}"
+export CHROME_VERSION_EXTRA="${CHROME_VERSION_EXTRA:-Alpine Linux}"
+
+# Chromium (process_singleton_posix.cc) создаёт симлинки в каталоге профиля.
+# На FAT32/exFAT symlink() возвращает EPERM → LOCK_ERROR → Chromium выходит
+# без окна ("Aborting now to avoid profile corruption"). Проверяем ФС пробой.
+fs_supports_symlinks() {
+    _fsdir="$1"
+    [ -d "$_fsdir" ] && [ -w "$_fsdir" ] || return 1
+    _probe="$_fsdir/.kosb-probe.$$"
+    _link="$_fsdir/.kosb-probe-link.$$"
+    rm -f "$_probe" "$_link" 2>/dev/null || true
+    if ! ( : > "$_probe" ) 2>/dev/null; then
+        rm -f "$_probe" 2>/dev/null || true
+        return 1
+    fi
+    if ln -s "$_probe" "$_link" 2>/dev/null; then
+        rm -f "$_probe" "$_link" 2>/dev/null || true
+        return 0
+    fi
+    rm -f "$_probe" "$_link" 2>/dev/null || true
+    return 1
+}
+
+PERSIST_MOUNTED=0
+PERSIST_DEV=""
+PERSIST_TYPE=""
+PERSIST_LABEL=""
+if grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    PERSIST_MOUNTED=1
+    _persist_line=$(grep ' /persist ' /proc/mounts 2>/dev/null | head -n 1)
+    PERSIST_DEV=$(printf '%s' "$_persist_line" | cut -d' ' -f1)
+    PERSIST_TYPE=$(printf '%s' "$_persist_line" | cut -d' ' -f3)
+    if [ -n "$PERSIST_DEV" ] && command -v blkid >/dev/null 2>&1; then
+        PERSIST_LABEL=$(blkid -o value -s LABEL "$PERSIST_DEV" 2>/dev/null | head -n 1 | tr -d ' \r')
+    fi
+fi
+
+PERSIST_SYMLINKS=0
+if [ "$PERSIST_MOUNTED" = 1 ]; then
+    case "$PERSIST_TYPE" in
+        vfat|msdos|fat|exfat|iso9660|udf)
+            PERSIST_SYMLINKS=0
+            ;;
+        *)
+            if fs_supports_symlinks /persist; then
+                PERSIST_SYMLINKS=1
+            fi
+            ;;
+    esac
+fi
+
+PROFILE_DIR=""
+PROFILE_NOTE=""
+if [ "$PERSIST_SYMLINKS" = 1 ]; then
+    PROFILE_DIR="/persist/kosb-profile"
+    PROFILE_NOTE="persist ($PERSIST_TYPE)"
+fi
+if [ -z "$PROFILE_DIR" ] && mkdir -p /run/kos 2>/dev/null && fs_supports_symlinks /run/kos; then
+    PROFILE_DIR="/run/kos/kosb-profile"
+    if [ "$PERSIST_MOUNTED" = 1 ]; then
+        PROFILE_NOTE="run (persist $PERSIST_TYPE не поддерживает симлинки)"
+    else
+        PROFILE_NOTE="run (persist не смонтирован)"
+    fi
+fi
+if [ -z "$PROFILE_DIR" ] && fs_supports_symlinks /root; then
+    PROFILE_DIR="/root/.config/kosb"
+    PROFILE_NOTE="root-home"
+fi
+if [ -z "$PROFILE_DIR" ]; then
+    PROFILE_DIR="/tmp/kosb-profile"
+    mkdir -p "$PROFILE_DIR" 2>/dev/null || true
+    PROFILE_NOTE="tmp-fallback"
+fi
+mkdir -p "$PROFILE_DIR" 2>/dev/null || true
+
+# Загрузки: /persist/Downloads только для настоящего /persist (KOSDATA или ФС
+# с симлинками), а не для случайно смонтированного FAT32 ESP/загрузочного.
+PERSIST_OK_FOR_DATA=0
+if [ "$PERSIST_MOUNTED" = 1 ]; then
+    if [ "$PERSIST_SYMLINKS" = 1 ] || [ "$PERSIST_LABEL" = "KOSDATA" ] || \
+       [ -f /persist/.kos-persist ] || [ -f /persist/theme ]; then
+        PERSIST_OK_FOR_DATA=1
+    fi
+fi
+if [ "$PERSIST_OK_FOR_DATA" = 1 ] && mkdir -p /persist/Downloads 2>/dev/null && [ -w /persist/Downloads ]; then
+    DOWNLOAD_DIR="/persist/Downloads"
+else
+    DOWNLOAD_DIR="/run/kos/Downloads"
+    if ! mkdir -p "$DOWNLOAD_DIR" 2>/dev/null; then
+        DOWNLOAD_DIR="/root/Downloads"
+        mkdir -p "$DOWNLOAD_DIR" 2>/dev/null || true
+    fi
+fi
+
+LEGACY_PROFILE="/root/.config/kosb"
+
+# Первый запуск: переносим старый профиль из /root/.config/kosb (best-effort).
+if [ "$PROFILE_DIR" != "$LEGACY_PROFILE" ] && \
+   [ -z "$(ls -A "$PROFILE_DIR" 2>/dev/null)" ] && [ -d "$LEGACY_PROFILE" ]; then
+    if cp -a "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null || \
+       cp -R "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null; then
+        log "migrated legacy profile $LEGACY_PROFILE -> $PROFILE_DIR"
+    fi
+fi
+
+# Каталог загрузок и профиль — только root (700), Preferences — 600.
+chmod 700 "$PROFILE_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
+chmod -R go-rwx "$PROFILE_DIR" 2>/dev/null || true
+chmod 600 "$PROFILE_DIR/Default/Preferences" 2>/dev/null || true
 
 DOH_MODE="secure"
 DOH_PROVIDER="cloudflare"
@@ -320,22 +522,6 @@ case "$DOH_PROVIDER" in
         ;;
 esac
 
-# Точка монтирования /persist может быть задана иначе в тестах — пусть
-# каталоги создаются лениво, но права выставляем сразу.
-mkdir -p "$PROFILE_DIR" 2>/dev/null || true
-
-# Первый запуск: переносим старый профиль из /root/.config/kosb (best-effort).
-if [ -z "$(ls -A "$PROFILE_DIR" 2>/dev/null)" ] && [ -d "$LEGACY_PROFILE" ]; then
-    cp -a "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null || \
-        cp -R "$LEGACY_PROFILE/." "$PROFILE_DIR/" 2>/dev/null || true
-fi
-
-# Каталог загрузок и профиль — только root (700), Preferences — 600.
-mkdir -p "$DOWNLOAD_DIR" 2>/dev/null || true
-chmod 700 "$PROFILE_DIR" "$DOWNLOAD_DIR" 2>/dev/null || true
-chmod -R go-rwx "$PROFILE_DIR" 2>/dev/null || true
-chmod 600 "$PROFILE_DIR/Default/Preferences" 2>/dev/null || true
-
 # Политика с актуальным каталогом загрузок (отдельный файл, kos-anon-proxy.json
 # не трогаем — Chromium объединяет все файлы в policies/managed).
 if mkdir -p /etc/chromium/policies/managed 2>/dev/null; then
@@ -351,74 +537,183 @@ if mkdir -p /etc/chromium/policies/managed 2>/dev/null; then
     fi
 fi
 
+log "chromium=$CHROMIUM_BIN profile=$PROFILE_DIR ($PROFILE_NOTE) downloads=$DOWNLOAD_DIR wayland=${WAYLAND_DISPLAY:-<none>} runtime=${XDG_RUNTIME_DIR:-<none>} display=${DISPLAY:-<none>}"
+
 URL="$CLI_URL"
 if [ -z "$URL" ] && [ -z "$APP_URL" ]; then
     URL="chrome://newtab"
 fi
 
-run_chromium() {
+window_present() {
+    command -v swaymsg >/dev/null 2>&1 || return 1
+    swaymsg -t get_tree 2>/dev/null | grep -Eq '"app_id"[[:space:]]*:[[:space:]]*"chromium'
+}
+
+focus_browser() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    swaymsg '[app_id="chromium"] move container to workspace current' >/dev/null 2>&1 || true
+    swaymsg '[app_id="chromium"] focus' >/dev/null 2>&1 || true
+    swaymsg '[class="chromium"] focus' >/dev/null 2>&1 || true
+    return 0
+}
+
+# variant: full — все приватные флаги и расширение; minimal — только
+# необходимое для окна; x11 — если в окружении есть X-сервер.
+launch_variant() {
+    _variant="$1"
     set -- \
         --no-sandbox \
-        --ozone-platform=wayland \
+        --class=chromium \
         --user-data-dir="$PROFILE_DIR" \
-        --load-extension=/etc/kosb/extension \
-        --start-maximized \
         --no-first-run \
         --no-default-browser-check \
-        --disable-background-mode \
-        --no-service-autorun \
-        --disable-sync \
-        --disable-background-networking \
-        --disable-component-update \
-        --disable-default-apps \
-        --disable-breakpad \
-        --disable-crash-reporter \
-        --no-pings \
-        --disable-domain-reliability \
-        --disable-client-side-phishing-detection \
-        --webrtc-ip-handling-policy=disable_non_proxied_udp \
-        --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
         --disable-dev-shm-usage \
         --password-store=basic \
         --disable-gpu \
         --test-type \
         --force-dark-mode \
-        --autoplay-policy=document-user-activation-required \
-        --lang=ru \
-        --disable-features=NetworkPrediction,PreconnectToSearch,PreconnectToAnyOrigin,Prerender2,SpeculationRulesPrefetch,SpeculationRulesPrerender,DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication
+        --lang=ru
+
+    case "$_variant" in
+        full)
+            set -- "$@" \
+                --ozone-platform=wayland \
+                --load-extension=/etc/kosb/extension \
+                --start-maximized \
+                --disable-background-mode \
+                --no-service-autorun \
+                --disable-sync \
+                --disable-background-networking \
+                --disable-component-update \
+                --disable-default-apps \
+                --disable-breakpad \
+                --disable-crash-reporter \
+                --no-pings \
+                --disable-domain-reliability \
+                --disable-client-side-phishing-detection \
+                --webrtc-ip-handling-policy=disable_non_proxied_udp \
+                --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+                --autoplay-policy=document-user-activation-required \
+                --disable-features=NetworkPrediction,PreconnectToSearch,PreconnectToAnyOrigin,Prerender2,SpeculationRulesPrefetch,SpeculationRulesPrerender,DialMediaRouteProvider,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication
+            if [ "$DOH_MODE" != "off" ] && [ -n "$DOH_TEMPLATE" ]; then
+                set -- "$@" \
+                    --dns-over-https-mode="$DOH_MODE" \
+                    --dns-over-https-templates="$DOH_TEMPLATE"
+                if [ -n "$DOH_BOOTSTRAP" ]; then
+                    set -- "$@" --host-resolver-rules="$DOH_BOOTSTRAP"
+                fi
+            fi
+            ;;
+        minimal)
+            set -- "$@" --ozone-platform=wayland
+            ;;
+        x11)
+            set -- "$@" --ozone-platform=x11
+            ;;
+    esac
 
     [ "$OPEN_INCOGNITO" = 1 ] && set -- "$@" --incognito
     [ "$OPEN_NEW_WINDOW" = 1 ] && set -- "$@" --new-window
     [ "$OPEN_NEW_TAB" = 1 ] && set -- "$@" --new-tab
     [ -n "$APP_URL" ] && set -- "$@" "--app=$APP_URL"
-
-    if [ "$DOH_MODE" != "off" ] && [ -n "$DOH_TEMPLATE" ]; then
-        set -- "$@" \
-            --dns-over-https-mode="$DOH_MODE" \
-            --dns-over-https-templates="$DOH_TEMPLATE"
-        if [ -n "$DOH_BOOTSTRAP" ]; then
-            set -- "$@" --host-resolver-rules="$DOH_BOOTSTRAP"
-        fi
-    fi
-
     if [ -z "$APP_URL" ]; then
         set -- "$@" "$URL"
     fi
-    chromium "$@"
+
+    log "launch variant=$_variant: $CHROMIUM_BIN $*"
+    ( exec "$CHROMIUM_BIN" "$@" ) >>"$LOG_FILE" 2>&1 &
+    _pid=$!
+    _ticks=0
+    _alive=1
+    while [ "$_ticks" -lt 4 ]; do
+        sleep 1
+        _ticks=$((_ticks + 1))
+        if [ ! -d "/proc/$_pid" ]; then
+            _alive=0
+            break
+        fi
+        if grep -q '^State:[[:space:]]*Z' "/proc/$_pid/status" 2>/dev/null; then
+            _alive=0
+            break
+        fi
+        if [ "$_ticks" -ge 2 ] && window_present; then
+            break
+        fi
+    done
+
+    if [ "$_alive" = 1 ]; then
+        if window_present; then
+            log "variant=$_variant started: pid=$_pid, window present"
+        else
+            log "variant=$_variant process alive: pid=$_pid, window not detected yet"
+        fi
+        wait "$_pid"
+        _rc=$?
+        log "variant=$_variant exited rc=$_rc"
+        return 0
+    fi
+
+    wait "$_pid"
+    _rc=$?
+    if [ "$_rc" -eq 0 ] && window_present; then
+        log "variant=$_variant notified existing instance rc=0"
+        return 0
+    fi
+    log "variant=$_variant failed before window: rc=$_rc"
+    return 1
+}
+
+VARIANTS="full minimal"
+if [ -n "${DISPLAY:-}" ]; then
+    VARIANTS="$VARIANTS x11"
+fi
+
+try_all_variants() {
+    for _variant in $VARIANTS; do
+        if launch_variant "$_variant"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Если браузер уже запущен, не открываем второе окно: переносим
 # существующее окно на текущий рабочий стол и фокусируем его. Если передан
 # URL — сначала открываем его в существующем браузере.
 if pidof chromium >/dev/null 2>&1; then
+    log "chromium process already running"
     if [ -n "$CLI_URL" ] || [ -n "$APP_URL" ] || \
        [ "$OPEN_NEW_WINDOW" = 1 ] || [ "$OPEN_NEW_TAB" = 1 ]; then
-        run_chromium >/dev/null 2>&1 &
-        sleep 0.5
+        launch_variant full || log "notify existing instance failed"
+        sleep 0.3
     fi
-    swaymsg '[app_id="chromium"] move container to workspace current' >/dev/null 2>&1
-    swaymsg '[app_id="chromium"] focus' >/dev/null 2>&1
+    focus_browser
+    if window_present; then
+        log "existing browser window focused"
+        exit 0
+    fi
+    log "chromium process exists but window not found; trying fresh launch"
+fi
+
+if try_all_variants; then
     exit 0
 fi
 
-run_chromium
+# Последний шанс: чистый профиль на tmpfs (если выбранный профиль на /persist
+# повреждён или ФС ведёт себя нестандартно).
+if [ "$PROFILE_DIR" != "/run/kos/kosb-profile" ] && fs_supports_symlinks /run/kos; then
+    log "retrying with fresh profile /run/kos/kosb-profile"
+    PROFILE_DIR="/run/kos/kosb-profile"
+    mkdir -p "$PROFILE_DIR" 2>/dev/null || true
+    chmod 700 "$PROFILE_DIR" 2>/dev/null || true
+    if try_all_variants; then
+        exit 0
+    fi
+fi
+
+log "ERROR: all launch attempts failed (variants: $VARIANTS)"
+echo "kos-browser: не удалось запустить Chromium; лог: $LOG_FILE" >&2
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a kOSb "Браузер не запустился" "Подробности в $LOG_FILE" >/dev/null 2>&1 || true
+fi
+exit 1

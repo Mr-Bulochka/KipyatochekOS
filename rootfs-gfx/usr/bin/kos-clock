@@ -1,11 +1,16 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — часы верхней панели по-русски: «Вт, 6 мая 16:42»
+# kOS — часы верхней панели по-русски: «Вт, 6 мая 16:42 · RU»
 # ==============================================================================
 # Отдельный скрипт, потому что busybox date не знает русской локали.
-# Часовой пояс берём из темы «день/ночь» (/run/kos/theme.env), чтобы часы
-# на панели совпадали с оформлением. Если тема ещё не применилась —
-# показываем системное время.
+# Часовой пояс берём из темы «день/ночь» (/run/kos/theme.env, переопределяется
+# KOS_THEME_ENV), чтобы часы на панели совпадали с оформлением. Если тема ещё
+# не применилась — показываем системное время.
+#
+# Рядом с временем показываем текущую раскладку клавиатуры (EN/RU). Её даёт
+# kos-layout-lib через swaymsg -t get_inputs -r; если Sway недоступен —
+# state-файл /run/kos/layout (его обновляют kos-layout-toggle и
+# kos-layout-watch). Без данных о раскладке выводим прежний формат без «·».
 # ==============================================================================
 
 unquote_theme_value() { # $1 сырое значение из theme.env -> TZ_VALUE
@@ -107,8 +112,9 @@ local_date() {
 }
 
 tz=""
-if [ -f /run/kos/theme.env ]; then
-    raw=$(sed -n 's/^KOS_TIMEZONE=//p' /run/kos/theme.env 2>/dev/null | head -n 1)
+theme_env="${KOS_THEME_ENV:-/run/kos/theme.env}"
+if [ -f "$theme_env" ]; then
+    raw=$(sed -n 's/^KOS_TIMEZONE=//p' "$theme_env" 2>/dev/null | head -n 1)
     unquote_theme_value "$raw"
     tz=$TZ_VALUE
 fi
@@ -180,4 +186,73 @@ case "$mon" in
     *)  m="?" ;;
 esac
 
-printf '%s, %s %s %s\n' "$w" "$day" "$m" "$time"
+# Язык даты/месяца — из kos-lang (ru|en), с тем же приоритетом, что в
+# kos-lang-env: /persist/kos-lang.conf, затем /run/kos/kos-lang.conf,
+# затем KOS_LANG, по умолчанию ru.
+lang_conf_value() {
+    [ -r "$1" ] || return 1
+    _lv=$(sed -n 's/^[[:space:]]*KOS_LANG=[[:space:]]*//p' "$1" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    [ -n "$_lv" ] || _lv=$(sed -n 's/^[[:space:]]*//;s/[[:space:]]*$//p' "$1" 2>/dev/null | head -n 1 | tr -d "\"'\r ")
+    case "$_lv" in
+        ru|en) printf '%s' "$_lv"; return 0 ;;
+    esac
+    return 1
+}
+lang=$(lang_conf_value "${KOS_PERSIST_DIR:-/persist}/kos-lang.conf") || \
+lang=$(lang_conf_value "${KOS_RUN_DIR:-/run/kos}/kos-lang.conf") || \
+lang="${KOS_LANG:-}"
+case "$lang" in
+    en|ru) ;;
+    *) lang=ru ;;
+esac
+if [ "$lang" = "en" ]; then
+    case "$wd" in
+        1) w="Mon" ;;
+        2) w="Tue" ;;
+        3) w="Wed" ;;
+        4) w="Thu" ;;
+        5) w="Fri" ;;
+        6) w="Sat" ;;
+        7) w="Sun" ;;
+        *) w="??" ;;
+    esac
+    case "$mon" in
+        01) m="January" ;;
+        02) m="February" ;;
+        03) m="March" ;;
+        04) m="April" ;;
+        05) m="May" ;;
+        06) m="June" ;;
+        07) m="July" ;;
+        08) m="August" ;;
+        09) m="September" ;;
+        10) m="October" ;;
+        11) m="November" ;;
+        12) m="December" ;;
+        *)  m="?" ;;
+    esac
+fi
+
+layout_label=""
+_kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_kos_layout_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_kos_layout_lib" ]; then
+    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _kos_layout_lib=/usr/bin/kos-layout-lib
+    fi
+fi
+if [ -n "$_kos_layout_lib" ] && [ -r "$_kos_layout_lib" ]; then
+    . "$_kos_layout_lib"
+    kl_load_conf
+    if _lbl=$(kl_current_label 2>/dev/null) && [ -n "$_lbl" ]; then
+        layout_label=$_lbl
+    fi
+fi
+
+if [ -n "$layout_label" ]; then
+    printf '%s, %s %s %s · %s\n' "$w" "$day" "$m" "$time" "$layout_label"
+else
+    printf '%s, %s %s %s\n' "$w" "$day" "$m" "$time"
+fi

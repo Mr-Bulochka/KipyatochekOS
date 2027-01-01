@@ -25,22 +25,22 @@
   "custom/dock-term": {
     "format": "",
     "tooltip": "Терминал",
-    "on-click": "swaymsg workspace \"2:term\", exec /usr/bin/kos-term"
+    "on-click": "kos-sidebar term || /usr/bin/kos-term"
   },
   "custom/dock-files": {
     "format": "",
     "tooltip": "Файлы",
-    "on-click": "swaymsg -- workspace \"4:files\", exec /usr/bin/kos-files-gui"
+    "on-click": "kos-sidebar files || /usr/bin/kos-files-gui"
   },
   "custom/dock-web": {
     "format": "",
     "tooltip": "Браузер",
-    "on-click": "swaymsg workspace \"3:web\", exec /usr/bin/kos-browser"
+    "on-click": "kos-sidebar web || /usr/bin/kos-browser"
   },
   "custom/dock-settings": {
     "format": "",
     "tooltip": "Настройки",
-    "on-click": "swaymsg -- workspace \"6:sys\", exec /usr/bin/kos-term -e /usr/bin/kos-settings"
+    "on-click": "kos-sidebar settings || /usr/bin/kos-settings"
   },
   "custom/dock-power": {
     "format": "",

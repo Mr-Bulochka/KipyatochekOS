@@ -160,10 +160,173 @@ restore_wallpaper() {
     fi
 }
 
+# Возраст процесса waybar в секундах (пусто, если процесса нет или он зомби).
+waybar_proc_age() { # $1 pid
+    _wa_pid="$1"
+    [ -r "/proc/$_wa_pid/stat" ] || return 1
+    awk -v sf="/proc/$_wa_pid/stat" '
+        FILENAME == sf {
+            n = split($0, a, ")")
+            rest = a[n]
+            sub(/^ /, "", rest)
+            split(rest, b, " ")
+            state = b[1]
+            start = b[20]
+            next
+        }
+        { up = $1 }
+        END {
+            if (state == "" || state == "Z" || start == "" || up == "") exit 1
+            age = int(up - start / 100)
+            if (age < 0) age = 0
+            printf "%d", age
+        }
+    ' "/proc/$_wa_pid/stat" /proc/uptime 2>/dev/null
+}
+
+# PID Waybar, которым уже можно безопасно слать SIGUSR2: ждём, пока каждому
+# существующему процессу исполнится >= 2 с (только что стартовавший Waybar
+# ещё не установил обработчик сигнала и падает от SIGUSR2).
+waybar_ready_pids() {
+    _wr_wait=0
+    _wr_ready=""
+    while [ "$_wr_wait" -lt 20 ]; do
+        _wr_ready=""
+        _wr_young=0
+        for _wr_p in $(pidof waybar 2>/dev/null); do
+            _wr_age=$(waybar_proc_age "$_wr_p" 2>/dev/null)
+            [ -n "$_wr_age" ] || continue
+            if [ "$_wr_age" -lt 2 ]; then
+                _wr_young=1
+            else
+                _wr_ready="$_wr_ready $_wr_p"
+            fi
+        done
+        [ "$_wr_young" = "0" ] && break
+        sleep 0.2
+        _wr_wait=$((_wr_wait + 1))
+    done
+    printf '%s' "$_wr_ready"
+}
+
+# Waybar при SIGUSR2 пересоздаёт layer-surface: Sway на мгновение меняет
+# рабочую область и floating_fix_coordinates сдвигает плавающие окна.
+# Снимаем их позиции до перезагрузки и возвращаем после.
+festive_workspace_sig() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    swaymsg -t get_tree -r 2>/dev/null | jq -r '
+        [ .nodes[] | select(.type == "output" and .name != "__i3")
+          | .nodes[] | select(.type == "workspace")
+          | "\(.name):\(.rect.x),\(.rect.y),\(.rect.width),\(.rect.height)" ]
+        | sort | join("|")
+    ' 2>/dev/null
+}
+
+festive_floating_snapshot() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    swaymsg -t get_tree -r 2>/dev/null | jq -r '
+        .nodes[] | select(.type == "output" and .name != "__i3")
+        | .nodes[] | select(.type == "workspace")
+        | .name as $ws
+        | .floating_nodes[]?
+        | .. | objects
+        | select(.pid != null and .rect != null and (.fullscreen_mode // 0) == 0)
+        | "\(.id)\t\($ws)\t\(.rect.x)\t\(.rect.y - ((.deco_rect.height) // 0))"
+    ' 2>/dev/null
+}
+
+festive_floating_restore() {
+    _ffr_snap="$1"
+    [ -n "$_ffr_snap" ] || return 0
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    _ffr_orig=$(swaymsg -t get_workspaces -r 2>/dev/null | jq -r '.[] | select(.focused) | .name' 2>/dev/null | head -n 1)
+    [ -n "$_ffr_orig" ] || return 0
+    _ffr_cmd=$(printf '%s\n' "$_ffr_snap" | tr -d '\r' | {
+        _ffr_ws=""
+        while IFS='	' read -r _ffr_id _ffr_ws_name _ffr_x _ffr_y; do
+            [ -n "$_ffr_id" ] || continue
+            case "$_ffr_id" in *[!0-9]*) continue ;; esac
+            case "$_ffr_x" in ''|*[!0-9.-]*) continue ;; esac
+            case "$_ffr_y" in ''|*[!0-9.-]*) continue ;; esac
+            if [ "$_ffr_ws_name" != "$_ffr_ws" ]; then
+                _ffr_esc=$(printf '%s' "$_ffr_ws_name" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                printf 'workspace "%s"; ' "$_ffr_esc"
+                _ffr_ws=$_ffr_ws_name
+            fi
+            printf '[con_id=%s] move absolute position %s %s; ' "$_ffr_id" "$_ffr_x" "$_ffr_y"
+        done
+        _ffr_esc=$(printf '%s' "$_ffr_orig" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf 'workspace "%s"' "$_ffr_esc"
+    })
+    [ -n "$_ffr_cmd" ] || return 0
+    swaymsg "$_ffr_cmd" >/dev/null 2>&1
+    return 0
+}
+
+festive_wait_waybar() { # $1 — подпись рабочей области до перезагрузки
+    _fww_pre="$1"
+    if ! command -v swaymsg >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+        sleep 0.8
+        return 0
+    fi
+    _fww_i=0
+    _fww_prev=""
+    _fww_stable=0
+    while [ "$_fww_i" -lt 30 ]; do
+        _fww_cur=$(festive_workspace_sig)
+        if [ -z "$_fww_cur" ]; then
+            sleep 0.5
+            return 0
+        fi
+        if [ "$_fww_cur" = "$_fww_prev" ]; then
+            _fww_stable=$((_fww_stable + 1))
+            if [ -n "$_fww_pre" ] && [ "$_fww_cur" = "$_fww_pre" ] && [ "$_fww_stable" -ge 2 ]; then
+                return 0
+            fi
+            if [ "$_fww_stable" -ge 4 ]; then
+                return 0
+            fi
+        else
+            _fww_stable=0
+        fi
+        _fww_prev=$_fww_cur
+        sleep 0.1
+        _fww_i=$((_fww_i + 1))
+    done
+    return 0
+}
+
 reload_waybar() {
-    for _p in $(pidof waybar 2>/dev/null); do
+    _pids=$(waybar_ready_pids)
+    if [ -z "$_pids" ]; then
+        # Панелей нет (или все ещё стартуют) — пусть kos-daynight поднимет
+        # все три и вернёт позиции окон.
+        if [ -x "$DAYNIGHT_BIN" ]; then
+            "$DAYNIGHT_BIN" --apply >/dev/null 2>&1
+        fi
+        return 0
+    fi
+    _f_snap=$(festive_floating_snapshot)
+    _f_pre=$(festive_workspace_sig)
+    for _p in $_pids; do
         kill -USR2 "$_p" 2>/dev/null
     done
+    sleep 0.5
+    _count=$(pidof waybar 2>/dev/null | wc -w)
+    if [ "$_count" -lt 3 ]; then
+        # Если панель всё же не пережила перезагрузку — kos-daynight --apply
+        # перезапустит все три; позиции окон возвращаем из снимка до сигнала.
+        if [ -x "$DAYNIGHT_BIN" ]; then
+            "$DAYNIGHT_BIN" --apply >/dev/null 2>&1
+        fi
+        festive_floating_restore "$_f_snap"
+        return 0
+    fi
+    festive_wait_waybar "$_f_pre"
+    festive_floating_restore "$_f_snap"
     return 0
 }
 

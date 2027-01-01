@@ -56,3 +56,29 @@ dismiss_fail	Не удалось записать %s.	Failed to write %s.
 dismiss_nopersist	Постоянный диск %s недоступен — некуда сохранить флаг.	Persistent disk %s is unavailable — nowhere to save the flag.
 dismiss_live	В live-режиме приветствие появится снова после перезагрузки.	In live mode welcome will appear again after reboot.
 lang_set	Язык интерфейса: %s	Interface language: %s
+lang_title	Язык интерфейса (сейчас: %s)	Interface language (now: %s)
+lang_ru	Русский	Russian
+lang_en	English	English
+tz_manual	Ввести часовой пояс вручную (например, Asia/Yekaterinburg или +05:00)	Enter timezone manually (e.g. Asia/Yekaterinburg or +05:00)
+tz_manual_prompt	Часовой пояс (Enter — отмена):	Timezone (Enter to cancel):
+m_accessibility	Доступность и удобство (шрифт, контраст, анимации)	Accessibility and comfort (font, contrast, motion)
+a11y_header	Доступность: шрифт %s · контраст %s · анимации %s	Accessibility: font %s · contrast %s · motion %s
+a11y_on	вкл	on
+a11y_off	выкл	off
+a11y_large_font	Крупный шрифт: %s	Large font: %s
+a11y_high_contrast	Высокий контраст: %s	High contrast: %s
+a11y_reduce_motion	Уменьшить анимации: %s	Reduce motion: %s
+a11y_all_on	Включить всё (режим доступности)	Enable all (accessibility mode)
+a11y_all_off	Выключить всё (вид по умолчанию)	Disable all (default look)
+a11y_speak_test	Проверить озвучку (espeak)	Test speech (espeak)
+a11y_status_item	Показать состояние доступности	Show accessibility status
+m_lock	Блокировка экрана (пароль: %s)	Screen lock (password: %s)
+lock_title	Блокировка экрана (пароль: %s)	Screen lock (password: %s)
+lock_pw_set_label	задан	set
+lock_pw_unset_label	не задан	not set
+lock_now	Заблокировать экран сейчас	Lock screen now
+lock_set_pw	Задать или сменить пароль блокировки	Set or change lock password
+lock_clear_pw	Удалить пароль блокировки	Remove lock password
+lock_status_item	Показать состояние блокировки	Show lock status
+lock_hint	Super+L — заблокировать экран · пароль общий с kos-lock	Super+L locks the screen · password shared with kos-lock
+dismiss_live_session	Приветствие скрыто до перезагрузки (live-режим, %s).	Welcome hidden until reboot (live mode, %s).

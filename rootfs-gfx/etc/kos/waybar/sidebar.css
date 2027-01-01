@@ -41,8 +41,6 @@ window#waybar {
 #custom-side-home {
     color: #f1e8dd;
     background: transparent;
-    border-left: 3px solid #e0a97a;
-    border-radius: 0;
 }
 
 #custom-festive-side:hover,
@@ -56,4 +54,9 @@ window#waybar {
 #custom-side-doom:hover {
     color: #e7bc97;
     background-color: #1a110b;
+}
+
+#custom-side-home:hover {
+    border-left: 3px solid #e0a97a;
+    border-radius: 0;
 }

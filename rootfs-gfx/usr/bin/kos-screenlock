@@ -1,6 +1,7 @@
 #!/bin/sh
 KOS_I18N_DOMAIN=lock
-[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+KOS_LANG_ENV="${KOS_LANG_ENV:-/usr/bin/kos-lang-env}"
+[ -r "$KOS_LANG_ENV" ] && . "$KOS_LANG_ENV"
 # ==============================================================================
 # kOS — графический экран блокировки (swaylock) поверх TUI kos-lock
 # ==============================================================================
@@ -9,12 +10,13 @@ KOS_I18N_DOMAIN=lock
 # `kos-screenlock pam-auth`, поэтому /etc/shadow не трогаем.
 #
 # Команды:
-#   kos-screenlock lock                 заблокировать экран (swaylock; без него
-#                                       или вне Wayland — TUI kos-lock)
+#   kos-screenlock lock                 заблокировать экран (swaylock; без него,
+#                                       вне Wayland или при сбое — TUI kos-lock)
 #   kos-screenlock idle                 запустить swayidle (таймаут из конфига)
 #   kos-screenlock status               состояние блокировки, пароля и таймеров
 #   kos-screenlock set-password         задать/сменить пароль (через kos-lock)
 #   kos-screenlock clear-password       удалить пароль (через kos-lock)
+#   kos-screenlock has-password         код 0, если пароль задан, иначе 1
 #   kos-screenlock pam-auth             внутреннее: PAM-помощник для swaylock
 #   kos-screenlock help
 #
@@ -23,10 +25,12 @@ KOS_I18N_DOMAIN=lock
 #   login_lock=0         1 — блокировать экран при старте сессии
 #   wallpaper=/etc/kos/wallpaper.png   фон, если нет темы kos-daynight
 # Переменные: KOS_LOGIN_LOCK=1, KOS_SCREENLOCK_IDLE, KOS_SCREENLOCK_CONF,
-#             KOS_RUN_DIR, KOS_PERSIST_DIR, KOS_THEME_RUN.
+#             KOS_RUN_DIR, KOS_PERSIST_DIR, KOS_THEME_RUN, KOS_LOCK_BIN,
+#             KOS_LANG_ENV, KOS_PAM_DIR, KOS_PAM_MODULE_DIR.
 # ==============================================================================
 
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+PATH="${KOS_PATH:-/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin}"
+export PATH
 umask 077
 
 RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
@@ -34,6 +38,9 @@ PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
 CONF="${KOS_SCREENLOCK_CONF:-/etc/kos/screenlock.conf}"
 PERSIST_CONF="$PERSIST_DIR/kos-screenlock.conf"
 SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
+LOCK_BIN="${KOS_LOCK_BIN:-/usr/bin/kos-lock}"
+PAM_DIR="${KOS_PAM_DIR:-/etc/pam.d}"
+PAM_MODULE_DIR="${KOS_PAM_MODULE_DIR:-/usr/lib/security}"
 STATE_FILE="$RUN_DIR/lock-state"
 IDLE_PID="$RUN_DIR/swayidle.pid"
 cr=$(printf '\r')
@@ -107,6 +114,35 @@ password_set() {
     [ -s "$f" ]
 }
 
+notify_msg() { # $1 заголовок, $2 текст — всплывающее уведомление в Sway (mako)
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v notify-send >/dev/null 2>&1; then
+        notify-send -a kos-screenlock -u normal "$1" "$2" >/dev/null 2>&1 &
+    fi
+}
+
+msg_no_password() {
+    if [ "${KOS_LANG:-ru}" = "en" ]; then
+        printf 'Lock password is not set. Set it with: kos-screenlock set-password (or in kos-welcome)'
+    else
+        printf 'Пароль блокировки не задан. Задайте: kos-screenlock set-password (или в kos-welcome)'
+    fi
+}
+
+msg_lock_fallback() {
+    if [ "${KOS_LANG:-ru}" = "en" ]; then
+        printf 'swaylock could not start; using TUI lock (kos-lock).'
+    else
+        printf 'swaylock не смог запуститься — использую TUI-блокировку (kos-lock).'
+    fi
+}
+
+swaylock_pam_ok() {
+    [ -r "$PAM_DIR/swaylock" ] || return 1
+    grep -q 'kos-screenlock' "$PAM_DIR/swaylock" 2>/dev/null || return 1
+    [ -f "$PAM_MODULE_DIR/pam_exec.so" ] || [ -f /lib/security/pam_exec.so ] || return 1
+    return 0
+}
+
 load_theme() {
     if [ -r /usr/bin/kos-theme-env ]; then
         . /usr/bin/kos-theme-env 2>/dev/null
@@ -152,8 +188,8 @@ cleanup_lock() {
 }
 
 lock_tui() {
-    if command -v kos-lock >/dev/null 2>&1; then
-        exec /usr/bin/kos-lock lock
+    if [ -x "$LOCK_BIN" ]; then
+        exec "$LOCK_BIN" lock
     fi
     echo "kos-screenlock: нет ни swaylock, ни kos-lock." >&2
     exit 1
@@ -161,10 +197,17 @@ lock_tui() {
 
 lock_screen() {
     if ! password_set; then
-        echo "Пароль блокировки не задан. Сначала: kos-screenlock set-password" >&2
+        _msg=$(msg_no_password)
+        echo "$_msg" >&2
+        notify_msg "kOS — экран блокировки" "$_msg"
         return 1
     fi
     if command -v swaylock >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        if ! swaylock_pam_ok; then
+            echo "kos-screenlock: PAM для swaylock не настроен ($PAM_DIR/swaylock) — запускаю TUI-блокировку." >&2
+            notify_msg "kOS — экран блокировки" "$(msg_lock_fallback)"
+            lock_tui
+        fi
         load_theme
         bg=$(hex_of "$KOS_BG")
         border=$(hex_of "$KOS_BORDER")
@@ -194,6 +237,7 @@ lock_screen() {
             --font-size 20 \
             --indicator-radius 36 \
             --indicator-thickness 3 \
+            --indicator-idle-visible \
             --hide-keyboard-layout \
             --show-failed-attempts
         if [ -n "$wallpaper" ]; then
@@ -208,7 +252,15 @@ lock_screen() {
         rc=$?
         cleanup_lock
         trap - EXIT INT TERM HUP
-        return $rc
+        if [ "$rc" -eq 0 ]; then
+            return 0
+        fi
+        # swaylock упал (нет загрузчика PNG, ошибка PAM и т.п.) — не оставляем
+        # экран открытым, страхуемся TUI-блокировкой kos-lock.
+        echo "kos-screenlock: swaylock завершился с кодом $rc — запускаю TUI-блокировку." >&2
+        notify_msg "kOS — экран блокировки" "$(msg_lock_fallback)"
+        lock_tui
+        return "$rc"
     fi
     lock_tui
 }
@@ -233,6 +285,10 @@ idle_run() {
         echo "kos-screenlock: swayidle не установлен — автоблокировка недоступна." >&2
         return 1
     fi
+    if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        echo "kos-screenlock: автоблокировка доступна только в Wayland-сессии (Sway)." >&2
+        return 1
+    fi
     if pid=$(running_pid swayidle); then
         return 0
     fi
@@ -248,9 +304,7 @@ login_start() {
     [ "${KOS_LOGIN_LOCK:-0}" = "1" ] && enabled=1
     [ "$enabled" = "1" ] || return 0
     password_set || return 0
-    if command -v swaylock >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
-        lock_screen
-    fi
+    lock_screen
     return 0
 }
 
@@ -260,7 +314,8 @@ pam_auth() {
     pw=$(cat)
     pw="${pw%$cr}"
     [ -n "$pw" ] || return 1
-    printf '%s\n' "$pw" | /usr/bin/kos-lock check --stdin >/dev/null 2>&1
+    [ -x "$LOCK_BIN" ] || return 1
+    printf '%s\n' "$pw" | "$LOCK_BIN" check --stdin >/dev/null 2>&1
 }
 
 print_status() {
@@ -269,7 +324,7 @@ print_status() {
         echo "  $(t password_set) ($(lock_conf_path))"
     else
         echo "  $(t password_unset)"
-        echo "           задать: kos-screenlock set-password"
+        echo "           задать: kos-screenlock set-password (или в kos-welcome)"
     fi
     if command -v swaylock >/dev/null 2>&1; then
         if pid=$(running_pid swaylock); then
@@ -326,10 +381,13 @@ kOS — графический экран блокировки (swaylock + kos-l
   kos-screenlock status            состояние пароля, блокировки и таймеров
   kos-screenlock set-password      задать/сменить пароль (делегирует kos-lock)
   kos-screenlock clear-password    удалить пароль (делегирует kos-lock)
+  kos-screenlock has-password      код 0, если пароль задан, иначе 1
   kos-screenlock pam-auth          внутреннее: проверка пароля для PAM swaylock
   kos-screenlock help
 
 Пароль хранится в /persist/kos-lock.conf (права 600), общий с kos-lock.
+Без пароля `lock` не запускает swaylock, а показывает уведомление и подсказку.
+Если swaylock недоступен/упал — используется TUI-блокировка kos-lock.
 Настройки: /etc/kos/screenlock.conf и /persist/kos-screenlock.conf
   idle_timeout=600  (0 — выключить автоблокировку)
   login_lock=0      (1 — блокировать экран при старте сессии; или KOS_LOGIN_LOCK=1)
@@ -344,19 +402,21 @@ case "$cmd" in
     login-start|lock-on-start) login_start ;;
     status) print_status ;;
     set-password|passwd|set)
-        if command -v kos-lock >/dev/null 2>&1; then
-            exec /usr/bin/kos-lock set-password "$@"
+        if [ -x "$LOCK_BIN" ]; then
+            exec "$LOCK_BIN" set-password "$@"
         fi
-        echo "kos-screenlock: kos-lock не найден." >&2
+        echo "kos-screenlock: kos-lock не найден ($LOCK_BIN)." >&2
         exit 1
         ;;
     clear-password|clear|remove|unset)
-        if command -v kos-lock >/dev/null 2>&1; then
-            exec /usr/bin/kos-lock clear-password "$@"
+        if [ -x "$LOCK_BIN" ]; then
+            exec "$LOCK_BIN" clear-password "$@"
         fi
-        echo "kos-screenlock: kos-lock не найден." >&2
+        echo "kos-screenlock: kos-lock не найден ($LOCK_BIN)." >&2
         exit 1
         ;;
+    has-password|password-set)
+        password_set ;;
     pam-auth) pam_auth ;;
     help|-h|--help) usage ;;
     *)

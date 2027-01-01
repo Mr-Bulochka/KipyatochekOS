@@ -859,9 +859,7 @@ screen_section() {
                 screen_msg="$theme_msg"
                 theme_msg=""
                 ;;
-            5)
-                screen_msg="Язык интерфейса: русский (ru). Переключение на English пока недоступно: переводов в этой сборке нет."
-                ;;
+            5) lang_section ;;
             6) theme_section ;;
             q|Q|"") return ;;
         esac

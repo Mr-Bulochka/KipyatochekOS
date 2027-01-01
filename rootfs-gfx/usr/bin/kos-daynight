@@ -4,9 +4,12 @@
 # ==============================================================================
 # Демон раз в 20 секунд смотрит на местное время (часовой пояс из
 # /persist/kos-theme.conf), плавно интерполирует палитру между дневной и
-# ночной, пишет /run/kos/theme.env, перегенерирует CSS Waybar, цвета Sway и
-# конфиги foot, меняет обои (24 заранее собранных кадра) и перезагружает
-# Waybar/Sway/foot. При mode=off/day/night время не учитывается.
+# ночной (переходы растянуты: закат 16:00–22:00, рассвет 04:30–07:00),
+# пишет /run/kos/theme.env и /run/kos/wallpaper.state, перегенерирует CSS
+# Waybar, цвета Sway и конфиги foot, запускает kos-wallpaperd (плавные обои:
+# волны, солнце -> луна) и перезагружает Waybar/Sway/foot. Перезагрузка
+# происходит только когда реально изменился хотя бы один hex-цвет.
+# При mode=off/day/night время не учитывается.
 #
 # CLI (используется экраном настроек и терминалом):
 #   kos daynight status
@@ -40,6 +43,7 @@ PIDFILE="$RUN_DIR/kos-daynight.pid"
 LOG="$RUN_DIR/kos-daynight.log"
 RUNTIME_CONF="$RUN_DIR/theme-runtime.conf"
 SIGFILE="$RUN_DIR/theme-applied.sig"
+WALL_STATE="$RUN_DIR/wallpaper.state"
 
 # Пользовательский конфиг: /persist/kos-theme.conf, если диск подключён,
 # иначе временный /run/kos/kos-theme.conf (настройки не переживут перезагрузку).
@@ -349,10 +353,11 @@ compute_time() {
     if [ -n "$hour_override" ]; then
         HOUR=$hour_override
         MIN=0
+        SEC=0
     else
         case "$timezone" in
             ''|local)
-                set -- $(local_date '+%H %M' 2>/dev/null)
+                set -- $(local_date '+%H %M %S' 2>/dev/null)
                 ;;
             +*|-*)
                 if parse_tz_offset "$timezone"; then
@@ -361,23 +366,26 @@ compute_time() {
                     [ -z "$epoch" ] && epoch=0
                     local_s=$(( (epoch + offmin * 60) % 86400 ))
                     [ "$local_s" -lt 0 ] && local_s=$((local_s + 86400))
-                    set -- $((local_s / 3600)) $(( (local_s % 3600) / 60 ))
+                    set -- $((local_s / 3600)) $(( (local_s % 3600) / 60 )) $((local_s % 60))
                 else
-                    set -- $(local_date '+%H %M' 2>/dev/null)
+                    set -- $(local_date '+%H %M %S' 2>/dev/null)
                 fi
                 ;;
             *)
-                out=$(TZ="$timezone" date '+%H %M' 2>/dev/null)
-                [ -n "$out" ] || out=$(local_date '+%H %M' 2>/dev/null)
+                out=$(TZ="$timezone" date '+%H %M %S' 2>/dev/null)
+                [ -n "$out" ] || out=$(local_date '+%H %M %S' 2>/dev/null)
                 set -- $out
                 ;;
         esac
         HOUR=${1:-0}
         MIN=${2:-0}
+        SEC=${3:-0}
         strip0 "$HOUR"; HOUR=$STRIP0
         strip0 "$MIN"; MIN=$STRIP0
+        strip0 "$SEC"; SEC=$STRIP0
     fi
     HM=$((HOUR * 60 + MIN))
+    DAY_S=$((HOUR * 3600 + MIN * 60 + SEC))
 }
 
 compute_night() {
@@ -394,29 +402,31 @@ compute_night() {
         return
     fi
 
-    # auto: 00–05 ночь, 05–06 рассвет, 06–17 день, 17–21 закат, 21–24 ночь.
+    # auto: медленные переходы, как в build/kos_theme.py:
+    #   07:00–16:00 день, 16:00–22:00 плавный закат (6 ч),
+    #   22:00–04:30 ночь, 04:30–07:00 плавный рассвет (2.5 ч).
+    # Считаем по секундам, чтобы палитра менялась без ступенек.
     WALL_HOUR=$HOUR
-    if [ "$HM" -lt 300 ]; then
-        NIGHT=1000
-    elif [ "$HM" -lt 360 ]; then
-        t=$(( (HM - 300) * 1000 / 60 ))
-        smooth1000 "$t"
-        NIGHT=$((1000 - SMOOTH))
-    elif [ "$HM" -lt 1020 ]; then
+    s=$DAY_S
+    if [ "$s" -ge 25200 ] && [ "$s" -lt 57600 ]; then
         NIGHT=0
-    elif [ "$HM" -lt 1260 ]; then
-        t=$(( (HM - 1020) * 1000 / 240 ))
+    elif [ "$s" -ge 57600 ] && [ "$s" -lt 79200 ]; then
+        t=$(( (s - 57600) * 1000 / 21600 ))
         smooth1000 "$t"
         NIGHT=$SMOOTH
+    elif [ "$s" -ge 16200 ] && [ "$s" -lt 25200 ]; then
+        t=$(( (s - 16200) * 1000 / 9000 ))
+        smooth1000 "$t"
+        NIGHT=$((1000 - SMOOTH))
     else
         NIGHT=1000
     fi
 
-    if [ "$HM" -ge 360 ] && [ "$HM" -lt 720 ]; then
+    if [ "$s" -ge 25200 ] && [ "$s" -lt 43200 ]; then
         PHASE=morning
-    elif [ "$HM" -ge 720 ] && [ "$HM" -lt 1020 ]; then
+    elif [ "$s" -ge 43200 ] && [ "$s" -lt 57600 ]; then
         PHASE=day
-    elif [ "$HM" -ge 1020 ] && [ "$HM" -lt 1260 ]; then
+    elif [ "$s" -ge 57600 ] && [ "$s" -lt 79200 ]; then
         PHASE=evening
     else
         PHASE=night
@@ -432,17 +442,18 @@ compute_sun_color() {
         SUN_HEX=$sun_evening
         return
     fi
-    if [ "$HM" -le 300 ] || [ "$HM" -ge 1260 ]; then
+    s=$DAY_S
+    if [ "$s" -le 18000 ] || [ "$s" -ge 75600 ]; then
         SUN_HEX=$sun_evening
-    elif [ "$HM" -lt 420 ]; then
-        t=$(( (HM - 300) * 1000 / 120 ))
+    elif [ "$s" -lt 25200 ]; then
+        t=$(( (s - 18000) * 1000 / 7200 ))
         smooth1000 "$t"
         mix_hex "$sun_evening" "$sun_morning" "$SMOOTH"
         SUN_HEX=$MIX_HEX
-    elif [ "$HM" -le 1020 ]; then
+    elif [ "$s" -le 57600 ]; then
         SUN_HEX=$sun_morning
     else
-        t=$(( (HM - 1020) * 1000 / 240 ))
+        t=$(( (s - 57600) * 1000 / 18000 ))
         smooth1000 "$t"
         mix_hex "$sun_morning" "$sun_evening" "$SMOOTH"
         SUN_HEX=$MIX_HEX
@@ -468,6 +479,11 @@ compute_palette() {
     compute_sun_color
     MOON=$moon
 
+    # Цвет бликов волн — как в build/kos_theme.py (wave_hi).
+    mix_hex "$day_border" "$day_accent" 250; DAY_WAVE_HI=$MIX_HEX
+    mix_hex "$night_border" "$night_text" 250; NIGHT_WAVE_HI=$MIX_HEX
+    mix_hex "$DAY_WAVE_HI" "$NIGHT_WAVE_HI" "$NIGHT"; WAVE_HI=$MIX_HEX
+
     # Дневные/ночные вспомогательные цвета для двух тем foot.
     mix_hex "$day_bg" "$day_muted" 550; DAY_DIM=$MIX_HEX
     mix_hex "$night_bg" "$night_muted" 550; NIGHT_DIM=$MIX_HEX
@@ -491,8 +507,11 @@ compute_palette() {
 compute_all() {
     compute_time
     compute_night
-    # Квантуем ночную долю шагом 2%: закат обновляется примерно раз в 5 минут,
-    # а не каждые 20 секунд — Waybar и Sway не дёргаются зря.
+    # Палитра UI квантуется шагом 2%: за 6-часовой закат это ~50 шагов
+    # (в среднем раз в 7 минут, каждый шаг — 1–2 уровня RGB). Перезагрузка
+    # Waybar/Sway дополнительно отсекается по SIG из реальных hex-цветов.
+    # Обои при этом плавные: kos-wallpaperd берёт непрерывную кривую night
+    # из /etc/kos/wallpapers/anim/anim.json и обновляется 2 раза в секунду.
     NIGHT_Q=$(( (NIGHT + 10) / 20 * 20 ))
     [ "$NIGHT_Q" -gt 1000 ] && NIGHT_Q=1000
     NIGHT=$NIGHT_Q
@@ -514,9 +533,11 @@ compute_all() {
         [ -f "$_fy_wall" ] && WALLPAPER="$_fy_wall"
     fi
 
-    # Подпись палитры: не включает час и обои, чтобы днём не перезагружать
-    # Waybar/Sway каждый час. Обои сравниваются отдельно.
-    SIG="$mode|$timezone|$hour_override|$NIGHT|$PHASE|$day_bg$day_panel$day_border$day_accent$day_text$day_muted|$night_bg$night_panel$night_border$night_accent$night_text$night_muted|$sun_morning$sun_evening$moon"
+    # Подпись UI-палитры: только реальные цвета интерфейса и режим (без
+    # NIGHT, часа, светил и бликов волн). Цвета солнца/луны/волн нужны
+    # только анимированным обоям — они пишутся в wallpaper.state каждые
+    # 20 секунд и не требуют перезагрузки Waybar/Sway.
+    SIG="$mode|$timezone|$hour_override|$PHASE|$day_bg$day_panel$day_border$day_accent$day_text$day_muted|$night_bg$night_panel$night_border$night_accent$night_text$night_muted|$BG$PANEL$BORDER$ACCENT$TEXT$MUTED|$BG_DEEP$PANEL_ALT$DIM$ACCENT2$TEXT_BRIGHT$BORDER_HI$URGENT"
 }
 
 # ------------------------------------------------------------------------------
@@ -627,6 +648,10 @@ write_sway_colors() {
 }
 
 render_waybar() {
+    WAYBAR_CONFIG_CHANGED=0
+    WAYBAR_CSS_CHANGED=0
+    WAYBAR_FORCE_RELOAD=0
+    WAYBAR_LAYOUT_CHANGED=0
     [ -d "$WAYBAR_TEMPLATES" ] || return 1
     mkdir -p "$WAYBAR_DIR" 2>/dev/null || return 1
     rc=0
@@ -648,20 +673,46 @@ render_waybar() {
         src="$WAYBAR_TEMPLATES/$name"
         [ -f "$src" ] || continue
         tmp="$WAYBAR_DIR/$name.tmp.$$"
+        # В JSON-конфигах Waybar цвета встречаются только в Pango-разметке
+        # (пара акцентов). Берём для них цвет на границе фазы (день/ночь),
+        # чтобы плавные шаги палитры меняли только CSS: Waybar перечитывает
+        # его на месте, не пересоздавая layer-surface и не сдвигая окна.
+        _r_bg=$BG; _r_bg_deep=$BG_DEEP; _r_panel=$PANEL; _r_panel_alt=$PANEL_ALT
+        _r_border=$BORDER; _r_border_hi=$BORDER_HI; _r_accent=$ACCENT
+        _r_accent2=$ACCENT2; _r_text=$TEXT; _r_text_bright=$TEXT_BRIGHT
+        _r_muted=$MUTED; _r_dim=$DIM; _r_urgent=$URGENT
+        case "$name" in
+            config|*.json)
+                case "$PHASE" in
+                    night)
+                        _r_accent=$night_accent
+                        _r_text=$night_text
+                        _r_text_bright=$NIGHT_TEXT_BRIGHT
+                        _r_muted=$night_muted
+                        ;;
+                    *)
+                        _r_accent=$day_accent
+                        _r_text=$day_text
+                        _r_text_bright=$DAY_TEXT_BRIGHT
+                        _r_muted=$day_muted
+                        ;;
+                esac
+                ;;
+        esac
         if sed \
-            -e "s|@BG@|$BG|g" \
-            -e "s|@BG_DEEP@|$BG_DEEP|g" \
-            -e "s|@PANEL@|$PANEL|g" \
-            -e "s|@PANEL_ALT@|$PANEL_ALT|g" \
-            -e "s|@BORDER@|$BORDER|g" \
-            -e "s|@BORDER_HI@|$BORDER_HI|g" \
-            -e "s|@ACCENT@|$ACCENT|g" \
-            -e "s|@ACCENT2@|$ACCENT2|g" \
-            -e "s|@TEXT@|$TEXT|g" \
-            -e "s|@TEXT_BRIGHT@|$TEXT_BRIGHT|g" \
-            -e "s|@MUTED@|$MUTED|g" \
-            -e "s|@DIM@|$DIM|g" \
-            -e "s|@URGENT@|$URGENT|g" \
+            -e "s|@BG@|$_r_bg|g" \
+            -e "s|@BG_DEEP@|$_r_bg_deep|g" \
+            -e "s|@PANEL@|$_r_panel|g" \
+            -e "s|@PANEL_ALT@|$_r_panel_alt|g" \
+            -e "s|@BORDER@|$_r_border|g" \
+            -e "s|@BORDER_HI@|$_r_border_hi|g" \
+            -e "s|@ACCENT@|$_r_accent|g" \
+            -e "s|@ACCENT2@|$_r_accent2|g" \
+            -e "s|@TEXT@|$_r_text|g" \
+            -e "s|@TEXT_BRIGHT@|$_r_text_bright|g" \
+            -e "s|@MUTED@|$_r_muted|g" \
+            -e "s|@DIM@|$_r_dim|g" \
+            -e "s|@URGENT@|$_r_urgent|g" \
             -e "s|@FESTIVE_GARLAND@|$FESTIVE_CSS|g" \
             -e "s|@T_HOME@|$WB_T_HOME|g" \
             -e "s|@T_TERM@|$WB_T_TERM|g" \
@@ -673,10 +724,42 @@ render_waybar() {
             -e "s|@T_VOLUME@|$WB_T_VOLUME|g" \
             -e "s|@T_CARD@|$WB_T_CARD|g" \
             "$src" > "$tmp"; then
-            if ! mv "$tmp" "$WAYBAR_DIR/$name"; then
-                rm -f "$tmp"
-                rc=1
-            fi
+            case "$name" in
+                config|*.json)
+                    # Waybar 0.15 умеет сам перечитывать CSS при изменении
+                    # файла (reload_style_on_change) без пересоздания
+                    # layer-surface — это убирает дёрганье плавающих окон.
+                    if ! grep -q '"reload_style_on_change"' "$tmp" 2>/dev/null; then
+                        tmp_json="$tmp.json"
+                        if awk '!done && /^[[:space:]]*\{[[:space:]]*$/ { print "{"; print "  \"reload_style_on_change\": true,"; done=1; next } { print }' "$tmp" > "$tmp_json"; then
+                            mv "$tmp_json" "$tmp"
+                        else
+                            rm -f "$tmp_json"
+                        fi
+                    fi
+                    if [ -f "$WAYBAR_DIR/$name" ] && cmp -s "$tmp" "$WAYBAR_DIR/$name"; then
+                        rm -f "$tmp"
+                    elif mv "$tmp" "$WAYBAR_DIR/$name"; then
+                        WAYBAR_CONFIG_CHANGED=1
+                    else
+                        rm -f "$tmp"
+                        rc=1
+                    fi
+                    ;;
+                *)
+                    # CSS пишем на месте (не mv), чтобы inotify увидел
+                    # CHANGES_DONE_HINT и Waybar перечитал стиль.
+                    if [ -f "$WAYBAR_DIR/$name" ] && cmp -s "$tmp" "$WAYBAR_DIR/$name"; then
+                        rm -f "$tmp"
+                    elif cat "$tmp" > "$WAYBAR_DIR/$name" 2>/dev/null; then
+                        rm -f "$tmp"
+                        WAYBAR_CSS_CHANGED=1
+                    else
+                        rm -f "$tmp"
+                        rc=1
+                    fi
+                    ;;
+            esac
         else
             rm -f "$tmp"
             rc=1
@@ -734,7 +817,7 @@ render_foot_one() { # $1 имя конфига (foot/dash/panel/bar/menu)
     if [ "$name" = "foot" ]; then
         # Пользовательский терминал: два слота foot — день и ночь.
         # SIGUSR1 включает [colors-dark] (день), SIGUSR2 — [colors-light] (ночь).
-        if [ "$NIGHT" -ge 500 ]; then
+        if [ "$PHASE" = "night" ]; then
             if awk -v ins="initial-color-theme=light" '
                 { print }
                 /^\[main\]/ && !done { print ins; done=1 }
@@ -787,6 +870,67 @@ render_foot() {
 # ------------------------------------------------------------------------------
 # Применение: обои и перезагрузка интерфейса.
 # ------------------------------------------------------------------------------
+# Состояние для kos-wallpaperd: время суток (секунды), течение времени,
+# текущие цвета светил/фона/бликов и признак анимации (0 — праздничные обои).
+write_wallpaper_state() {
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+    tmp="$WALL_STATE.tmp.$$"
+    if [ "$mode" = "auto" ] && [ -z "$hour_override" ]; then w_flow=1; else w_flow=0; fi
+    if [ "$mode" = "day" ] || [ "$mode" = "off" ]; then
+        w_sec=$((12 * 3600))
+    elif [ "$mode" = "night" ]; then
+        w_sec=$((23 * 3600))
+    else
+        w_sec=$((HOUR * 3600 + MIN * 60 + SEC))
+    fi
+    w_epoch=$(date -u '+%s' 2>/dev/null)
+    [ -n "$w_epoch" ] || w_epoch=0
+    case "$WALLPAPER" in
+        "$WALLPAPER_DIR"/wallpaper-*.png) w_anim=1 ;;
+        *) w_anim=0 ;;
+    esac
+    if ! {
+        echo "# kOS — состояние обоев для kos-wallpaperd. Генерируется kos-daynight."
+        echo "mode=$mode"
+        echo "flow=$w_flow"
+        echo "seconds=$w_sec"
+        echo "epoch=$w_epoch"
+        echo "night=$NIGHT"
+        echo "sun=$SUN_HEX"
+        echo "moon=$MOON"
+        echo "bg=$BG"
+        echo "wave_hi=$WAVE_HI"
+        echo "anim=$w_anim"
+        echo "image=$WALLPAPER"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$WALL_STATE"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    return 0
+}
+
+# Запустить kos-wallpaperd, если он ещё не работает (только при живом
+# Wayland-дисплее; wbg остаётся запасным статичным слоем под ним).
+ensure_wallpaper_daemon() {
+    [ -n "$KOS_THEME_NO_WALLPAPER" ] && return 0
+    [ -x /usr/bin/kos-wallpaperd ] || return 0
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    wd_pidfile="$RUN_DIR/kos-wallpaperd.pid"
+    if [ -f "$wd_pidfile" ]; then
+        wd_old=$(tr -dc '0-9' < "$wd_pidfile" 2>/dev/null)
+        if [ -n "$wd_old" ] && kill -0 "$wd_old" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    setsid /usr/bin/kos-wallpaperd >>"$RUN_DIR/kos-wallpaperd.log" 2>&1 &
+    return 0
+}
+
 set_wallpaper() {
     [ -n "$KOS_THEME_NO_WALLPAPER" ] && return 0
     [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
@@ -799,44 +943,297 @@ set_wallpaper() {
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Позиции плавающих окон при перезагрузке Waybar.
+# ------------------------------------------------------------------------------
+# Waybar при перезагрузке конфигурации (SIGUSR2) пересоздаёт layer-surface:
+# Sway на мгновение видит рабочую область без полос и через
+# floating_fix_coordinates сдвигает ВСЕ плавающие окна. Снимаем позиции до
+# перезагрузки и возвращаем после того, как полосы снова настроятся.
+workspace_rects_signature() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    swaymsg -t get_tree -r 2>/dev/null | jq -r '
+        [ .nodes[] | select(.type == "output" and .name != "__i3")
+          | .nodes[] | select(.type == "workspace")
+          | "\(.name):\(.rect.x),\(.rect.y),\(.rect.width),\(.rect.height)" ]
+        | sort | join("|")
+    ' 2>/dev/null
+}
+
+floating_snapshot() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    swaymsg -t get_tree -r 2>/dev/null | jq -r '
+        .nodes[] | select(.type == "output" and .name != "__i3")
+        | .nodes[] | select(.type == "workspace")
+        | .name as $ws
+        | .floating_nodes[]?
+        | .. | objects
+        | select(.pid != null and .rect != null and (.fullscreen_mode // 0) == 0)
+        | "\(.id)\t\($ws)\t\(.rect.x)\t\(.rect.y - ((.deco_rect.height) // 0))"
+    ' 2>/dev/null
+}
+
+floating_restore() {
+    _fr_snap="$1"
+    [ -n "$_fr_snap" ] || return 0
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    _fr_orig=$(swaymsg -t get_workspaces -r 2>/dev/null | jq -r '.[] | select(.focused) | .name' 2>/dev/null | head -n 1)
+    [ -n "$_fr_orig" ] || return 0
+    _fr_cmd=$(printf '%s\n' "$_fr_snap" | tr -d '\r' | {
+        _fr_ws=""
+        while IFS='	' read -r _fr_id _fr_ws_name _fr_x _fr_y; do
+            [ -n "$_fr_id" ] || continue
+            case "$_fr_id" in *[!0-9]*) continue ;; esac
+            case "$_fr_x" in ''|*[!0-9.-]*) continue ;; esac
+            case "$_fr_y" in ''|*[!0-9.-]*) continue ;; esac
+            if [ "$_fr_ws_name" != "$_fr_ws" ]; then
+                _fr_esc=$(printf '%s' "$_fr_ws_name" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                printf 'workspace "%s"; ' "$_fr_esc"
+                _fr_ws=$_fr_ws_name
+            fi
+            printf '[con_id=%s] move absolute position %s %s; ' "$_fr_id" "$_fr_x" "$_fr_y"
+        done
+        _fr_esc=$(printf '%s' "$_fr_orig" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf 'workspace "%s"' "$_fr_esc"
+    })
+    [ -n "$_fr_cmd" ] || return 0
+    swaymsg "$_fr_cmd" >/dev/null 2>&1
+    return 0
+}
+
+wait_waybar_settled() { # $1 — подпись рабочей области до перезагрузки
+    _ww_pre="$1"
+    if ! command -v swaymsg >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+        sleep 0.8
+        return 0
+    fi
+    _ww_i=0
+    _ww_prev=""
+    _ww_stable=0
+    while [ "$_ww_i" -lt 30 ]; do
+        _ww_cur=$(workspace_rects_signature)
+        if [ -z "$_ww_cur" ]; then
+            sleep 0.5
+            return 0
+        fi
+        if [ "$_ww_cur" = "$_ww_prev" ]; then
+            _ww_stable=$((_ww_stable + 1))
+            if [ -n "$_ww_pre" ] && [ "$_ww_cur" = "$_ww_pre" ] && [ "$_ww_stable" -ge 2 ]; then
+                return 0
+            fi
+            if [ "$_ww_stable" -ge 4 ]; then
+                return 0
+            fi
+        else
+            _ww_stable=0
+        fi
+        _ww_prev=$_ww_cur
+        sleep 0.1
+        _ww_i=$((_ww_i + 1))
+    done
+    return 0
+}
+
+waybar_css_signature() {
+    [ -d "$WAYBAR_DIR" ] || return 0
+    for _wcs_f in "$WAYBAR_DIR"/*.css; do
+        [ -f "$_wcs_f" ] || continue
+        cat "$_wcs_f" 2>/dev/null
+    done | md5sum 2>/dev/null | awk '{print $1}'
+}
+
+waybar_refresh_css_inplace() {
+    for _wcr_f in "$WAYBAR_DIR"/*.css; do
+        [ -f "$_wcr_f" ] || continue
+        _wcr_tmp="$_wcr_f.tmp.$$"
+        if cp "$_wcr_f" "$_wcr_tmp" 2>/dev/null && cat "$_wcr_tmp" > "$_wcr_f" 2>/dev/null; then
+            :
+        fi
+        rm -f "$_wcr_tmp"
+    done
+    return 0
+}
+
+schedule_floating_restore() {
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    _sfr_snap=$(floating_snapshot)
+    [ -n "$_sfr_snap" ] || return 0
+    _sfr_pre=$(workspace_rects_signature)
+    (
+        sleep 1.0
+        wait_waybar_settled "$_sfr_pre"
+        floating_restore "$_sfr_snap"
+    ) </dev/null >/dev/null 2>&1 &
+    return 0
+}
+
+# Возраст процесса waybar в секундах (пусто, если процесса нет или он зомби).
+waybar_proc_age() { # $1 pid
+    _wa_pid="$1"
+    [ -r "/proc/$_wa_pid/stat" ] || return 1
+    awk -v sf="/proc/$_wa_pid/stat" '
+        FILENAME == sf {
+            n = split($0, a, ")")
+            rest = a[n]
+            sub(/^ /, "", rest)
+            split(rest, b, " ")
+            state = b[1]
+            start = b[20]
+            next
+        }
+        { up = $1 }
+        END {
+            if (state == "" || state == "Z" || start == "" || up == "") exit 1
+            age = int(up - start / 100)
+            if (age < 0) age = 0
+            printf "%d", age
+        }
+    ' "/proc/$_wa_pid/stat" /proc/uptime 2>/dev/null
+}
+
+# PID Waybar, которым уже безопасно слать SIGUSR2: ждём, пока каждому
+# существующему процессу исполнится >= 2 с (только что стартовавший Waybar
+# ещё не установил обработчик сигнала и падает от SIGUSR2). Если после
+# ожидания кто-то так и остался младше 2 с — не шлём ему сигнал (он и так
+# только что прочитал свежие файлы).
+waybar_ready_pids() {
+    _wr_wait=0
+    _wr_ready=""
+    while [ "$_wr_wait" -lt 20 ]; do
+        _wr_ready=""
+        _wr_young=0
+        for _wr_p in $(pidof waybar 2>/dev/null); do
+            _wr_age=$(waybar_proc_age "$_wr_p" 2>/dev/null)
+            [ -n "$_wr_age" ] || continue
+            if [ "$_wr_age" -lt 2 ]; then
+                _wr_young=1
+            else
+                _wr_ready="$_wr_ready $_wr_p"
+            fi
+        done
+        [ "$_wr_young" = "0" ] && break
+        sleep 0.2
+        _wr_wait=$((_wr_wait + 1))
+    done
+    printf '%s' "$_wr_ready"
+}
+
 reload_waybar() {
+    # WAYBAR_RESTARTED=1 только если панели пришлось перезапустить.
+    WAYBAR_RESTARTED=0
     [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
     pids=$(pidof waybar 2>/dev/null)
-    if [ -n "$pids" ]; then
-        # Каждый экземпляр запущен через dbus-run-session (свой сеансовый
-        # D-Bus), поэтому SIGUSR2 перезагружает CSS/JSON на месте, не роняя
-        # остальные панели. После перезагрузки arrange_widgets возвращает
-        # плавающим виджетам их координаты.
-        kill -USR2 $pids 2>/dev/null
-        sleep 0.6
-        count=$(pidof waybar 2>/dev/null | wc -w)
-        [ "$count" -ge 3 ] && return 0
-        # Если экземпляр всё же упал (например, запущен без своего D-Bus) —
-        # перезапускаем все три панели.
+    count=$(printf '%s\n' $pids | wc -w)
+    need_reload=0
+    if [ "${WAYBAR_CONFIG_CHANGED:-0}" = "1" ] || [ "${WAYBAR_FORCE_RELOAD:-0}" = "1" ]; then
+        need_reload=1
+    fi
+    if [ "$count" -lt 3 ]; then
+        # Панелей нет или одна потерялась — поднимаем/перезапускаем все три,
+        # сохранив позиции плавающих окон.
+        _rw_snap=$(floating_snapshot)
+        _rw_pre=$(workspace_rects_signature)
+        [ -n "$pids" ] && kill $pids 2>/dev/null && sleep 0.3
+        WAYBAR_RESTARTED=1
+        WAYBAR_LAYOUT_CHANGED=1
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/config" -s "$WAYBAR_DIR/style.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/bottom.json" -s "$WAYBAR_DIR/bottom.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/sidebar.json" -s "$WAYBAR_DIR/sidebar.css" >/dev/null 2>&1 &
+        sleep 0.5
+        wait_waybar_settled "$_rw_pre"
+        floating_restore "$_rw_snap"
+        return 0
+    fi
+    if [ "$need_reload" = "0" ]; then
+        # Только палитра: CSS уже переписан на месте, Waybar перечитывает
+        # стиль сам (reload_style_on_change) без пересоздания layer-surface.
+        return 0
+    fi
+    _rw_snap=$(floating_snapshot)
+    _rw_pre=$(workspace_rects_signature)
+    pids=$(waybar_ready_pids)
+    if [ -z "$pids" ]; then
+        WAYBAR_RESTARTED=1
+        WAYBAR_LAYOUT_CHANGED=1
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/config" -s "$WAYBAR_DIR/style.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/bottom.json" -s "$WAYBAR_DIR/bottom.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/sidebar.json" -s "$WAYBAR_DIR/sidebar.css" >/dev/null 2>&1 &
+        sleep 0.5
+        wait_waybar_settled "$_rw_pre"
+        floating_restore "$_rw_snap"
+        return 0
+    fi
+    kill -USR2 $pids 2>/dev/null
+    sleep 0.5
+    count=$(pidof waybar 2>/dev/null | wc -w)
+    if [ "$count" -lt 3 ]; then
         kill $(pidof waybar 2>/dev/null) 2>/dev/null
         sleep 0.4
+        WAYBAR_RESTARTED=1
+        WAYBAR_LAYOUT_CHANGED=1
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/config" -s "$WAYBAR_DIR/style.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/bottom.json" -s "$WAYBAR_DIR/bottom.css" >/dev/null 2>&1 &
+        setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/sidebar.json" -s "$WAYBAR_DIR/sidebar.css" >/dev/null 2>&1 &
+        sleep 0.5
     fi
-    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/config" -s "$WAYBAR_DIR/style.css" >/dev/null 2>&1 &
-    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/bottom.json" -s "$WAYBAR_DIR/bottom.css" >/dev/null 2>&1 &
-    setsid dbus-run-session -- waybar -c "$WAYBAR_DIR/sidebar.json" -s "$WAYBAR_DIR/sidebar.css" >/dev/null 2>&1 &
+    wait_waybar_settled "$_rw_pre"
+    floating_restore "$_rw_snap"
+    return 0
 }
 
 reload_sway() {
     [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
-    if command -v swaymsg >/dev/null 2>&1; then
+    command -v swaymsg >/dev/null 2>&1 || return 0
+    # Цвета рамок меняем runtime-командами client.*: swaymsg reload перечитывает
+    # конфиг, сбрасывает устройства ввода и вызывает arrange_root; при мигании
+    # layer-surface Waybar Sway сдвигает все плавающие окна.
+    _rs_cmd="client.focused $BORDER $BG_DEEP $TEXT_BRIGHT $ACCENT $BORDER; client.focused_inactive $PANEL $BG_DEEP $MUTED $PANEL $PANEL; client.unfocused $PANEL_ALT $BG_DEEP $MUTED $PANEL_ALT $PANEL_ALT; client.urgent $URGENT $BG_DEEP $TEXT_BRIGHT $URGENT $URGENT"
+    if ! swaymsg "$_rs_cmd" >/dev/null 2>&1; then
         swaymsg reload >/dev/null 2>&1
     fi
+    return 0
 }
 
 reload_foot() {
     [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
     pids=$(pidof foot 2>/dev/null)
     [ -z "$pids" ] && return 0
-    if [ "$NIGHT" -ge 500 ]; then
+    # У foot два фиксированных слота (день/ночь), плавно их не смешать.
+    # Переключаем на границах phase (22:00 / 07:00), когда палитра UI уже
+    # полностью ночная/дневная — так скачок терминала не заметен.
+    if [ "$PHASE" = "night" ]; then
         kill -USR2 $pids 2>/dev/null
     else
         kill -USR1 $pids 2>/dev/null
     fi
+}
+
+# Переприменить настройки доступности (крупный шрифт/контраст/анимации)
+# после перегенерации /run/kos/foot/*.ini и /run/kos/waybar/*.css.
+# KOS_ACCESSIBILITY_RENDER=0 — чтобы kos-accessibility не вызывал
+# kos-daynight --render повторно (без рекурсии).
+apply_accessibility() {
+    [ -x /usr/bin/kos-accessibility ] || return 0
+    # NO_RELOAD=1: сигналы Waybar/foot шлём сами (и правильный слот foot —
+    # день/ночь), а при --render перезагрузку делает вызывающий.
+    _aa_before=$(waybar_css_signature)
+    KOS_ACCESSIBILITY_RENDER=0 KOS_ACCESSIBILITY_NO_RELOAD=1 \
+        KOS_RUN_DIR="$RUN_DIR" KOS_THEME_RUN="$RUN_DIR" \
+        /usr/bin/kos-accessibility apply >/dev/null 2>&1 || :
+    _aa_after=$(waybar_css_signature)
+    if [ -n "$_aa_after" ] && [ "$_aa_before" != "$_aa_after" ]; then
+        # kos-accessibility перезаписывает CSS через mv — inotify может не
+        # увидеть CHANGES_DONE_HINT; переписываем файлы на месте и просим
+        # перезагрузить Waybar (размер полос мог измениться).
+        waybar_refresh_css_inplace
+        WAYBAR_FORCE_RELOAD=1
+        WAYBAR_LAYOUT_CHANGED=1
+    fi
+    return 0
 }
 
 # PID процесса foot в окне fetch (app_id=kos-fetch). Пусто, если окна нет.
@@ -970,6 +1367,13 @@ render_only() {
     write_sway_colors || return 1
     render_waybar || return 1
     render_foot || return 1
+    apply_accessibility
+    write_wallpaper_state || return 1
+    if [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
+        # kos-accessibility после --render сам шлёт SIGUSR2 Waybar; вернём
+        # плавающие окна на место, когда полосы снова настроятся.
+        schedule_floating_restore
+    fi
     return 0
 }
 
@@ -980,12 +1384,17 @@ apply_all() {
     write_sway_colors || return 1
     render_waybar || return 1
     render_foot || return 1
+    apply_accessibility
+    write_wallpaper_state
+    ensure_wallpaper_daemon
     set_wallpaper
     reload_waybar
     reload_sway
     reload_foot
     restart_fetch
-    arrange_widgets
+    if [ "$WAYBAR_RESTARTED" = "1" ] || [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
+        arrange_widgets
+    fi
     printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null || :
     log_apply
     return 0
@@ -1008,33 +1417,48 @@ run_daemon() {
     LAST_CONF_STAMP=""
     last_sig=""
     last_wall=""
+    last_fetch=""
     first=1
     while :; do
         maybe_load_config
         compute_all
+        write_wallpaper_state
+        ensure_wallpaper_daemon
+        fetch_sig="$mode|$timezone|$hour_override|$PHASE|$day_bg$day_panel$day_border$day_accent$day_text$day_muted|$night_bg$night_panel$night_border$night_accent$night_text$night_muted|$sun_morning$sun_evening$moon"
         if [ -f "$SIGFILE" ]; then
             applied_sig=$(cat "$SIGFILE" 2>/dev/null)
             [ "$applied_sig" = "$SIG" ] && last_sig=$SIG
         fi
         if [ "$SIG" != "$last_sig" ]; then
             if write_theme_env && write_sway_colors && render_waybar && render_foot; then
+                apply_accessibility
                 # На первом проходе Sway ещё выполняет exec из своего конфига:
                 # swaymsg reload заставил бы его пропустить waybar/foot/wbg.
                 if [ "$first" = "0" ]; then
+                    WAYBAR_RESTARTED=0
                     reload_waybar
                     reload_sway
                     reload_foot
-                    restart_fetch
-                    arrange_widgets
+                    # Окно kos-fetch не умеет перечитывать тему на лету:
+                    # перезапускаем его только на смене фазы/режима/цветов
+                    # конфига, а не на каждом шаге плавной палитры.
+                    if [ "$fetch_sig" != "$last_fetch" ]; then
+                        restart_fetch
+                    fi
+                    if [ "$WAYBAR_RESTARTED" = "1" ] || [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
+                        arrange_widgets
+                    fi
                 fi
                 last_sig=$SIG
                 printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null
                 log_apply
             fi
-        elif [ "$WALLPAPER" != "$last_wall" ]; then
-            # Сменился только час (обои) — палитра та же, перезагрузка не нужна.
+        else
+            # Hex-цвета не изменились (или сдвинулся только NIGHT) —
+            # обновляем theme.env, чтобы KOS_NIGHT не отставал.
             write_theme_env
         fi
+        last_fetch=$fetch_sig
         if [ "$WALLPAPER" != "$last_wall" ]; then
             set_wallpaper
             last_wall=$WALLPAPER

@@ -4,6 +4,31 @@ kOS устроен так, чтобы его можно было менять б
 это обычные текстовые файлы и скрипты с понятными названиями. Ниже — что где
 лежит и как это поменять.
 
+## Первый запуск
+
+При первом входе в графическую сессию Sway через 4 секунды запускает
+`/usr/bin/kos-welcome --if-needed`: если флага «больше не показывать» ещё
+нет, открывается окно приветствия `kos-welcome` (TUI в плавающем окне foot
+1084x648, `app_id kos-welcome`). В меню:
+
+- язык интерфейса (русский/английский) — `kos-lang`;
+- время и часовой пояс — `kos-daynight timezone`;
+- доступность: крупный шрифт, высокий контраст, уменьшение анимаций,
+  проверка озвучки — `kos-accessibility`;
+- блокировка экрана: задать/сменить/удалить пароль и заблокировать сейчас —
+  `kos-screenlock`;
+- тема «день/ночь», праздничный режим, салют 1 января, магазин,
+  обновления, бэкапы, безопасность, настройки и документация.
+
+Флаг `/persist/kos-welcome.done` ставит `kos-welcome --dismiss` (пункт
+«Больше не показывать при входе»); без смонтированного `/persist` флаг
+живёт до перезагрузки в `/run/kos/kos-welcome.done`. Снять флаг —
+`kos-welcome --reset`, открыть приветствие вручную — `kos-welcome` (или
+ярлык «Знакомство»), сводка — `kos-welcome --status`. Автозапуск подключён
+в `rootfs-gfx/etc/kos/sway/config` строкой
+`exec --no-startup-id sh -c 'sleep 4; /usr/bin/kos-welcome --if-needed'`.
+Подписи — из `/usr/share/kos/i18n/welcome.tsv`.
+
 ## Тема и цвета
 
 Вся палитра системы живёт в одном файле:
@@ -31,34 +56,72 @@ kos daynight reset                  # вернуть значения по ум�
 
 Днём система тёплая, кофейная; вечером солнце опускается к горизонту и
 палитра плавно уходит в холодную; ночью — лунные пастельно-голубые тона с
-тёплым акцентом. Обои для каждого часа лежат в
-`/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png`. Фон, волны и
-виньетка обоев плавные, а солнце, луна и свечение вокруг них — пиксельные,
-в стиле пиксельной версии.
+тёплым акцентом. Переходы растянуты, чтобы смена не была резкой: закат
+идёт с 16:00 до 22:00, рассвет — с 04:30 до 07:00. Обои для каждого часа
+лежат в `/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png` (24
+статичных кадра — запасной фон для `wbg` и превью), а плавную анимацию
+рисует `kos-wallpaperd` (см. «Обои и день/ночь»). Фон, волны и виньетка
+обоев плавные, а солнце, луна и свечение вокруг них — пиксельные, в стиле
+пиксельной версии.
 
-## Обои, панели и шрифт
+## Обои и день/ночь
+
+- `kos-daynight` (демон из Sway) раз в 20 секунд считает фазу по местному
+  времени и плавно интерполирует палитру между дневной и ночной. Он пишет
+  `/run/kos/theme.env`, цвета Sway `/run/kos/sway-colors.conf`, CSS Waybar
+  `/run/kos/waybar/`, конфиги foot `/run/kos/foot/` и
+  `/run/kos/wallpaper.state`; Waybar, Sway и foot перезагружаются только
+  когда реально изменился хотя бы один hex-цвет.
+- `kos-wallpaperd` — демон анимированных обоев: рисует на Wayland
+  layer-shell (слой bottom) с частотой 2 кадра в секунду (интервал 0.5 с)
+  поверх статичной подложки `wbg`. Небо — линейный crossfade
+  `anim/day.png` → `anim/night.png` по той же кривой, что у темы; солнце
+  медленно опускается и в той же точке превращается в луну (утром
+  обратно); 16 фаз бликов `anim/shimmer-00.png` … `shimmer-15.png`
+  замыкаются в бесшовный цикл 60 секунд. Состояние — в
+  `/run/kos/wallpaper.state` (его пишет `kos-daynight`), pid —
+  `/run/kos/kos-wallpaperd.pid`, лог — `/run/kos/kos-wallpaperd.log`.
+- 24 статичных кадра `/etc/kos/wallpapers/wallpaper-00.png` …
+  `wallpaper-23.png` и дневной `wallpaper.png` остаются запасным фоном для
+  `wbg` и для превью. Если нет python3, libcairo, libwayland-client или
+  layer-shell, `kos-wallpaperd` выходит, а `wbg` показывает статичный кадр.
+  При `reduce_motion=on` (`kos-accessibility reduce-motion on`) анимация
+  замирает на статичном кадре.
+- Праздничные обои `kos-newyear-*.png` статичны: `kos-daynight` пишет
+  `anim=0` в `/run/kos/wallpaper.state`, поэтому `kos-wallpaperd` показывает
+  их без анимации.
+- Команды: `kos-wallpaperd --status`, `--stop`, `--selftest`, `--once`,
+  `--dump FILE [--hour 0..23]`; `kos daynight ...` — режим, часовой пояс и
+  цвета (см. «Тема и цвета»).
+
+## Пересборка обоев, панелей и шрифта
 
 Графический слой — тёплое кофейное оформление: плавные обои с пиксельными
 солнцем, луной и свечением, панели Waybar со шрифтом CaskaydiaCove NF
 (Nerd Font) и виджеты в окнах foot.
 
-### Обои
+### Генератор обоев
 
-`build/gen_wallpaper.py` делает 24 кадра 1920x1080 (по одному на каждый час)
-и дневной запасной `wallpaper.png` (кадр на 12:00). Фон — плавный
-вертикальный градиент, в нижней трети тонкие контурные волны, утром и днём
-над ними поднимается пиксельное солнце с пиксельным свечением, вечером оно
-опускается к горизонту, ночью появляется пиксельная луна; по краям виньетка.
-Пиксельные светило и свечение — деталь в стиле пиксельной версии, без
-размытия; остальной кадр остаётся плавным. В системе кадры лежат в
-`/etc/kos/wallpapers/wallpaper-00.png` … `wallpaper-23.png` и
+`build/gen_wallpaper.py` делает 24 статичных кадра 1920x1080 (по одному на
+каждый час), дневной запасной `wallpaper.png` (кадр на 12:00) и ассеты
+анимации в `/etc/kos/wallpapers/anim/`: `day.png` и `night.png` (чистый день
+и чистая ночь без светила для crossfade), `shimmer-00.png` …
+`shimmer-15.png` (блики на гребнях волн, цикл 60 секунд) и `anim.json`
+(кривые `night`, `lum_y`, `sun_a`, `moon_a` с шагом 5 минут). Фон —
+плавный вертикальный градиент, в нижней трети тонкие контурные волны, утром
+и днём над ними поднимается пиксельное солнце с пиксельным свечением,
+вечером оно опускается к горизонту и в той же точке превращается в
+пиксельную луну; по краям виньетка. Пиксельные светило и свечение — деталь
+в стиле пиксельной версии, без размытия; остальной кадр остаётся плавным. В
+системе кадры лежат в `/etc/kos/wallpapers/wallpaper-00.png` …
+`wallpaper-23.png`, анимация — в `/etc/kos/wallpapers/anim/`,
 `/etc/kos/wallpaper.png` (в репозитории — `rootfs-gfx/etc/kos/wallpapers/`).
 Новогодние обои `kos-newyear-day.png` и `kos-newyear-night.png` (с ёлкой и
 редким снегом) рисует `build/gen_newyear.py`; они включаются режимом
 `kos-festive on` (см. [newyear.md](newyear.md)).
 
 ```
-python build/gen_wallpaper.py                 # все 24 кадра + wallpaper.png
+python build/gen_wallpaper.py                 # 24 кадра + анимация + wallpaper.png
 python build/gen_wallpaper.py --hour 19       # только один кадр
 python build/gen_wallpaper.py --hour 19 --out build/out/test-19.png
 python build/gen_wallpaper.py --config rootfs-gfx/etc/kos/theme.conf
@@ -66,9 +129,9 @@ python build/gen_wallpaper.py --config rootfs-gfx/etc/kos/theme.conf
 
 Цвета неба, волн, солнца и луны берутся из `theme.conf` (по умолчанию
 `rootfs-gfx/etc/kos/theme.conf`; другой файл можно указать через
-`--config`), поэтому кадры можно пересобрать под свою палитру. Уже готовые
-обои от `kos daynight set ...` не перекрашиваются — для новых цветов нужно
-пересобрать кадры генератором.
+`--config`), поэтому кадры и ассеты анимации можно пересобрать под свою
+палитру. Уже готовые кадры и `anim/` от `kos daynight set ...` не
+перекрашиваются — для новых цветов нужно пересобрать их генератором.
 
 ### Панели Waybar
 
@@ -76,12 +139,14 @@ python build/gen_wallpaper.py --config rootfs-gfx/etc/kos/theme.conf
 в `rootfs-gfx/etc/kos/templates/waybar/`:
 
 - `config` и `style.css` — верхняя панель (высота 32 px): `kOS`, кнопка
-  терминала `>_`, IP-адрес, звук, часы и выход; в новогоднем режиме под
-  панелью появляется гирлянда (`@FESTIVE_GARLAND@` → `garland.png`);
-- `sidebar.json` и `sidebar.css` — левый сайдбар (ширина 150 px): Дом,
+  терминала `>_`, IP-адрес, звук, часы с текущей раскладкой (`… · RU/EN`) и
+  выход; в новогоднем режиме под панелью появляется гирлянда
+  (`@FESTIVE_GARLAND@` → `garland.png`);
+- `sidebar.json` и `sidebar.css` — левый сайдбар (ширина 150 px), лаунчер
+  окон на текущем столе (`kos-sidebar`): Дом (возврат на `1:home`),
   Терминал, Файлы, Браузер, Настройки, Корзина, а также «Косынка» и Doom,
   когда включены пасхалки, и «Праздник» в новогоднем режиме
-  (`custom/festive-side`);
+  (`custom/festive-side`, первым модулем);
 - `bottom.json` и `bottom.css` — нижний док (высота 60 px): Терминал, Файлы,
   Браузер, Настройки, Выход и карточка «kOS · Всё ещё кипяток»; в
   новогоднем режиме первым идёт `custom/festive-dock` (звёздочка).
@@ -137,17 +202,28 @@ python build/gen_ui_assets.py
 ## Горячие клавиши и рабочие столы
 
 Всё в `rootfs-gfx/etc/kos/sway/config` и `rootfs-gfx/etc/kos/sway/lock.conf`.
-Основная клавиша — `Super` (Win/Cmd):
+Основная клавиша — `Super` (Win/Cmd).
+
+Окна Sway 1.12 рисуют серверные шапки (titlebar): окно тащится за шапку и
+`Super+ЛКМ` из любой точки (`floating_modifier` + `tiling_drag`), `Super+ПКМ`
+меняет размер. `kos-window daemon` рисует в правом краю шапки активного окна
+кнопки свернуть/развернуть/закрыть и трей свёрнутых окон (чипы над доком,
+клик возвращает окно). `Super+Z` возвращает последнее свёрнутое окно,
+`Super+Shift+Z` сворачивает активное в scratchpad.
 
 - `Super+Return` — терминал, `Super+B` — браузер, `Super+E` — файлы
   (`kos-files-gui`), `Super+M` — музыка, `Super+S` — монитор, `Super+G` —
   игры;
-- `Super+Space` — меню разделов (`e`/`Tab` — вторая страница, `1`..`9`,
+- `Super+Space` — переключить раскладку EN/RU (`kos-layout-toggle`; Caps Lock
+  тоже переключает, см. «Раскладка и язык»);
+- `Super+Shift+M` — меню разделов (`e`/`Tab` — вторая страница, `1`..`9`,
   `0` — выход/назад, `q` — закрыть), `Super+Q` — закрыть окно,
   `Super+D` — вернуться на рабочий стол (`1:home`);
+- `Super+Z` — вернуть следующее свёрнутое окно (`kos-window restore-next`),
+  `Super+Shift+Z` — свернуть активное окно (`kos-window minimize`);
 - `Super+F` — полноэкранный режим, `Super+Shift+Q` — выйти из графического
-  рабочего стола (подтверждение `swaynag`), `Super+Shift+Space` — плавающее
-  окно;
+  рабочего стола (подтверждение `swaynag`), `Super+Shift+Space` — переключить
+  плавающее окно (`floating toggle`);
 - `Super+1..7` — рабочие столы, `Super+Shift+1..7` — перенести окно;
 - `Super+Tab` / `Alt+Tab` — следующее окно, `Super+Shift+Tab` /
   `Alt+Shift+Tab` — предыдущее;
@@ -158,10 +234,12 @@ python build/gen_ui_assets.py
   (вкладки / стопка / обычная);
 - `Super+Ctrl+T` — закрепить окно поверх всех, `Super+R` / `Super+Shift+C` —
   перечитать настройки Sway, `Super+Shift+I` — отладочное дерево окон;
-- `Super+ЛКМ` — перетащить окно, `Super+ПКМ` — изменить размер;
-- `Super+L` — заблокировать экран (swaylock, пароль из `kos-screenlock set-password`);
-  старая привязка `Super+L` (фокус вправо) переопределена в `lock.conf`,
-  поэтому фокус вправо — `Super+Right` или `Super+H/J/K/→`;
+- `Super+ЛКМ` — перетащить окно (в том числе тайловое; окно также тащится за
+  шапку), `Super+ПКМ` — изменить размер;
+- `Super+L` — заблокировать экран (swaylock + PAM, пароль из
+  `kos-screenlock set-password`); старая привязка `Super+L` (фокус вправо)
+  переопределена в `lock.conf`, поэтому фокус вправо — `Super+Right` или
+  `Super+H/J/K/→`;
 - `Super+F1` — шпаргалка по горячим клавишам (`kos-keys`, переведена на ru/en);
 - `Super+Shift+P` — меню питания (`kos-power`: блокировка, выход, перезагрузка, выключение);
 - `XF86AudioRaiseVolume` / `XF86AudioLowerVolume` / `XF86AudioMute` — громкость
@@ -198,7 +276,24 @@ bindsym $mod+x exec /usr/bin/моя-программа
 `rust/kos-newyear-art/`, генератор — `build/gen_newyear.py`. Подробности — в
 [docs/newyear.md](newyear.md).
 
-## Язык интерфейса
+## Раскладка и язык
+
+### Раскладка клавиатуры
+
+- В Sway включены раскладки `us,ru` (`input type:keyboard xkb_layout us,ru`
+  в `/etc/kos/sway/config`). `Super+Space` (`kos-layout-toggle`) и Caps Lock
+  (`xkb_options grp:caps_toggle`) переключают EN/RU.
+- В часах верхней панели (`kos-clock`) показывается текущая раскладка:
+  «Вт, 6 мая 16:42 · RU». `kos-layout-watch` следит за сменой раскладки
+  через Sway IPC (в том числе по Caps Lock) и посылает Waybar
+  `SIGRTMIN+8`, поэтому подпись обновляется сразу.
+- Настройки — `/etc/kos/layout.conf`: `layouts=us,ru`, `labels=EN,RU`,
+  `waybar_signal=8`, `state_file=layout`. Запасной state-файл —
+  `/run/kos/layout` (его пишут `kos-layout-toggle` и `kos-layout-watch`).
+- Команды: `kos-layout-toggle` (переключить раскладку), `kos-layout-get`
+  (`--index`, `--count`, `--name`, `--code`, по умолчанию — подпись EN/RU).
+
+### Язык интерфейса
 
 - `kos-lang get | set ru|en | toggle | list | conf` — текущий язык и
   переключение. По умолчанию `ru`; язык хранится в `/persist/kos-lang.conf`
@@ -224,21 +319,41 @@ printf '%s\n' "$(t title_menu)"
 
 ## Меню, сайдбар и док
 
-- `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Space`: плавающее окно foot
+- `rootfs-gfx/usr/bin/kos-menu` — меню по `Super+Shift+M`: плавающее окно foot
   (`app_id kos-menu`), иконки Nerd Font, пункты `1`..`9`, `0` — выход
   (на второй странице — «Назад»), `e`/`Tab` — вторая страница, `q` —
   закрыть. Второе меню открывает магазин, безопасность, анонимность,
   пентест, обновления, заметки, калькулятор, приветствие и бэкапы. Подписи
   берутся из `/usr/share/kos/i18n/menu.tsv` (`kos-lang`). Открывает и
-  закрывает меню `kos-menu-toggle`.
+  закрывает меню `kos-menu-toggle`. `Super+Space` меню больше не открывает —
+  это переключение раскладки.
 - `rootfs-gfx/etc/kos/templates/waybar/sidebar.json` и `sidebar.css` — левый
-  сайдбар (Дом, Терминал, Файлы, Браузер, Настройки, Корзина; «Косынка» и
-  Doom появляются, когда включены пасхалки; «Праздник» — в новогоднем
-  режиме, модуль `custom/festive-side`). Он всегда на экране и не
-  закрепляется.
+  сайдбар (ширина 150 px) — лаунчер окон на текущем рабочем столе, а не
+  переключатель воркспейсов: Дом (возврат на `1:home`), Терминал, Файлы,
+  Браузер, Настройки, Корзина; «Косынка» и Doom появляются, когда включены
+  пасхалки; «Праздник» — в новогоднем режиме, модуль `custom/festive-side`
+  (первым). Клики вызывают `kos-sidebar term|files|web|settings|solitaire|
+  trash|doom` (и `swaymsg workspace "1:home"` для Дома): если окно
+  приложения уже открыто на другом столе, оно переносится на текущий,
+  свёрнутое — возвращается из scratchpad, иначе приложение запускается.
+  Сайдбар всегда на экране и не закрепляется.
+- `rootfs-gfx/usr/bin/kos-sidebar` — логика лаунчера: `home` возвращает на
+  `1:home` (или фокусирует `kos-dash`/`kos-desktop`, если уже там), `trash`
+  открывает `kos-files-gui --path /persist/.Trash` (или `/run/kos/.Trash`),
+  остальные команды поднимают/переносят/возвращают окно приложения либо
+  запускают его.
+- `rootfs-gfx/usr/bin/kos-window` — кнопки окон и трей свёрнутых: демон
+  `kos-window daemon` рисует на layer-shell в правом краю шапки активного
+  окна кнопки «свернуть» (`[—]`), «развернуть» (`[□]`) и «закрыть» (`[×]`),
+  а свёрнутые в scratchpad окна показывает чипами в трее над доком (клик —
+  вернуть). Команды: `restore-next`, `restore <id>`, `minimize [id]`,
+  `maximize [id]`, `close [id]`, `status`, `list`, `reload`, `ping`; сокет —
+  `/run/kos/kos-window.sock`, лог — `/run/kos/kos-window.log`, цвета — из
+  `/run/kos/theme.env`. Цвета и геометрия шапок — из `rootfs-gfx/etc/kos/sway/config`
+  (`titlebar_padding`, `titlebar_border_thickness`, `default_border normal`).
 - `rootfs-gfx/etc/kos/templates/waybar/config` и `style.css` — верхняя
-  панель (меню, терминал, IP, звук, часы, выход; в новогоднем режиме —
-  гирлянда под панелью).
+  панель (меню, терминал, IP, звук, часы с текущей раскладкой `… · RU/EN`,
+  выход; в новогоднем режиме — гирлянда под панелью).
 - `rootfs-gfx/etc/kos/templates/waybar/bottom.json` и `bottom.css` — нижний
   док и карточка «kOS · Всё ещё кипяток»; в новогоднем режиме первым идёт
   `custom/festive-dock` (звёздочка).
@@ -360,9 +475,21 @@ kos selftest
 фингерпринтинга, запрет Referer и очистка данных при выходе. Подробности и
 честные ограничения — в `kosb/README.md`.
 
-Профиль браузера постоянный: `/persist/kosb-profile` (права 700/600), без
-`/persist` — `/run/kos/kosb-profile`; загрузки — в `/persist/Downloads`
-(или `/run/kos/Downloads`). Политики Chromium лежат в
+Профиль браузера выбирается по файловой системе: Chromium создаёт в профиле
+симлинки `SingletonLock`/`SingletonSocket`, а на FAT32/exFAT они не работают
+(браузер падал с «Failed to create a ProcessSingleton»). Поэтому
+`kos-browser` проверяет поддержку симлинков (`ln -s`) и выбирает:
+`/persist/kosb-profile` (если `/persist` смонтирован и это не FAT32), иначе
+`/run/kos/kosb-profile` (основной путь на live-USB с FAT32), затем
+`/root/.config/kosb`, затем `/tmp/kosb-profile`. Права — `700`, `Preferences`
+— `600`; старый `/root/.config/kosb` при первом запуске переносится в
+выбранный профиль (best-effort). Загрузки — `/persist/Downloads` (для
+настоящего KOSDATA или ФС с симлинками) либо `/run/kos/Downloads`. Лог
+запуска и всех попыток — `/run/kos/browser.log` (fallback
+`/tmp/kos-browser.log`). Если запуск с полным набором приватных флагов не
+дал окна, скрипт автоматически пробует минимальный набор Wayland-флагов,
+X11 (при наличии `$DISPLAY`) и в последнюю очередь чистый профиль
+`/run/kos/kosb-profile`. Политики Chromium лежат в
 `rootfs-gfx/etc/chromium/policies/managed/kosb.json` (без входа в аккаунт и
 телеметрии, DuckDuckGo по умолчанию, каталог загрузок и т. д.), ассоциации
 браузера по умолчанию для `http`, `https`, `text/html` и PDF — в
@@ -406,16 +533,19 @@ kos selftest
 - **Восстановление** — `kos-recover`: `status`, `check`, `restore [архив]`,
   `reset-config`, `fix-persist`, `hints`; запускается и из второго меню
   («Спасение»).
-- **Приветствие** — `kos-welcome`: меню первого запуска со стрелками
-  `↑↓`/`Enter`/`q` (тема, время и часовой пояс, праздничный режим, салют
+- **Приветствие** — `kos-welcome`: окно первого запуска (автозапуск при
+  первом входе через `kos-welcome --if-needed`, флаг
+  `/persist/kos-welcome.done`) со стрелками `↑↓`/`Enter`/`q`: язык
+  интерфейса (ru/en), время и часовой пояс, доступность (крупный шрифт,
+  контраст, уменьшение анимаций, озвучка), блокировка экрана (пароль,
+  заблокировать сейчас), тема «день/ночь», праздничный режим, салют
   1 января, магазин, обновления, бэкапы, безопасность, настройки,
-  документация, язык интерфейса, «больше не показывать», выход); в
-  новогоднем режиме заголовок меняется на «С Новым годом.», а рядом
-  показывается спрайт ёлки `kos-newyear-art welcome`. Флаг «больше не
-  показывать» — `/persist/kos-welcome.done`, автозапуск —
-  `kos-welcome --if-needed`. Подписи — из `/usr/share/kos/i18n/welcome.tsv`.
+  документация, «больше не показывать», выход. В новогоднем режиме заголовок
+  меняется на «С Новым годом.», а рядом показывается спрайт ёлки
+  `kos-newyear-art welcome`. Команды: `--status`, `--dismiss`, `--reset`.
+  Подписи — из `/usr/share/kos/i18n/welcome.tsv`.
 
-## Пользователи, доступность и блокировка экрана
+## Пользователи и доступность
 
 - **Пользователи** — `kos-users`: `list`, `groups [имя]`, `add`, `del`,
   `passwd`, `lock`, `unlock`, `backup`, `restore`. Системные пользователи
@@ -426,16 +556,32 @@ kos selftest
   недоступна), `speak [текст]` через espeak/espeak-ng. Настройки —
   `/persist/kos-accessibility.conf` (по умолчанию всё выключено, значения
   в `/etc/kos/accessibility.conf`); крупный шрифт и контраст применяются к
-  конфигам foot в `/run/kos/foot`.
-- **Экран блокировки** — `kos-screenlock`: `lock` (swaylock, fallback —
-  TUI), `idle` (swayidle), `status`, `set-password`/`clear-password`
-  (делегирует `kos-lock`), `pam-auth`. `Super+L` и автозапуск `swayidle`
-  подключены в `/etc/kos/sway/lock.conf`. В новогоднем режиме вместо обоев
-  подставляется `/etc/kos/kos-newyear-lock.png` (1920×1080). Настройки —
-  `/etc/kos/screenlock.conf` и `/persist/kos-screenlock.conf`:
+  конфигам foot в `/run/kos/foot`, а `reduce-motion` останавливает анимацию
+  обоев `kos-wallpaperd`.
+
+## Экран блокировки
+
+- `kos-screenlock` — графический экран блокировки поверх TUI `kos-lock`:
+  `lock` (swaylock; без него, вне Wayland или при сбое — TUI `kos-lock`),
+  `idle` (swayidle), `status`, `set-password`/`clear-password` (делегируют
+  `kos-lock`), `has-password`, `pam-auth`.
+- `Super+L` и автозапуск `swayidle` подключены в `/etc/kos/sway/lock.conf`
+  (старая привязка `Super+L` — фокус вправо — переопределена, фокус вправо
+  остаётся на `Super+Right`). Пароль общий с `kos-lock` и хранится только
+  хэшем в `/persist/kos-lock.conf` (600); `swaylock` проверяет его через PAM
+  (`/etc/pam.d/swaylock` → `kos-screenlock pam-auth`), `/etc/shadow` не
+  трогается.
+- Если пароль не задан, `kos-screenlock lock` не запускает `swaylock`, а
+  печатает подсказку и показывает уведомление `notify-send` с командой
+  `kos-screenlock set-password` (пароль также задаётся в `kos-welcome`).
+  Если `swaylock` недоступен, PAM не настроен или `swaylock` упал —
+  запускается TUI-блокировка `kos-lock lock`.
+- Фон и цвета берутся из `/run/kos/theme.env`; в новогоднем режиме вместо
+  обоев подставляется `/etc/kos/kos-newyear-lock.png` (1920×1080).
+- Настройки — `/etc/kos/screenlock.conf` и `/persist/kos-screenlock.conf`:
   `idle_timeout=600` (0 — выключить автоблокировку), `login_lock=0`
-  (1 — блокировать при старте сессии). Подписи — из
-  `/usr/share/kos/i18n/lock.tsv`.
+  (1 — блокировать при старте сессии; также `KOS_LOGIN_LOCK=1`), `wallpaper`
+  (запасной фон). Подписи — из `/usr/share/kos/i18n/lock.tsv`.
 
 ## Установка на диск и независимая загрузка
 
@@ -489,7 +635,8 @@ alpha, версия берётся из `VERSION`): в `build/out` появят�
   загрузке и командой `kos security sysctl`;
 - `/etc/kos/anonymity/torrc` и `proxychains.conf` — шаблоны для `kos-anon`;
 - `/persist/kos-lock.conf` — хэш пароля блокировки (600, создаёт
-  `kos-lock set-password`, по умолчанию пароля нет);
+  `kos-lock set-password`, по умолчанию пароля нет; его же использует
+  `kos-screenlock`/swaylock через PAM);
 - `/persist/kos-vault.enc` (или `~/.kos-vault`) — зашифрованное хранилище
   `kos-vault`.
 

@@ -73,9 +73,26 @@ CUR_WS=$(swaymsg -t get_workspaces 2>/dev/null | awk '
 [ -z "$CUR_WS" ] && CUR_WS="1:home"
 CUR_WS_ESC=$(printf '%s' "$CUR_WS" | sed 's/\\/\\\\/g; s/"/\\"/g')
 
+# Высота серверной шапки Sway (titlebar). Окна с border normal рисуют её
+# внутри внешнего прямоугольника, поэтому для меню/игр/календаря сдвигаем
+# внешнюю рамку вверх и увеличиваем высоту на (TB_H - 1), чтобы содержимое
+# (TUI) осталось ровно там же и того же размера, как при border pixel 1.
+TB_H=$(swaymsg -t get_tree -r 2>/dev/null | jq -r '
+    [ .. | objects | select(has("deco_rect")) | .deco_rect.height // 0 ] |
+    map(select(. > 0)) | .[0] // 0
+' 2>/dev/null)
+case "$TB_H" in ''|*[!0-9]*) TB_H=0 ;; esac
+[ "$TB_H" -gt 0 ] || TB_H=23
+TB_UP=$((TB_H - 1))
+MENU_Y_ADJ=$((MENU_Y - TB_UP))
+MENU_H_ADJ=$((MENU_H + TB_UP))
+CAL_Y_ADJ=$((CAL_Y - TB_UP))
+CAL_H_ADJ=$((CAL_H + TB_UP))
+
 # Окно игры kOS Snake (800x600) — по центру экрана.
 SNAKE_X=$(( (W - 800) / 2 ))
-SNAKE_Y=$(( (H - 600) / 2 ))
+SNAKE_Y=$(( (H - 600) / 2 - TB_H ))
+[ "$SNAKE_Y" -lt 0 ] && SNAKE_Y=0
 
 CMD=""
 if [ "$CUR_WS" != "1:home" ]; then
@@ -91,13 +108,13 @@ CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "
 CMD="${CMD}[app_id=\"kos-fetch\"] resize set $FETCH_W $FETCH_H; "
 CMD="${CMD}[app_id=\"kos-sys\"] move absolute position $SYS_X $SYS_Y; "
 CMD="${CMD}[app_id=\"kos-sys\"] resize set $SYS_W $SYS_H; "
-CMD="${CMD}[app_id=\"kos-menu\"] move absolute position $MENU_X $MENU_Y; "
-CMD="${CMD}[app_id=\"kos-menu\"] resize set $MENU_W $MENU_H; "
-CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y; "
-CMD="${CMD}[app_id=\"kos-games\"] resize set $MENU_W $MENU_H; "
+CMD="${CMD}[app_id=\"kos-menu\"] move absolute position $MENU_X $MENU_Y_ADJ; "
+CMD="${CMD}[app_id=\"kos-menu\"] resize set $MENU_W $MENU_H_ADJ; "
+CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y_ADJ; "
+CMD="${CMD}[app_id=\"kos-games\"] resize set $MENU_W $MENU_H_ADJ; "
 CMD="${CMD}[app_id=\"kos-snake\"] move absolute position $SNAKE_X $SNAKE_Y; "
-CMD="${CMD}[app_id=\"kos-cal\"] move absolute position $CAL_X $CAL_Y; "
-CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H; "
+CMD="${CMD}[app_id=\"kos-cal\"] move absolute position $CAL_X $CAL_Y_ADJ; "
+CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H_ADJ; "
 CMD="${CMD}[app_id=\"kos-cal-pixel\"] move absolute position $CAL_X $CAL_Y; "
 CMD="${CMD}[app_id=\"kos-cal-pixel\"] resize set 420 380"
 if [ "$CUR_WS" != "1:home" ]; then

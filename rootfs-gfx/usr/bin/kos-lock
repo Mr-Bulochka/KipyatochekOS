@@ -1,6 +1,7 @@
 #!/bin/sh
 KOS_I18N_DOMAIN=lock
-[ -r /usr/bin/kos-lang-env ] && . /usr/bin/kos-lang-env
+KOS_LANG_ENV="${KOS_LANG_ENV:-/usr/bin/kos-lang-env}"
+[ -r "$KOS_LANG_ENV" ] && . "$KOS_LANG_ENV"
 # ==============================================================================
 # kOS — блокировка экрана/консоли паролем
 # ==============================================================================
@@ -23,7 +24,8 @@ KOS_I18N_DOMAIN=lock
 # откроется в полноэкранном foot.
 # ==============================================================================
 
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+PATH="${KOS_PATH:-/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin}"
+export PATH
 umask 077
 
 tty_restore() {

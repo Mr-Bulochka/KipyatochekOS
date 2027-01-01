@@ -1,0 +1,121 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — переключение раскладки клавиатуры (Super+Space; Caps Lock — xkb).
+# ==============================================================================
+# Переключает активную раскладку во всех клавиатурах Sway (xkb_layout us,ru),
+# обновляет state-файл /run/kos/layout и посылает Waybar сигнал для
+# мгновенного обновления индикатора в custom/clock (см. /etc/kos/layout.conf).
+#
+# Ошибки пишутся в /run/kos/layout.log (KOS_LAYOUT_LOG) и в stderr.
+# ==============================================================================
+
+_kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_kos_layout_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_kos_layout_lib" ]; then
+    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _kos_layout_lib=/usr/bin/kos-layout-lib
+    fi
+fi
+if [ -z "$_kos_layout_lib" ] || [ ! -r "$_kos_layout_lib" ]; then
+    echo "kos-layout-toggle: не найден kos-layout-lib" >&2
+    exit 1
+fi
+. "$_kos_layout_lib"
+kl_load_conf
+
+case "${1:-}" in
+    -h|--help|help)
+        echo "kos-layout-toggle — переключить раскладку клавиатуры (Sway)"
+        echo "  kos-layout-toggle"
+        exit 0
+        ;;
+    '') ;;
+    *)
+        echo "kos-layout-toggle: неизвестный аргумент '$1'" >&2
+        exit 2
+        ;;
+esac
+
+if ! kl_swaymsg_bin >/dev/null 2>&1; then
+    kl_log "swaymsg не найден"
+    echo "kos-layout-toggle: swaymsg не найден" >&2
+    exit 1
+fi
+
+_q=$(kl_query_sway) || {
+    kl_log "не удалось прочитать раскладки через swaymsg -t get_inputs"
+    echo "kos-layout-toggle: Sway недоступен (swaymsg -t get_inputs)" >&2
+    exit 1
+}
+_idx=${_q%%|*}
+_rest=${_q#*|}
+_cnt=${_rest%%|*}
+_name=${_rest#*|}
+
+case "$_idx" in ''|*[!0-9]*) _idx="" ;; esac
+case "$_cnt" in ''|*[!0-9]*) _cnt="" ;; esac
+
+_target="next"
+if [ -n "$_idx" ] && [ -n "$_cnt" ] && [ "$_cnt" -ge 2 ]; then
+    _target=$(( (_idx + 1) % _cnt ))
+fi
+_before="$_idx|$_name"
+
+_out=$(kl_sway_cmd input type:keyboard xkb_switch_layout "$_target" 2>&1)
+_rc=$?
+if [ "$_rc" -ne 0 ]; then
+    kl_log "swaymsg xkb_switch_layout $_target: rc=$_rc ${_out:-без вывода}"
+    if [ "$_target" != "next" ]; then
+        _out=$(kl_sway_cmd input type:keyboard xkb_switch_layout next 2>&1)
+        _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            kl_log "swaymsg xkb_switch_layout next: rc=$_rc ${_out:-без вывода}"
+            echo "kos-layout-toggle: не удалось переключить раскладку" >&2
+            exit 1
+        fi
+    else
+        echo "kos-layout-toggle: не удалось переключить раскладку" >&2
+        exit 1
+    fi
+fi
+
+_after_q=$(kl_query_sway 2>/dev/null) || _after_q=""
+_aidx=""
+_aname=""
+if [ -n "$_after_q" ]; then
+    _aidx=${_after_q%%|*}
+    _arest=${_after_q#*|}
+    _aname=${_arest#*|}
+fi
+
+# Если явный индекс не сменил раскладку (особенность Sway), пробуем next.
+if [ -n "$_after_q" ] && [ "$_aidx|$_aname" = "$_before" ] && [ -n "$_cnt" ] && [ "$_cnt" -ge 2 ] && [ "$_target" != "next" ]; then
+    _out=$(kl_sway_cmd input type:keyboard xkb_switch_layout next 2>&1)
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        kl_log "swaymsg xkb_switch_layout next (повтор): rc=$_rc ${_out:-без вывода}"
+    fi
+    _after_q=$(kl_query_sway 2>/dev/null) || _after_q=""
+    if [ -n "$_after_q" ]; then
+        _aidx=${_after_q%%|*}
+        _arest=${_after_q#*|}
+        _aname=${_arest#*|}
+    fi
+fi
+
+if [ -n "$_after_q" ] && [ "$_aidx|$_aname" = "$_before" ] && [ -n "$_cnt" ] && [ "$_cnt" -ge 2 ]; then
+    kl_log "раскладка не изменилась после xkb_switch_layout (index=$_idx count=$_cnt)"
+    echo "kos-layout-toggle: раскладка не изменилась" >&2
+    exit 1
+fi
+
+if [ -n "$_after_q" ]; then
+    if _lbl=$(kl_label_from_query "$_after_q") && [ -n "$_lbl" ]; then
+        kl_write_state "$_lbl"
+    fi
+fi
+
+kl_poke_waybar
+exit 0

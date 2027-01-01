@@ -139,7 +139,7 @@ while :; do
             5) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-update >/dev/null 2>&1 & ;;
             6) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-notes >/dev/null 2>&1 & ;;
             7) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-calc >/dev/null 2>&1 & ;;
-            8) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-welcome >/dev/null 2>&1 & ;;
+            8) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -a kos-welcome -e /usr/bin/kos-welcome >/dev/null 2>&1 & ;;
             9) swaymsg workspace "6:sys" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-backup >/dev/null 2>&1 & ;;
             0|e|E|Tab) page=1 ;;
             ""|q) exit 0 ;;

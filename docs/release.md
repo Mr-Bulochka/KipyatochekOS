@@ -20,7 +20,13 @@
 `kos-lang-env`, словари `/usr/share/kos/i18n/*.tsv`), утилиты
 `kos-store`, `kos-update`, `kos-backup`, `kos-recover`, `kos-welcome`,
 `kos-files-gui`, `kos-installer-gui`, `kos-screenlock`, `kos-users`,
-`kos-accessibility`, а также лицензии (`LICENSE`, `THIRD_PARTY_NOTICES.md`,
+`kos-accessibility`, окна с кнопками и треем (`kos-window`), сайдбар-лаунчер
+(`kos-sidebar`), раскладка EN/RU с индикатором в часах (`kos-layout-toggle`,
+`kos-layout-watch`, `kos-layout-get`, `/etc/kos/layout.conf`), плавные
+анимированные обои (`kos-wallpaperd`, ассеты `/etc/kos/wallpapers/anim/`),
+автозапуск приветствия при первом входе (`kos-welcome --if-needed`) и
+исправленный запуск браузера на FAT32 (`/run/kos/kosb-profile`,
+`/run/kos/browser.log`), а также лицензии (`LICENSE`, `THIRD_PARTY_NOTICES.md`,
 `SOURCE_OFFER.md`, `licenses/` в `/usr/share/doc/kos/`). Ядро на Rust
 (`kernel/`) в образ не входит и собирается отдельно (`kernel/build.ps1`,
 версия `0.11`, milestone 11).
@@ -252,6 +258,10 @@ python build\mkrelease.py check docs\release.md
 - Проверить новогодний режим и языки: `kos-festive status`,
   `kos-festive on`/`off`, `kos-festive-auto --check`, `kos-lang get`,
   `kos-lang set en`/`ru`; в `kOS-newyear.iso` режим должен быть включён сразу.
+- Проверить новые возможности: `kos-layout-get`, переключение `Super+Space` и
+  Caps Lock, `kos-wallpaperd --status`, `kos-window status`, `kos-sidebar`,
+  `kos-welcome --status`, `kos-screenlock status` и запуск `kos-browser` с
+  логом `/run/kos/browser.log` (в том числе на live-USB с FAT32 `/persist`).
 - Проверить контрольные суммы: `python build\mkrelease.py verify --dir build\out`.
 - Подписать и проверить подписи: `python build\sign-release.py` и
   `python build\sign-release.py --verify-only`.

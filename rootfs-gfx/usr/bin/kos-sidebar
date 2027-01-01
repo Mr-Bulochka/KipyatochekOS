@@ -1,0 +1,184 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — левый сайдбар: открыть/поднять окно на текущем рабочем столе
+# ==============================================================================
+# Не переключает рабочие столы: если окно уже открыто на другом столе —
+# переносит его на текущий, если свёрнуто в scratchpad — возвращает, иначе
+# запускает приложение (Sway сам кладёт новое окно на текущий стол).
+#
+# Использование: kos-sidebar <home|term|files|web|settings|solitaire|trash|doom>
+# ==============================================================================
+
+PATH="${KOS_PATH:-/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin}"
+export PATH
+
+usage() {
+    cat <<'EOF'
+kos-sidebar — открыть окно kOS на текущем рабочем столе
+  kos-sidebar home|term|files|web|settings|solitaire|trash|doom
+EOF
+}
+
+action="${1:-}"
+case "$action" in
+    home|term|files|web|settings|solitaire|trash|doom) ;;
+    -h|--help|help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if ! command -v swaymsg >/dev/null 2>&1; then
+    exit 1
+fi
+if ! command -v jq >/dev/null 2>&1; then
+    exit 1
+fi
+
+current_ws() {
+    swaymsg -t get_workspaces -r 2>/dev/null | jq -r '
+        .[] | select(.focused == true) | .name
+    ' 2>/dev/null | head -n 1
+}
+
+if [ "$action" = "home" ]; then
+    cur=$(current_ws)
+    [ -n "$cur" ] || cur="1:home"
+    if [ "$cur" != "1:home" ]; then
+        swaymsg workspace "1:home" >/dev/null 2>&1
+        exit 0
+    fi
+    tree=$(swaymsg -t get_tree -r 2>/dev/null) || exit 1
+    id=$(printf '%s\n' "$tree" | jq -r '
+        [ .. | objects |
+          select(has("pid") and (.visible == true) and
+                 (.app_id == "kos-dash" or .app_id == "kos-desktop")) |
+          .id ] | .[0] // empty
+    ' 2>/dev/null)
+    if [ -n "$id" ]; then
+        swaymsg "[con_id=$id] focus" >/dev/null 2>&1
+    fi
+    exit 0
+fi
+
+case "$action" in
+    term)
+        apps='["kos-term"]'
+        launch='/usr/bin/kos-term'
+        ;;
+    files)
+        apps='["kos-files-gui","kos-files"]'
+        launch='/usr/bin/kos-files-gui'
+        ;;
+    trash)
+        apps='["kos-files-gui","kos-files"]'
+        trash_dir=""
+        if [ -d /persist/.Trash ]; then
+            trash_dir=/persist/.Trash
+        elif [ -d /run/kos/.Trash ]; then
+            trash_dir=/run/kos/.Trash
+        fi
+        if [ -n "$trash_dir" ]; then
+            launch="/usr/bin/kos-files-gui --path $trash_dir"
+        else
+            launch='/usr/bin/kos-files-gui'
+        fi
+        ;;
+    web)
+        apps='["chromium","kosb","kos-browser"]'
+        launch='/usr/bin/kos-browser'
+        ;;
+    settings)
+        apps='["kos-settings"]'
+        launch='/usr/bin/kos-settings'
+        ;;
+    solitaire)
+        apps='["kos-solitaire"]'
+        launch='/usr/bin/kos-solitaire'
+        ;;
+    doom)
+        apps='["doom"]'
+        launch='/usr/bin/kos-doom'
+        ;;
+esac
+
+launch_bin=${launch%% *}
+if [ ! -x "$launch_bin" ]; then
+    exit 1
+fi
+
+tree=$(swaymsg -t get_tree -r 2>/dev/null) || exit 1
+cur=$(current_ws)
+[ -n "$cur" ] || cur=""
+
+# Окна приложений на всех рабочих столах (включая неактивные): "con_id<TAB>workspace".
+# Свёрнутые в scratchpad сюда не попадают: они лежат под output "__i3", а
+# показанные scratchpad-окна отсекаются по visible=false + scratchpad_state.
+visible=$(printf '%s\n' "$tree" | jq -r --argjson apps "$apps" '
+    [ .nodes[]? | select(.type == "output" and (.name // "") != "__i3") |
+      .nodes[]? | select(.type == "workspace") |
+      .name as $ws |
+      [ (.nodes[]?, .floating_nodes[]?) | .. | objects |
+        select(has("pid") and (.app_id != null) and
+               ((.app_id as $a | $apps | index($a)) != null) and
+               ((.scratchpad_state // "none") == "none" or .visible == true)) |
+        "\(.id)\t\($ws)" ] | .[]?
+    ] | .[]' 2>/dev/null)
+
+if [ -n "$visible" ]; then
+    tab=$(printf '\t')
+    win_id=""
+    win_ws=""
+    fallback_id=""
+    fallback_ws=""
+    while IFS="$tab" read -r wid wws; do
+        [ -n "$wid" ] || continue
+        if [ "$wws" = "$cur" ]; then
+            win_id=$wid
+            win_ws=$wws
+            break
+        fi
+        if [ -z "$fallback_id" ]; then
+            fallback_id=$wid
+            fallback_ws=$wws
+        fi
+    done <<EOF
+$visible
+EOF
+    if [ -z "$win_id" ]; then
+        win_id=$fallback_id
+        win_ws=$fallback_ws
+    fi
+    if [ -n "$win_id" ]; then
+        if [ "$win_ws" = "$cur" ]; then
+            swaymsg "[con_id=$win_id] focus" >/dev/null 2>&1
+        else
+            swaymsg "[con_id=$win_id] move container to workspace current; [con_id=$win_id] focus" >/dev/null 2>&1
+        fi
+        exit 0
+    fi
+fi
+
+# Свёрнутое в scratchpad окно этого приложения — вернуть.
+hidden=$(printf '%s\n' "$tree" | jq -r --argjson apps "$apps" '
+    [ .. | objects |
+      select(has("pid") and (.visible == false) and
+             (.scratchpad_state != null) and (.scratchpad_state != "none") and
+             (.app_id != null) and
+             ((.app_id as $a | $apps | index($a)) != null)) |
+      .id ] | .[0] // empty' 2>/dev/null)
+if [ -n "$hidden" ]; then
+    if [ -x /usr/bin/kos-window ] && /usr/bin/kos-window restore "$hidden" >/dev/null 2>&1; then
+        exit 0
+    fi
+    swaymsg "[con_id=$hidden] scratchpad show; [con_id=$hidden] focus" >/dev/null 2>&1
+    exit 0
+fi
+
+# Запускаем на текущем рабочем столе, не переключая workspace.
+setsid /bin/sh -c "$launch" >/dev/null 2>&1 &
+exit 0

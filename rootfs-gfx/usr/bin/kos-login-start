@@ -13,7 +13,8 @@
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 
-if command -v kos-screenlock >/dev/null 2>&1; then
-    exec /usr/bin/kos-screenlock login-start
+SCREENLOCK_BIN="${KOS_SCREENLOCK_BIN:-/usr/bin/kos-screenlock}"
+if [ -x "$SCREENLOCK_BIN" ]; then
+    exec "$SCREENLOCK_BIN" login-start
 fi
 exit 0

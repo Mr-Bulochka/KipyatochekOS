@@ -1,0 +1,2485 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — кнопки окон (свернуть / развернуть / закрыть) и трей свёрнутых
+# ==============================================================================
+# Sway 1.12 рисует серверные titlebar (default_border normal) и сам умеет
+# тащить окно за шапку и за Super+ЛКМ. Кнопок в titlebar у Sway нет, поэтому
+# kos-window — небольшой Wayland-клиент (layer-shell поверх правого края
+# заголовка каждого окна) и демон с Unix-сокетом /run/kos/kos-window.sock.
+#
+# Кнопки:
+#   [—] свернуть в scratchpad (вернуть: чип в трее, Super+Z или сайдбар)
+#   [□] развернуть в рабочую область / вернуть прежний размер (toggle)
+#   [×] закрыть окно (kill + fallback SIGTERM/SIGKILL, если клиент завис)
+#
+# Команды:
+#   kos-window daemon
+#   kos-window restore-next | restore <id> | minimize [id] | maximize [id]
+#   kos-window close [id] | status | list | reload | ping
+#
+# Python-код лежит в heredoc, чтобы sh -n (тесты) проверял оболочку.
+# ==============================================================================
+
+if [ ! -x /usr/bin/python3 ]; then
+    echo "kos-window: не найден /usr/bin/python3" >&2
+    exit 1
+fi
+
+exec /usr/bin/python3 - "$@" <<'KOS_WINDOW_PY'
+import ctypes
+import errno
+import json
+import mmap
+import os
+import re
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+import traceback
+from ctypes import (CDLL, CFUNCTYPE, POINTER, Structure, byref, c_char_p,
+                    c_int, c_int32, c_uint32, c_void_p, cast)
+
+RUN_DIR = os.environ.get("KOS_RUN_DIR", "/run/kos")
+SOCKET_PATH = os.environ.get("KOS_WINDOW_SOCK", os.path.join(RUN_DIR, "kos-window.sock"))
+LOG_FILE = os.environ.get("KOS_WINDOW_LOG", os.path.join(RUN_DIR, "kos-window.log"))
+THEME_ENV = os.environ.get("KOS_THEME_ENV", os.path.join(RUN_DIR, "theme.env"))
+PID_FILE = os.path.join(RUN_DIR, "kos-window.pid")
+
+BTN_W_DEFAULT = 24
+OVERLAY_NS = b"kos-decor"
+TRAY_W = 34
+TRAY_H = 26
+TRAY_LEFT = 160
+TRAY_BOTTOM = 84
+TRAY_STEP_X = 38
+TRAY_STEP_Y = 32
+TRAY_COLS = 8
+POLL_INTERVAL = 0.05
+
+FALLBACK_COLORS = {
+    "BG_DEEP": "#080503",
+    "BG": "#0d0906",
+    "PANEL": "#1a110b",
+    "PANEL_ALT": "#130d08",
+    "BORDER": "#3a2819",
+    "BORDER_HI": "#583f2a",
+    "ACCENT": "#e0a97a",
+    "ACCENT2": "#e7bc97",
+    "TEXT": "#eadccb",
+    "TEXT_BRIGHT": "#f1e8dd",
+    "MUTED": "#a6927e",
+    "DIM": "#615448",
+    "URGENT": "#d37e60",
+}
+
+
+def log(msg):
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg) + "\n")
+    except Exception:
+        pass
+
+
+def load_theme():
+    colors = dict(FALLBACK_COLORS)
+    try:
+        with open(THEME_ENV, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line.startswith("KOS_"):
+                    continue
+                key, sep, val = line.partition("=")
+                if not sep:
+                    continue
+                key = key[4:]
+                val = val.strip().strip('"').strip("'")
+                if re.match(r"^#[0-9a-fA-F]{6}$", val):
+                    colors[key] = val
+    except Exception:
+        pass
+    return colors
+
+
+def hex_argb(colors, key, alpha=255):
+    val = colors.get(key) or FALLBACK_COLORS.get(key) or "#000000"
+    val = val.lstrip("#")
+    try:
+        r = int(val[0:2], 16)
+        g = int(val[2:4], 16)
+        b = int(val[4:6], 16)
+    except Exception:
+        r = g = b = 0
+    return (alpha << 24) | (r << 16) | (g << 8) | b
+
+
+def fill_rect(buf, width, height, x, y, w, h, color):
+    x = int(x)
+    y = int(y)
+    w = int(w)
+    h = int(h)
+    if w <= 0 or h <= 0:
+        return
+    x0 = max(0, x)
+    y0 = max(0, y)
+    x1 = min(width, x + w)
+    y1 = min(height, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return
+    row = struct.pack("<I", color) * (x1 - x0)
+    for yy in range(y0, y1):
+        off = (yy * width + x0) * 4
+        buf[off:off + len(row)] = row
+
+
+def draw_win_icon(buf, width, height, kind, cx, cy, color):
+    if kind == 0:
+        fill_rect(buf, width, height, cx - 5, cy + 2, 10, 2, color)
+    elif kind == 1:
+        fill_rect(buf, width, height, cx - 4, cy - 4, 9, 2, color)
+        fill_rect(buf, width, height, cx - 4, cy + 3, 9, 2, color)
+        fill_rect(buf, width, height, cx - 4, cy - 2, 2, 6, color)
+        fill_rect(buf, width, height, cx + 3, cy - 2, 2, 6, color)
+    else:
+        for i in range(8):
+            fill_rect(buf, width, height, cx - 4 + i, cy - 4 + i, 2, 2, color)
+            fill_rect(buf, width, height, cx + 3 - i, cy - 4 + i, 2, 2, color)
+
+
+def draw_app_icon(buf, width, height, app_id, cx, cy, color):
+    a = (app_id or "").lower()
+    if "term" in a or a in ("foot", "top") or "music" in a:
+        fill_rect(buf, width, height, cx - 6, cy - 5, 12, 2, color)
+        fill_rect(buf, width, height, cx - 6, cy + 4, 12, 2, color)
+        fill_rect(buf, width, height, cx - 6, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx + 4, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx - 4, cy - 2, 2, 2, color)
+        fill_rect(buf, width, height, cx - 2, cy, 2, 2, color)
+        fill_rect(buf, width, height, cx - 4, cy + 2, 2, 2, color)
+        fill_rect(buf, width, height, cx, cy + 2, 4, 2, color)
+    elif "files" in a:
+        fill_rect(buf, width, height, cx - 6, cy - 5, 5, 2, color)
+        fill_rect(buf, width, height, cx - 6, cy - 3, 12, 2, color)
+        fill_rect(buf, width, height, cx - 6, cy + 3, 12, 2, color)
+        fill_rect(buf, width, height, cx - 6, cy - 1, 2, 4, color)
+        fill_rect(buf, width, height, cx + 4, cy - 1, 2, 4, color)
+    elif "chrom" in a or "web" in a or "browser" in a or a == "kosb":
+        fill_rect(buf, width, height, cx - 5, cy - 5, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy + 4, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx + 4, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx - 1, cy - 4, 2, 9, color)
+        fill_rect(buf, width, height, cx - 4, cy - 1, 9, 2, color)
+    elif "settings" in a:
+        for yy, kx in ((-4, -2), (0, 2), (4, -4)):
+            fill_rect(buf, width, height, cx - 6, cy + yy, 12, 2, color)
+            fill_rect(buf, width, height, cx + kx, cy + yy - 1, 2, 4, color)
+    elif "menu" in a:
+        for yy in (-4, 0, 4):
+            fill_rect(buf, width, height, cx - 6, cy + yy, 12, 2, color)
+    elif "cal" in a:
+        fill_rect(buf, width, height, cx - 5, cy - 5, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy + 4, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx + 4, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx - 2, cy - 2, 2, 2, color)
+        fill_rect(buf, width, height, cx + 1, cy - 2, 2, 2, color)
+        fill_rect(buf, width, height, cx - 2, cy + 1, 2, 2, color)
+        fill_rect(buf, width, height, cx + 1, cy + 1, 2, 2, color)
+    elif ("game" in a or "doom" in a or "solitaire" in a or "snake" in a or
+          "mines" in a or "2048" in a):
+        widths = [1, 3, 5, 7, 9, 11, 9, 7, 5, 3, 1]
+        for i, w in enumerate(widths):
+            fill_rect(buf, width, height, cx - w // 2, cy - 5 + i, w, 1, color)
+    elif "welcome" in a or "keys" in a or "power" in a:
+        fill_rect(buf, width, height, cx - 1, cy - 6, 2, 12, color)
+        fill_rect(buf, width, height, cx - 6, cy - 1, 12, 2, color)
+        fill_rect(buf, width, height, cx - 2, cy - 2, 4, 4, color)
+        fill_rect(buf, width, height, cx - 4, cy - 4, 2, 2, color)
+        fill_rect(buf, width, height, cx + 2, cy - 4, 2, 2, color)
+        fill_rect(buf, width, height, cx - 4, cy + 2, 2, 2, color)
+        fill_rect(buf, width, height, cx + 2, cy + 2, 2, 2, color)
+    else:
+        fill_rect(buf, width, height, cx - 5, cy - 5, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy + 4, 11, 2, color)
+        fill_rect(buf, width, height, cx - 5, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx + 4, cy - 3, 2, 6, color)
+        fill_rect(buf, width, height, cx - 5, cy - 2, 11, 2, color)
+
+
+# ------------------------------------------------------------------------------
+# Wayland protocol tables (wayland.xml + wlr-layer-shell-unstable-v1.xml)
+# ------------------------------------------------------------------------------
+SPECS = {
+    "wl_registry": (1,
+        [("bind", "usun", [None, None, None, None])],
+        [("global", "usu", [None, None, None]),
+         ("global_remove", "u", [None])]),
+    "wl_compositor": (7,
+        [("create_surface", "n", ["wl_surface"]),
+         ("create_region", "n", ["wl_region"]),
+         ("release", "7", [])],
+        []),
+    "wl_surface": (7,
+        [("destroy", "", []),
+         ("attach", "?oii", ["wl_buffer", None, None]),
+         ("damage", "iiii", [None, None, None, None]),
+         ("frame", "n", ["wl_callback"]),
+         ("set_opaque_region", "?o", ["wl_region"]),
+         ("set_input_region", "?o", ["wl_region"]),
+         ("commit", "", []),
+         ("set_buffer_transform", "2i", [None]),
+         ("set_buffer_scale", "3i", [None]),
+         ("damage_buffer", "4iiii", [None, None, None, None]),
+         ("offset", "5ii", [None, None]),
+         ("get_release", "7n", ["wl_callback"])],
+        [("enter", "o", ["wl_output"]),
+         ("leave", "o", ["wl_output"]),
+         ("preferred_buffer_scale", "6i", [None]),
+         ("preferred_buffer_transform", "6u", [None])]),
+    "wl_shm": (3,
+        [("create_pool", "nhi", ["wl_shm_pool", None, None]),
+         ("release", "2", [])],
+        [("format", "u", [None])]),
+    "wl_shm_pool": (3,
+        [("create_buffer", "niiiiu", ["wl_buffer", None, None, None, None, None]),
+         ("destroy", "", []),
+         ("resize", "i", [None])],
+        []),
+    "wl_buffer": (1,
+        [("destroy", "", [])],
+        [("release", "", [])]),
+    "wl_callback": (1,
+        [],
+        [("done", "u", [None])]),
+    "wl_seat": (11,
+        [("get_pointer", "n", ["wl_pointer"]),
+         ("get_keyboard", "n", ["wl_keyboard"]),
+         ("get_touch", "n", ["wl_touch"]),
+         ("release", "5", [])],
+        [("capabilities", "u", [None]),
+         ("name", "2s", [None])]),
+    "wl_pointer": (11,
+        [("set_cursor", "u?oii", [None, "wl_surface", None, None]),
+         ("release", "3", [])],
+        [("enter", "uoff", [None, "wl_surface", None, None]),
+         ("leave", "uo", [None, "wl_surface"]),
+         ("motion", "uff", [None, None, None]),
+         ("button", "uuuu", [None, None, None, None]),
+         ("axis", "uuf", [None, None, None]),
+         ("frame", "5", []),
+         ("axis_source", "5u", [None]),
+         ("axis_stop", "5uu", [None, None]),
+         ("axis_discrete", "5ui", [None, None]),
+         ("axis_value120", "8ui", [None, None]),
+         ("axis_relative_direction", "9uu", [None, None]),
+         ("warp", "11ff", [None, None])]),
+    "wl_output": (4,
+        [("release", "3", [])],
+        [("geometry", "iiiiissi", [None, None, None, None, None, None, None, None]),
+         ("mode", "uiii", [None, None, None, None]),
+         ("done", "2", []),
+         ("scale", "2i", [None]),
+         ("name", "4s", [None]),
+         ("description", "4s", [None])]),
+    "zwlr_layer_shell_v1": (4,
+        [("get_layer_surface", "no?ous", ["zwlr_layer_surface_v1", "wl_surface", "wl_output", None, None]),
+         ("destroy", "3", [])],
+        []),
+    "zwlr_layer_surface_v1": (4,
+        [("set_size", "uu", [None, None]),
+         ("set_anchor", "u", [None]),
+         ("set_exclusive_zone", "i", [None]),
+         ("set_margin", "iiii", [None, None, None, None]),
+         ("set_keyboard_interactivity", "u", [None]),
+         ("get_popup", "o", ["xdg_popup"]),
+         ("ack_configure", "u", [None]),
+         ("destroy", "", []),
+         ("set_layer", "2u", [None])],
+        [("configure", "uuu", [None, None, None]),
+         ("closed", "", [])]),
+    "wl_region": (7,
+        [("destroy", "", []),
+         ("add", "iiii", [None, None, None, None]),
+         ("subtract", "iiii", [None, None, None, None])],
+        []),
+    "wl_keyboard": (11,
+        [("release", "3", [])],
+        [("keymap", "uhu", [None, None, None]),
+         ("enter", "uoa", [None, "wl_surface", None]),
+         ("leave", "uo", [None, "wl_surface"]),
+         ("key", "uuuu", [None, None, None, None]),
+         ("modifiers", "uuuuu", [None, None, None, None, None]),
+         ("repeat_info", "4ii", [None, None])]),
+    "wl_touch": (11,
+        [("release", "3", [])],
+        [("down", "uuoiff", [None, None, "wl_surface", None, None, None]),
+         ("up", "uui", [None, None, None]),
+         ("motion", "uiff", [None, None, None, None]),
+         ("frame", "", []),
+         ("cancel", "", []),
+         ("shape", "6iff", [None, None, None]),
+         ("orientation", "6if", [None, None])]),
+    "xdg_popup": (1, [], []),
+}
+
+
+class WlInterface(Structure):
+    pass
+
+
+class WlMessage(Structure):
+    pass
+
+
+WlMessage._fields_ = [
+    ("name", c_char_p),
+    ("signature", c_char_p),
+    ("types", POINTER(POINTER(WlInterface))),
+]
+WlInterface._fields_ = [
+    ("name", c_char_p),
+    ("version", c_int),
+    ("method_count", c_int),
+    ("methods", POINTER(WlMessage)),
+    ("event_count", c_int),
+    ("events", POINTER(WlMessage)),
+]
+
+_IFACE_KEEP = []
+IFACES = {}
+IFACE_PTRS = {}
+
+
+def _build_interfaces():
+    for name, (ver, _reqs, _evs) in SPECS.items():
+        iface = WlInterface()
+        iface.name = name.encode("utf-8")
+        iface.version = ver
+        iface.method_count = 0
+        iface.methods = None
+        iface.event_count = 0
+        iface.events = None
+        IFACES[name] = iface
+        _IFACE_KEEP.append(iface)
+        IFACE_PTRS[name] = cast(byref(iface), POINTER(WlInterface))
+
+    def build_msgs(msgs):
+        if not msgs:
+            return None, 0
+        arr = (WlMessage * len(msgs))()
+        _IFACE_KEEP.append(arr)
+        for i, (mname, sig, types) in enumerate(msgs):
+            arr[i].name = mname.encode("utf-8")
+            arr[i].signature = sig.encode("utf-8")
+            if types:
+                tarr = (POINTER(WlInterface) * len(types))()
+                _IFACE_KEEP.append(tarr)
+                for j, tname in enumerate(types):
+                    if tname:
+                        tarr[j] = cast(byref(IFACES[tname]), POINTER(WlInterface))
+                    else:
+                        tarr[j] = None
+                arr[i].types = cast(tarr, POINTER(POINTER(WlInterface)))
+            else:
+                arr[i].types = None
+        return arr, len(msgs)
+
+    for name, (_ver, reqs, evs) in SPECS.items():
+        iface = IFACES[name]
+        marr, mcount = build_msgs(reqs)
+        earr, ecount = build_msgs(evs)
+        iface.method_count = mcount
+        iface.methods = marr
+        iface.event_count = ecount
+        iface.events = earr
+
+
+_build_interfaces()
+
+
+def sig_argtypes(sig):
+    i = 0
+    while i < len(sig) and sig[i].isdigit():
+        i += 1
+    out = []
+    while i < len(sig):
+        ch = sig[i]
+        i += 1
+        if ch == "?":
+            continue
+        if ch in ("i", "f", "h"):
+            out.append(c_int32)
+        elif ch == "u":
+            out.append(c_uint32)
+        elif ch == "s":
+            out.append(c_char_p)
+        elif ch in ("o", "n", "a"):
+            out.append(c_void_p)
+    return out
+
+
+def safe_wrap(fn):
+    def inner(*args):
+        try:
+            return fn(*args)
+        except Exception as exc:
+            log("wayland callback error: %r\n%s" % (exc, traceback.format_exc()))
+    return inner
+
+
+# ------------------------------------------------------------------------------
+# Sway IPC
+# ------------------------------------------------------------------------------
+class SwayIPC:
+    MAGIC = b"i3-ipc"
+    RUN_COMMAND = 0
+    GET_WORKSPACES = 1
+    SUBSCRIBE = 2
+    GET_OUTPUTS = 3
+    GET_TREE = 4
+    EVENT_SHUTDOWN = 0x80000006
+
+    def __init__(self):
+        self.path = self._find_socket()
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(2.0)
+        self.sock.connect(self.path)
+        self.sub_sock = None
+        self.sub_buf = b""
+
+    @staticmethod
+    def _find_socket():
+        env = os.environ.get("SWAYSOCK")
+        if env and os.path.exists(env):
+            return env
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        dirs = []
+        xdg = os.environ.get("XDG_RUNTIME_DIR")
+        if xdg:
+            dirs.append(xdg)
+        dirs.extend(["/run/user/%d" % uid, "/tmp"])
+        for d in dirs:
+            try:
+                for name in sorted(os.listdir(d)):
+                    if name.startswith("sway-ipc.") and name.endswith(".sock"):
+                        p = os.path.join(d, name)
+                        if os.path.exists(p):
+                            return p
+            except Exception:
+                pass
+        raise RuntimeError("sway ipc socket not found")
+
+    def _send(self, sock, typ, payload=None, raw=False):
+        if payload is None:
+            data = b""
+        elif raw and isinstance(payload, str):
+            data = payload.encode("utf-8")
+        else:
+            data = json.dumps(payload).encode("utf-8")
+        hdr = self.MAGIC + struct.pack("=II", len(data), typ)
+        sock.sendall(hdr + data)
+
+    @staticmethod
+    def _recv_exact(sock, n):
+        chunks = []
+        got = 0
+        while got < n:
+            chunk = sock.recv(n - got)
+            if not chunk:
+                raise RuntimeError("sway ipc closed")
+            chunks.append(chunk)
+            got += len(chunk)
+        return b"".join(chunks)
+
+    def _recv_msg(self, sock):
+        hdr = self._recv_exact(sock, 14)
+        if hdr[:6] != self.MAGIC:
+            raise RuntimeError("bad sway ipc magic")
+        length, typ = struct.unpack("=II", hdr[6:14])
+        payload = self._recv_exact(sock, length) if length else b""
+        return typ, payload
+
+    def request(self, typ, payload=None, raw=False):
+        self._send(self.sock, typ, payload, raw=raw)
+        _rtyp, rpayload = self._recv_msg(self.sock)
+        if not rpayload:
+            return None
+        return json.loads(rpayload.decode("utf-8", "replace"))
+
+    def command(self, cmd):
+        try:
+            res = self.request(self.RUN_COMMAND, cmd, raw=True)
+        except Exception as exc:
+            log("sway command failed: %r (%s)" % (exc, cmd))
+            return None
+        if isinstance(res, list):
+            for item in res:
+                if isinstance(item, dict) and not item.get("success", True):
+                    log("sway command error: %s (%s)" % (item.get("error"), cmd))
+        return res
+
+    def get_tree(self):
+        return self.request(self.GET_TREE)
+
+    def subscribe(self, events):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2.0)
+            s.connect(self.path)
+            self._send(s, self.SUBSCRIBE, events)
+            _typ, payload = self._recv_msg(s)
+            if payload and b'"success":true' not in payload.replace(b" ", b""):
+                s.close()
+                return False
+            s.setblocking(False)
+            self.sub_sock = s
+            self.sub_buf = b""
+            return True
+        except Exception as exc:
+            log("sway subscribe failed: %r" % (exc,))
+            return False
+
+    def poll_events(self):
+        if self.sub_sock is None:
+            return []
+        while True:
+            try:
+                data = self.sub_sock.recv(65536)
+            except BlockingIOError:
+                break
+            except OSError:
+                self.sub_sock = None
+                break
+            if not data:
+                self.sub_sock = None
+                break
+            self.sub_buf += data
+        events = []
+        while len(self.sub_buf) >= 14:
+            if self.sub_buf[:6] != self.MAGIC:
+                self.sub_buf = b""
+                break
+            length, typ = struct.unpack("=II", self.sub_buf[6:14])
+            if len(self.sub_buf) < 14 + length:
+                break
+            payload = self.sub_buf[14:14 + length]
+            self.sub_buf = self.sub_buf[14 + length:]
+            events.append((typ, payload))
+        return events
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+        try:
+            if self.sub_sock is not None:
+                self.sub_sock.close()
+        except Exception:
+            pass
+
+
+# ------------------------------------------------------------------------------
+# Sway tree analysis
+# ------------------------------------------------------------------------------
+def _rect(node):
+    r = node.get("rect") or {}
+    return (int(r.get("x", 0)), int(r.get("y", 0)),
+            int(r.get("width", 0)), int(r.get("height", 0)))
+
+
+def _deco(node):
+    r = node.get("deco_rect") or {}
+    return (int(r.get("x", 0)), int(r.get("y", 0)),
+            int(r.get("width", 0)), int(r.get("height", 0)))
+
+
+def analyze_tree(root):
+    result = {
+        "outputs": {},
+        "views": {},
+        "hidden": [],
+        "focused_output": None,
+        "focused_view": None,
+    }
+    if not isinstance(root, dict):
+        return result
+
+    def collect_hidden(node, out):
+        if not isinstance(node, dict):
+            return
+        if "pid" in node:
+            out.append({
+                "id": int(node.get("id", 0)),
+                "app_id": node.get("app_id") or "",
+                "title": node.get("name") or "",
+                "pid": node.get("pid"),
+            })
+        for key in ("nodes", "floating_nodes"):
+            for child in node.get(key) or []:
+                collect_hidden(child, out)
+
+    def walk_children(children, parent_outer, parent_layout, siblings_count,
+                      output_name, ws_info, out_info, in_floating):
+        for child in children or []:
+            if not isinstance(child, dict):
+                continue
+            walk_node(child, parent_outer, parent_layout, siblings_count,
+                      output_name, ws_info, out_info, in_floating)
+
+    def walk_node(node, parent_outer, parent_layout, siblings_count,
+                  output_name, ws_info, out_info, in_floating):
+        if not isinstance(node, dict):
+            return
+        if node.get("type") == "workspace":
+            return
+        rect = _rect(node)
+        deco = _deco(node)
+        count = siblings_count if parent_layout == "stacked" else 1
+        if count < 1:
+            count = 1
+        outer_x = rect[0]
+        outer_y = rect[1] - deco[3] * count
+        outer_w = rect[2]
+        outer_h = rect[3] + deco[3] * count
+
+        is_view = "pid" in node
+        if is_view:
+            tb = None
+            if deco[3] > 0 and deco[2] > 0:
+                tb = (parent_outer[0] + deco[0], parent_outer[1] + deco[1],
+                      deco[2], deco[3])
+            vid = int(node.get("id", 0))
+            info = {
+                "id": vid,
+                "app_id": node.get("app_id") or "",
+                "title": node.get("name") or "",
+                "pid": node.get("pid"),
+                "focused": bool(node.get("focused")),
+                "urgent": bool(node.get("urgent")),
+                "visible": bool(node.get("visible")),
+                "fullscreen": int(node.get("fullscreen_mode", 0) or 0),
+                "floating": bool(in_floating or node.get("type") == "floating_con"
+                                 or node.get("floating") == "user_on"),
+                "outer": (outer_x, outer_y, outer_w, outer_h),
+                "titlebar": tb,
+                "output": output_name,
+                "ws": ws_info,
+                "out": out_info,
+            }
+            result["views"][vid] = info
+            if info["focused"]:
+                result["focused_view"] = vid
+                result["focused_output"] = output_name
+
+        nodes = node.get("nodes") or []
+        floating = node.get("floating_nodes") or []
+        layout = node.get("layout") or "none"
+        if is_view:
+            next_in_floating = in_floating
+        else:
+            next_in_floating = in_floating
+        walk_children(nodes, (outer_x, outer_y), layout, len(nodes),
+                      output_name, ws_info, out_info, next_in_floating)
+        walk_children(floating, (outer_x, outer_y), layout, len(floating),
+                      output_name, ws_info, out_info, True)
+
+    for out_node in root.get("nodes") or []:
+        if not isinstance(out_node, dict) or out_node.get("type") != "output":
+            continue
+        oname = out_node.get("name") or ""
+        out_rect = _rect(out_node)
+        out_info = {
+            "name": oname,
+            "rect": out_rect,
+            "current_workspace": out_node.get("current_workspace") or "",
+        }
+        if oname == "__i3":
+            for ws in out_node.get("nodes") or []:
+                if isinstance(ws, dict) and ws.get("name") == "__i3_scratch":
+                    for floater in ws.get("floating_nodes") or []:
+                        collect_hidden(floater, result["hidden"])
+            continue
+        result["outputs"][oname] = out_info
+        for ws in out_node.get("nodes") or []:
+            if not isinstance(ws, dict) or ws.get("type") != "workspace":
+                continue
+            ws_rect = _rect(ws)
+            ws_info = {
+                "name": ws.get("name") or "",
+                "rect": ws_rect,
+                "layout": ws.get("layout") or "none",
+                "output": oname,
+            }
+            tiling = ws.get("nodes") or []
+            floating = ws.get("floating_nodes") or []
+            walk_children(tiling, (ws_rect[0], ws_rect[1]), ws_info["layout"],
+                          len(tiling), oname, ws_info, out_info, False)
+            walk_children(floating, (ws_rect[0], ws_rect[1]), ws_info["layout"],
+                          len(floating), oname, ws_info, out_info, True)
+
+    if result["focused_output"] is None:
+        for oname, oinfo in result["outputs"].items():
+            if oinfo.get("current_workspace"):
+                result["focused_output"] = oname
+                break
+    if result["focused_output"] is None and result["outputs"]:
+        result["focused_output"] = next(iter(result["outputs"].keys()))
+    return result
+
+
+# ------------------------------------------------------------------------------
+# Wayland client
+# ------------------------------------------------------------------------------
+class WlOutput:
+    def __init__(self, proxy):
+        self.proxy = proxy
+        self.name = None
+        self.geom = (0, 0, 0, 0)
+        self.mode = None
+        self.scale = 1
+        self.done = False
+
+
+class WlBuffer:
+    def __init__(self, proxy, fd, mm, size):
+        self.proxy = proxy
+        self.fd = fd
+        self.mm = mm
+        self.size = size
+        self.released = False
+        self.destroyed = False
+
+
+class WaylandClient:
+    def __init__(self, daemon):
+        self.daemon = daemon
+        self.valid = False
+        self.lib = None
+        self.display = None
+        self.fd = -1
+        self.compositor = None
+        self.shm = None
+        self.layer_shell = None
+        self.seat_proxy = None
+        self.pointer = None
+        self.registry = None
+        self.outputs = []
+        self.output_by_name = {}
+        self.cursor_surface = None
+        self.cursor_buffer = None
+        self.surface_to_overlay = {}
+        self.buffers = {}
+        self.pending_buffer_cleanup = []
+        self._objs = {}
+        self._next_token = 1
+        self._cb_keep = []
+        self.listeners = {}
+        self._setup_lib()
+        self._make_listeners()
+        self._connect()
+        self._init_protocol()
+        self._create_cursor()
+        self.valid = True
+
+    def alloc_token(self):
+        t = self._next_token
+        self._next_token += 1
+        return t
+
+    def _setup_lib(self):
+        lib = CDLL("libwayland-client.so.0")
+        lib.wl_display_connect.argtypes = [c_char_p]
+        lib.wl_display_connect.restype = c_void_p
+        lib.wl_display_disconnect.argtypes = [c_void_p]
+        lib.wl_display_disconnect.restype = None
+        lib.wl_display_get_fd.argtypes = [c_void_p]
+        lib.wl_display_get_fd.restype = c_int
+        lib.wl_display_prepare_read.argtypes = [c_void_p]
+        lib.wl_display_prepare_read.restype = c_int
+        lib.wl_display_read_events.argtypes = [c_void_p]
+        lib.wl_display_read_events.restype = c_int
+        lib.wl_display_cancel_read.argtypes = [c_void_p]
+        lib.wl_display_cancel_read.restype = None
+        lib.wl_display_dispatch_pending.argtypes = [c_void_p]
+        lib.wl_display_dispatch_pending.restype = c_int
+        lib.wl_display_flush.argtypes = [c_void_p]
+        lib.wl_display_flush.restype = c_int
+        lib.wl_display_roundtrip.argtypes = [c_void_p]
+        lib.wl_display_roundtrip.restype = c_int
+        lib.wl_proxy_marshal_flags.argtypes = [c_void_p, c_uint32,
+                                               POINTER(WlInterface), c_uint32,
+                                               c_uint32]
+        lib.wl_proxy_marshal_flags.restype = c_void_p
+        lib.wl_proxy_add_listener.argtypes = [c_void_p, c_void_p, c_void_p]
+        lib.wl_proxy_add_listener.restype = c_int
+        self.lib = lib
+
+    def _make_listeners(self):
+        handlers = {
+            ("wl_registry", 0): self._on_registry_global,
+            ("wl_registry", 1): self._on_registry_global_remove,
+            ("wl_seat", 0): self._on_seat_caps,
+            ("wl_pointer", 0): self._on_pointer_enter,
+            ("wl_pointer", 1): self._on_pointer_leave,
+            ("wl_pointer", 2): self._on_pointer_motion,
+            ("wl_pointer", 3): self._on_pointer_button,
+            ("wl_pointer", 4): self._on_pointer_axis,
+            ("wl_output", 0): self._on_output_geometry,
+            ("wl_output", 1): self._on_output_mode,
+            ("wl_output", 2): self._on_output_done,
+            ("wl_output", 3): self._on_output_scale,
+            ("wl_output", 4): self._on_output_name,
+            ("wl_output", 5): self._on_output_description,
+            ("zwlr_layer_surface_v1", 0): self._on_layer_configure,
+            ("zwlr_layer_surface_v1", 1): self._on_layer_closed,
+            ("wl_buffer", 0): self._on_buffer_release,
+            ("wl_shm", 0): self._on_shm_format,
+        }
+        for iname, (_ver, _reqs, evs) in SPECS.items():
+            cbs = []
+            for idx, (_mname, sig, _types) in enumerate(evs):
+                fn = handlers.get((iname, idx))
+                if fn is None:
+                    def noop(*_args):
+                        return None
+                    fn = noop
+                cb = CFUNCTYPE(None, c_void_p, c_void_p, *sig_argtypes(sig))(safe_wrap(fn))
+                self._cb_keep.append(cb)
+                cbs.append(cb)
+            if cbs:
+                arr = (c_void_p * len(cbs))(*[cast(cb, c_void_p) for cb in cbs])
+                self._cb_keep.append(arr)
+                self.listeners[iname] = arr
+
+    def add_listener(self, proxy, iface_name, data=0):
+        arr = self.listeners.get(iface_name)
+        if not arr or proxy is None:
+            return
+        res = self.lib.wl_proxy_add_listener(c_void_p(proxy), cast(arr, c_void_p),
+                                             c_void_p(data))
+        if res != 0:
+            log("wl_proxy_add_listener(%s) failed" % iface_name)
+
+    def _connect(self):
+        disp = None
+        name = os.environ.get("WAYLAND_DISPLAY")
+        if name:
+            disp = self.lib.wl_display_connect(name.encode("utf-8"))
+        if not disp:
+            disp = self.lib.wl_display_connect(None)
+        if not disp:
+            xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+            try:
+                for cand in sorted(os.listdir(xdg)):
+                    if cand.startswith("wayland-"):
+                        disp = self.lib.wl_display_connect(cand.encode("utf-8"))
+                        if disp:
+                            break
+            except Exception:
+                pass
+        if not disp:
+            raise RuntimeError("wl_display_connect failed")
+        self.display = disp
+        self.fd = self.lib.wl_display_get_fd(disp)
+
+    def marshal(self, proxy, opcode, iface_name, version, flags, *args):
+        iface = IFACE_PTRS.get(iface_name) if iface_name else None
+        res = self.lib.wl_proxy_marshal_flags(c_void_p(proxy), c_uint32(opcode),
+                                              iface, c_uint32(version),
+                                              c_uint32(flags), *args)
+        return int(res) if res else None
+
+    def flush(self):
+        if not self.display:
+            return
+        try:
+            self.lib.wl_display_flush(self.display)
+        except Exception:
+            pass
+
+    def roundtrip(self):
+        if not self.display:
+            return -1
+        try:
+            return self.lib.wl_display_roundtrip(self.display)
+        except Exception:
+            return -1
+
+    def _on_registry_global(self, _data, registry, name, iface, version):
+        if not iface:
+            return
+        iname = iface.decode("utf-8", "replace")
+        bind_ver = {
+            "wl_compositor": 1,
+            "wl_shm": 1,
+            "wl_seat": 1,
+            "wl_output": 4,
+            "zwlr_layer_shell_v1": 1,
+        }.get(iname)
+        if bind_ver is None:
+            return
+        bver = min(bind_ver, int(version))
+        proxy = self.marshal(registry, 0, iname, bver, 0,
+                             c_uint32(name), c_char_p(iname.encode("utf-8")),
+                             c_uint32(bver), c_void_p(None))
+        if not proxy:
+            log("bind %s failed" % iname)
+            return
+        if iname == "wl_compositor":
+            self.compositor = proxy
+        elif iname == "wl_shm":
+            self.shm = proxy
+            self.add_listener(proxy, "wl_shm", 0)
+        elif iname == "wl_seat":
+            self.seat_proxy = proxy
+            self.add_listener(proxy, "wl_seat", 0)
+        elif iname == "wl_output":
+            out = WlOutput(proxy)
+            out.token = self.alloc_token()
+            self._objs[out.token] = out
+            self.outputs.append(out)
+            self.add_listener(proxy, "wl_output", out.token)
+        elif iname == "zwlr_layer_shell_v1":
+            self.layer_shell = proxy
+        log("global %s v%d -> bind v%d" % (iname, version, bver))
+
+    def _on_registry_global_remove(self, _data, _registry, _name):
+        return None
+
+    def _on_seat_caps(self, _data, _seat, caps):
+        if (int(caps) & 1) and self.pointer is None and self.seat_proxy:
+            ptr = self.marshal(self.seat_proxy, 0, "wl_pointer", 1, 0,
+                               c_void_p(None))
+            if ptr:
+                self.pointer = ptr
+                self.add_listener(ptr, "wl_pointer", 0)
+                self.flush()
+                log("wl_pointer created")
+
+    def _on_pointer_enter(self, _data, _proxy, serial, surface, sx, sy):
+        surf = int(surface) if surface else 0
+        overlay = self.surface_to_overlay.get(surf)
+        if overlay is not None:
+            self.daemon.pointer_enter(overlay, int(serial), sx / 256.0, sy / 256.0)
+            self.set_cursor(int(serial))
+
+    def _on_pointer_leave(self, _data, _proxy, serial, surface):
+        self.daemon.pointer_leave()
+
+    def _on_pointer_motion(self, _data, _proxy, _time, sx, sy):
+        self.daemon.pointer_motion(sx / 256.0, sy / 256.0)
+
+    def _on_pointer_button(self, _data, _proxy, serial, _time, button, state):
+        if int(button) == 272 and int(state) == 1:
+            self.daemon.pointer_button_press()
+
+    def _on_pointer_axis(self, _data, _proxy, _time, _axis, _value):
+        return None
+
+    def _on_output_geometry(self, data, _proxy, x, y, pw, ph, subpixel, make, model, transform):
+        out = self._objs.get(data)
+        if out is not None:
+            out.geom = (int(x), int(y), int(pw), int(ph))
+
+    def _on_output_mode(self, data, _proxy, flags, width, height, refresh):
+        out = self._objs.get(data)
+        if out is not None and (int(flags) & 1):
+            out.mode = (int(width), int(height), int(refresh))
+
+    def _on_output_done(self, data, _proxy):
+        out = self._objs.get(data)
+        if out is not None:
+            out.done = True
+
+    def _on_output_scale(self, data, _proxy, scale):
+        out = self._objs.get(data)
+        if out is not None:
+            out.scale = int(scale)
+
+    def _on_output_name(self, data, _proxy, name):
+        out = self._objs.get(data)
+        if out is not None and name:
+            out.name = name.decode("utf-8", "replace")
+            self.output_by_name[out.name] = out
+            log("wl_output name=%s" % out.name)
+
+    def _on_output_description(self, data, _proxy, desc):
+        return None
+
+    def _on_layer_configure(self, data, _proxy, serial, width, height):
+        overlay = self._objs.get(data)
+        if overlay is not None:
+            overlay.on_configure(int(serial), int(width), int(height))
+
+    def _on_layer_closed(self, data, _proxy):
+        overlay = self._objs.get(data)
+        if overlay is not None:
+            overlay.closed = True
+
+    def _on_buffer_release(self, data, _proxy):
+        buf = self._objs.get(data)
+        if buf is not None and not buf.released:
+            buf.released = True
+            self.pending_buffer_cleanup.append(buf)
+
+    def _on_shm_format(self, _data, _proxy, _fmt):
+        return None
+
+    def _init_protocol(self):
+        self.registry = self.marshal(self.display, 1, "wl_registry", 1, 0,
+                                     c_void_p(None))
+        if not self.registry:
+            raise RuntimeError("wl_display.get_registry failed")
+        self.add_listener(self.registry, "wl_registry", 0)
+        self.roundtrip()
+        self.roundtrip()
+        self.flush()
+        if not self.compositor or not self.shm:
+            raise RuntimeError("wl_compositor/wl_shm missing")
+        if not self.layer_shell:
+            raise RuntimeError("zwlr_layer_shell_v1 missing")
+        log("wayland ready: outputs=%s pointer=%s layer_shell=yes" % (
+            [o.name for o in self.outputs], bool(self.pointer)))
+
+    def get_output_proxy(self, name):
+        out = self.output_by_name.get(name)
+        if out is not None:
+            return out.proxy
+        if len(self.outputs) == 1:
+            return self.outputs[0].proxy
+        return None
+
+    def _create_cursor(self):
+        if not self.compositor or not self.shm:
+            return
+        surf = self.marshal(self.compositor, 0, "wl_surface", 1, 0,
+                            c_void_p(None))
+        if not surf:
+            return
+        self.cursor_surface = surf
+        self.add_listener(surf, "wl_surface", 0)
+        mask = [
+            "X...............",
+            "XX..............",
+            "X#X.............",
+            "X##X............",
+            "X###X...........",
+            "X####X..........",
+            "X#####X.........",
+            "X######X........",
+            "X#######X.......",
+            "X########X......",
+            "X#####XXXXX.....",
+            "X##X##X.........",
+            "X#X.X##X........",
+            "XX...X##X.......",
+            "X.....X##X......",
+            ".......XX.......",
+        ]
+        dark = hex_argb(self.daemon.colors, "BG_DEEP")
+        light = hex_argb(self.daemon.colors, "TEXT_BRIGHT")
+        pixels = bytearray(16 * 16 * 4)
+        for yy, row in enumerate(mask):
+            for xx, ch in enumerate(row):
+                if ch == "X":
+                    fill_rect(pixels, 16, 16, xx, yy, 1, 1, dark)
+                elif ch == "#":
+                    fill_rect(pixels, 16, 16, xx, yy, 1, 1, light)
+        buf = self.create_buffer(16, 16, pixels)
+        if not buf:
+            return
+        self.cursor_buffer = buf
+        self.marshal(surf, 1, None, 1, 0, c_void_p(buf.proxy), c_int32(0), c_int32(0))
+        self.marshal(surf, 2, None, 1, 0, c_int32(0), c_int32(0), c_int32(16), c_int32(16))
+        self.marshal(surf, 6, None, 1, 0)
+        self.flush()
+
+    def set_cursor(self, serial):
+        if not self.pointer or not self.cursor_surface:
+            return
+        self.marshal(self.pointer, 0, None, 1, 0, c_uint32(serial),
+                     c_void_p(self.cursor_surface), c_int32(0), c_int32(0))
+        self.flush()
+
+    def create_buffer(self, width, height, pixels):
+        size = width * height * 4
+        fd = -1
+        try:
+            if hasattr(os, "memfd_create"):
+                fd = os.memfd_create("kos-window", 0)
+            else:
+                raise OSError("no memfd_create")
+        except Exception:
+            try:
+                tmp = os.path.join(RUN_DIR, ".kos-window-shm.%d" % os.getpid())
+                fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.unlink(tmp)
+                except Exception:
+                    pass
+            except Exception as exc:
+                log("shm fd failed: %r" % (exc,))
+                return None
+        try:
+            os.ftruncate(fd, size)
+            mm = mmap.mmap(fd, size)
+            mm[:size] = bytes(pixels)
+        except Exception as exc:
+            log("shm mmap failed: %r" % (exc,))
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+            return None
+        pool = self.marshal(self.shm, 0, "wl_shm_pool", 1, 0, c_void_p(None),
+                            c_int32(fd), c_int32(size))
+        if not pool:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+            return None
+        buf_proxy = self.marshal(pool, 0, "wl_buffer", 1, 0, c_void_p(None),
+                                 c_int32(0), c_int32(width), c_int32(height),
+                                 c_int32(width * 4), c_uint32(0))
+        self.marshal(pool, 1, None, 1, 2)
+        if not buf_proxy:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+            return None
+        buf = WlBuffer(buf_proxy, fd, mm, size)
+        buf.token = self.alloc_token()
+        self.buffers[buf_proxy] = buf
+        self._objs[buf.token] = buf
+        self.add_listener(buf_proxy, "wl_buffer", buf.token)
+        return buf
+
+    def process_pending(self):
+        if not self.pending_buffer_cleanup:
+            return
+        todo = self.pending_buffer_cleanup
+        self.pending_buffer_cleanup = []
+        for buf in todo:
+            if buf.destroyed:
+                continue
+            buf.destroyed = True
+            try:
+                self.marshal(buf.proxy, 0, None, 1, 2)
+            except Exception:
+                pass
+            self.buffers.pop(buf.proxy, None)
+            self._objs.pop(getattr(buf, "token", 0), None)
+            try:
+                buf.mm.close()
+            except Exception:
+                pass
+            try:
+                os.close(buf.fd)
+            except Exception:
+                pass
+        self.flush()
+
+    def close(self):
+        for buf in list(self.buffers.values()):
+            if getattr(buf, "destroyed", False):
+                continue
+            buf.destroyed = True
+            try:
+                buf.mm.close()
+            except Exception:
+                pass
+            try:
+                os.close(buf.fd)
+            except Exception:
+                pass
+        self.buffers.clear()
+        self.pending_buffer_cleanup = []
+        self.surface_to_overlay.clear()
+        self._objs.clear()
+        if self.display:
+            try:
+                self.lib.wl_display_disconnect(self.display)
+            except Exception:
+                pass
+            self.display = None
+
+
+# ------------------------------------------------------------------------------
+# Overlay surfaces
+# ------------------------------------------------------------------------------
+class Overlay:
+    def __init__(self, wl, daemon, kind, key, output_name, w, h, anchor,
+                 margins, meta, x_abs=0, y_abs=0):
+        self.wl = wl
+        self.daemon = daemon
+        self.kind = kind
+        self.key = key
+        self.output_name = output_name
+        self.w = int(w)
+        self.h = int(h)
+        self.anchor = int(anchor)
+        self.margins = tuple(int(v) for v in margins)
+        self.meta = dict(meta)
+        self.x_abs = x_abs
+        self.y_abs = y_abs
+        self.hover = -1
+        self.configured = False
+        self.pending_serial = None
+        self.closed = False
+        self.destroyed = False
+        self.token = 0
+        self.surface = None
+        self.layer = None
+        self.buf = None
+        self.surf_w = self.w
+        self.surf_h = self.h
+        self.surface_addr = 0
+        self._create()
+
+    def _create(self):
+        wl = self.wl
+        surf = wl.marshal(wl.compositor, 0, "wl_surface", 1, 0, c_void_p(None))
+        if not surf:
+            raise RuntimeError("create_surface failed")
+        self.surface = surf
+        self.surface_addr = int(surf)
+        wl.add_listener(surf, "wl_surface", 0)
+        wl.surface_to_overlay[self.surface_addr] = self
+        out_proxy = wl.get_output_proxy(self.output_name)
+        layer = wl.marshal(wl.layer_shell, 0, "zwlr_layer_surface_v1", 1, 0,
+                           c_void_p(None), c_void_p(surf),
+                           c_void_p(out_proxy) if out_proxy else c_void_p(None),
+                           c_uint32(2), c_char_p(OVERLAY_NS))
+        if not layer:
+            raise RuntimeError("get_layer_surface failed")
+        self.layer = layer
+        self.token = wl.alloc_token()
+        wl._objs[self.token] = self
+        wl.add_listener(layer, "zwlr_layer_surface_v1", self.token)
+        wl.marshal(layer, 0, None, 1, 0, c_uint32(self.w), c_uint32(self.h))
+        wl.marshal(layer, 1, None, 1, 0, c_uint32(self.anchor))
+        wl.marshal(layer, 2, None, 1, 0, c_int32(-1))
+        wl.marshal(layer, 3, None, 1, 0, c_int32(self.margins[0]),
+                   c_int32(self.margins[1]), c_int32(self.margins[2]),
+                   c_int32(self.margins[3]))
+        wl.marshal(layer, 4, None, 1, 0, c_uint32(0))
+        wl.marshal(surf, 6, None, 1, 0)
+        wl.flush()
+
+    def on_configure(self, serial, width, height):
+        if self.destroyed:
+            return
+        self.configured = True
+        self.pending_serial = serial
+        if width > 0:
+            self.surf_w = width
+        if height > 0:
+            self.surf_h = height
+
+    def apply_configure(self):
+        if self.destroyed or not self.configured or self.pending_serial is None:
+            return
+        if not self.wl.valid:
+            return
+        serial = self.pending_serial
+        self.pending_serial = None
+        self.wl.marshal(self.layer, 6, None, 1, 0, c_uint32(serial))
+        self.redraw()
+
+    def update_margin(self, margins):
+        margins = tuple(int(v) for v in margins)
+        if margins == self.margins or self.destroyed:
+            return
+        self.margins = margins
+        if self.layer and self.surface and self.wl.valid:
+            self.wl.marshal(self.layer, 3, None, 1, 0, c_int32(margins[0]),
+                            c_int32(margins[1]), c_int32(margins[2]),
+                            c_int32(margins[3]))
+            if self.configured and self.pending_serial is None:
+                self.wl.marshal(self.surface, 6, None, 1, 0)
+                self.wl.flush()
+
+    def update_meta(self, meta):
+        changed = False
+        for k, v in meta.items():
+            if self.meta.get(k) != v:
+                self.meta[k] = v
+                changed = True
+        if changed and self.configured and self.pending_serial is None:
+            self.redraw()
+
+    def set_hover(self, hover):
+        if self.hover == hover or self.destroyed:
+            return
+        self.hover = hover
+        if self.configured and self.pending_serial is None:
+            self.redraw()
+
+    def redraw(self):
+        if (self.destroyed or not self.configured or
+                self.pending_serial is not None or not self.wl.valid):
+            return
+        w = self.surf_w
+        h = self.surf_h
+        if w <= 0 or h <= 0:
+            return
+        pixels = self.render(w, h)
+        buf = self.wl.create_buffer(w, h, pixels)
+        if not buf:
+            return
+        self.wl.marshal(self.surface, 1, None, 1, 0, c_void_p(buf.proxy),
+                        c_int32(0), c_int32(0))
+        self.wl.marshal(self.surface, 2, None, 1, 0, c_int32(0), c_int32(0),
+                        c_int32(w), c_int32(h))
+        self.wl.marshal(self.surface, 6, None, 1, 0)
+        self.buf = buf
+        self.wl.flush()
+
+    def render(self, w, h):
+        colors = self.daemon.colors
+        pixels = bytearray(w * h * 4)
+        bg = hex_argb(colors, "BG_DEEP")
+        if self.kind == "win":
+            urgent = bool(self.meta.get("urgent"))
+            focused = bool(self.meta.get("focused"))
+            if urgent:
+                frame = hex_argb(colors, "URGENT")
+            elif focused:
+                frame = hex_argb(colors, "BORDER")
+            else:
+                frame = hex_argb(colors, "PANEL_ALT")
+            fill_rect(pixels, w, h, 0, 0, w, h, bg)
+            if h >= 1:
+                fill_rect(pixels, w, h, 0, 0, w, 1, frame)
+            if h >= 2:
+                fill_rect(pixels, w, h, 0, h - 1, w, 1, frame)
+            if w >= 1:
+                fill_rect(pixels, w, h, w - 1, 0, 1, h, frame)
+            btn_w = max(1, int(self.meta.get("btn_w", BTN_W_DEFAULT)))
+            icon_normal = hex_argb(colors, "TEXT_BRIGHT") if focused else hex_argb(colors, "MUTED")
+            hover_bg = hex_argb(colors, "BORDER")
+            close_bg = hex_argb(colors, "URGENT")
+            bg_deep = hex_argb(colors, "BG_DEEP")
+            for idx in range(3):
+                bx = idx * btn_w
+                hovered = self.hover == idx
+                if hovered:
+                    c = close_bg if idx == 2 else hover_bg
+                    fill_rect(pixels, w, h, bx, 1, btn_w, max(0, h - 2), c)
+                    if idx == 2:
+                        icon_color = bg_deep
+                    else:
+                        icon_color = hex_argb(colors, "TEXT_BRIGHT")
+                else:
+                    if idx == 1 and self.meta.get("maximized"):
+                        icon_color = hex_argb(colors, "ACCENT")
+                    else:
+                        icon_color = icon_normal
+                cx = bx + btn_w // 2
+                cy = h // 2
+                draw_win_icon(pixels, w, h, idx, cx, cy, icon_color)
+        else:
+            hovered = self.hover == 0
+            panel = hex_argb(colors, "BORDER") if hovered else hex_argb(colors, "PANEL")
+            frame = hex_argb(colors, "BORDER_HI") if hovered else hex_argb(colors, "BORDER")
+            fill_rect(pixels, w, h, 0, 0, w, h, frame)
+            if w > 2 and h > 2:
+                fill_rect(pixels, w, h, 1, 1, w - 2, h - 2, panel)
+            icon_color = hex_argb(colors, "TEXT_BRIGHT") if hovered else hex_argb(colors, "ACCENT")
+            draw_app_icon(pixels, w, h, self.meta.get("app_id") or "",
+                          w // 2, h // 2, icon_color)
+        return pixels
+
+    def destroy(self):
+        if self.destroyed:
+            return
+        self.destroyed = True
+        wl = self.wl
+        if self.surface_addr:
+            wl.surface_to_overlay.pop(self.surface_addr, None)
+        if self.token:
+            wl._objs.pop(self.token, None)
+        if wl.valid:
+            try:
+                if self.layer:
+                    wl.marshal(self.layer, 7, None, 1, 2)
+                if self.surface:
+                    wl.marshal(self.surface, 0, None, 1, 2)
+                wl.flush()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------------------------
+# Daemon
+# ------------------------------------------------------------------------------
+class Daemon:
+    def __init__(self):
+        self.running = True
+        self.colors = load_theme()
+        self.colors_mtime = self._theme_mtime()
+        self.sway = None
+        self.wl = None
+        self.overlays = {}
+        self.minimized = {}
+        self.minimize_hints = {}
+        self.maximized = {}
+        self.compensated = set()
+        self.pending_actions = []
+        self.pending_close = []
+        self.next_wl_attempt = 0.0
+        self.all_view_ids = set()
+        self.last_analysis = analyze_tree({})
+        self.pointer_focus = None
+        self.pointer_x = 0.0
+        self.pointer_y = 0.0
+        self.seq = 0
+        self.next_poll = 0.0
+        self.next_theme_check = 0.0
+        self.reconcile_requested = True
+        self.cmd_srv = None
+        self.cmd_conns = []
+        self.quit_requested = False
+
+    @staticmethod
+    def _theme_mtime():
+        try:
+            return os.path.getmtime(THEME_ENV)
+        except Exception:
+            return 0
+
+    def next_seq(self):
+        self.seq += 1
+        return self.seq
+
+    def connect_sway(self):
+        last = None
+        for _ in range(40):
+            try:
+                self.sway = SwayIPC()
+                break
+            except Exception as exc:
+                last = exc
+                time.sleep(0.1)
+        if self.sway is None:
+            log("sway ipc connect failed: %r" % (last,))
+            return False
+        self.sway.subscribe(["window", "workspace", "output", "mode", "shutdown"])
+        return True
+
+    def connect_wayland(self):
+        last = None
+        for _ in range(40):
+            try:
+                self.wl = WaylandClient(self)
+                return True
+            except Exception as exc:
+                last = exc
+                if self.wl is not None:
+                    try:
+                        self.wl.close()
+                    except Exception:
+                        pass
+                self.wl = None
+                time.sleep(0.1)
+        log("wayland connect failed: %r\n%s" % (last, traceback.format_exc()))
+        return False
+
+    def ensure_wayland(self, now):
+        if self.wl is not None and self.wl.valid:
+            return True
+        if now < self.next_wl_attempt:
+            return False
+        self.next_wl_attempt = now + 1.0
+        if self.wl is not None:
+            log("wayland connection lost, reconnecting")
+            for ov in list(self.overlays.values()):
+                ov.destroyed = True
+                if ov.surface_addr:
+                    self.wl.surface_to_overlay.pop(ov.surface_addr, None)
+            self.overlays.clear()
+            self.pointer_focus = None
+            try:
+                self.wl.close()
+            except Exception:
+                pass
+            self.wl = None
+        try:
+            self.wl = WaylandClient(self)
+            log("wayland reconnected")
+            self.reconcile_requested = True
+            return True
+        except Exception as exc:
+            log("wayland reconnect failed: %r" % (exc,))
+            if self.wl is not None:
+                try:
+                    self.wl.close()
+                except Exception:
+                    pass
+                self.wl = None
+            return False
+
+    def setup_cmd_socket(self):
+        os.makedirs(RUN_DIR, exist_ok=True)
+        try:
+            os.unlink(SOCKET_PATH)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(SOCKET_PATH)
+        try:
+            os.chmod(SOCKET_PATH, 0o600)
+        except Exception:
+            pass
+        srv.listen(8)
+        srv.setblocking(False)
+        self.cmd_srv = srv
+        try:
+            with open(PID_FILE, "w", encoding="utf-8") as f:
+                f.write("%d\n" % os.getpid())
+        except Exception:
+            pass
+
+    def refresh_tree(self):
+        if self.sway is None:
+            return self.last_analysis
+        try:
+            tree = self.sway.get_tree()
+        except Exception as exc:
+            log("get_tree failed: %r" % (exc,))
+            return self.last_analysis
+        if not isinstance(tree, dict):
+            return self.last_analysis
+        analysis = analyze_tree(tree)
+        self.last_analysis = analysis
+        self.all_view_ids = set(analysis["views"].keys())
+        for hv in analysis["hidden"]:
+            self.all_view_ids.add(hv["id"])
+        return analysis
+
+    def poll_tree(self):
+        analysis = self.refresh_tree()
+        self.reconcile(analysis)
+
+    def _update_minimized(self, analysis):
+        hidden = analysis["hidden"]
+        hidden_ids = set()
+        for hv in hidden:
+            vid = hv["id"]
+            hidden_ids.add(vid)
+            if vid not in self.minimized:
+                hint = self.minimize_hints.pop(vid, {})
+                self.minimized[vid] = {
+                    "app_id": hv.get("app_id", ""),
+                    "title": hv.get("title", ""),
+                    "pid": hv.get("pid"),
+                    "was_floating": hint.get("was_floating", True),
+                    "seq": hint.get("seq", self.next_seq()),
+                }
+            else:
+                info = self.minimized[vid]
+                info["app_id"] = hv.get("app_id", info.get("app_id", ""))
+                info["title"] = hv.get("title", info.get("title", ""))
+                info["pid"] = hv.get("pid", info.get("pid"))
+        for vid in list(self.minimized.keys()):
+            if vid not in hidden_ids:
+                self.minimized.pop(vid, None)
+                self.minimize_hints.pop(vid, None)
+        for vid in list(self.maximized.keys()):
+            if vid not in self.all_view_ids:
+                self.maximized.pop(vid, None)
+        for vid in list(self.compensated):
+            if vid not in self.all_view_ids:
+                self.compensated.discard(vid)
+        for vid in list(self.minimize_hints.keys()):
+            if vid not in self.all_view_ids and vid not in hidden_ids:
+                self.minimize_hints.pop(vid, None)
+
+    def _output_info(self, analysis, name):
+        info = analysis["outputs"].get(name)
+        if info is None and analysis["outputs"]:
+            info = next(iter(analysis["outputs"].values()))
+        if info is None:
+            return {"name": name, "rect": (0, 0, 1280, 800), "current_workspace": ""}
+        return info
+
+    def _ensure_output_rects(self, analysis):
+        for v in analysis["views"].values():
+            o = analysis["outputs"].get(v["output"])
+            if o:
+                v["out"] = o
+            if v["ws"] is None:
+                v["ws"] = {"name": "", "rect": o["rect"] if o else (0, 0, 1280, 800),
+                           "layout": "none", "output": v["output"]}
+
+    def _maybe_compensate(self, analysis):
+        if self.wl is None or self.sway is None:
+            return
+        for vid, v in analysis["views"].items():
+            if vid in self.compensated:
+                continue
+            if v["app_id"] != "kos-welcome" or not v["visible"]:
+                continue
+            outer = v["outer"]
+            deco = v["titlebar"]
+            if not deco:
+                self.compensated.add(vid)
+                continue
+            th = deco[3]
+            if th <= 0:
+                continue
+            # for_window ставит внешний размер 1084x648 по центру; возвращаем
+            # содержимому прежний размер (1082x646), подняв внешнюю рамку.
+            if outer[2] != 1084 or outer[3] != 648:
+                self.compensated.add(vid)
+                continue
+            ws = v["ws"]
+            ws_rect = ws["rect"]
+            if ws_rect[2] > 0 and ws_rect[3] > 0:
+                base_x = ws_rect[0] + (ws_rect[2] - 1084) // 2
+                base_y = ws_rect[1] + (ws_rect[3] - 648) // 2
+            else:
+                base_x, base_y = outer[0], outer[1]
+            new_h = 648 + th - 1
+            new_y = base_y - (th - 1)
+            self.sway.command(
+                "[con_id=%d] resize set 1084 %d; [con_id=%d] move absolute position %d %d" % (
+                    vid, new_h, vid, base_x, new_y))
+            self.compensated.add(vid)
+            log("compensate kos-welcome id=%d th=%d -> 1084x%d @%d,%d" % (
+                vid, th, new_h, base_x, new_y))
+
+    def reconcile(self, analysis=None):
+        if analysis is None:
+            analysis = self.last_analysis
+        self._ensure_output_rects(analysis)
+        self._update_minimized(analysis)
+        self._maybe_compensate(analysis)
+
+        if self.wl is None or not self.wl.valid:
+            return
+
+        desired = {}
+        for vid, v in analysis["views"].items():
+            if not v["visible"] or v["fullscreen"] != 0:
+                continue
+            if not v.get("focused"):
+                continue
+            tb = v["titlebar"]
+            if not tb:
+                continue
+            deco_w = tb[2]
+            if deco_w < 30:
+                continue
+            btn_w = max(10, min(BTN_W_DEFAULT, deco_w // 3))
+            ow = btn_w * 3
+            oh = tb[3]
+            if oh <= 0:
+                continue
+            x_abs = tb[0] + deco_w - ow
+            if x_abs < tb[0]:
+                x_abs = tb[0]
+            y_abs = tb[1]
+            out = v["out"] or self._output_info(analysis, v["output"])
+            out_x, out_y = out["rect"][0], out["rect"][1]
+            left = max(0, x_abs - out_x)
+            top = max(0, y_abs - out_y)
+            key = ("win", vid)
+            meta = {
+                "focused": v["focused"],
+                "urgent": v["urgent"],
+                "maximized": vid in self.maximized,
+                "app_id": v["app_id"],
+                "title": v["title"],
+                "btn_w": btn_w,
+            }
+            desired[key] = {
+                "kind": "win", "output": v["output"], "w": ow, "h": oh,
+                "anchor": 1 | 4, "margins": (top, 0, 0, left),
+                "meta": meta, "x_abs": x_abs, "y_abs": y_abs,
+            }
+
+        if self.minimized:
+            fout_name = analysis.get("focused_output") or ""
+            out = self._output_info(analysis, fout_name)
+            out_rect = out["rect"]
+            items = sorted(self.minimized.items(),
+                           key=lambda kv: (kv[1].get("seq", 0), kv[0]))
+            for idx, (vid, info) in enumerate(items):
+                col = idx % TRAY_COLS
+                row = idx // TRAY_COLS
+                left = TRAY_LEFT + col * TRAY_STEP_X
+                bottom = TRAY_BOTTOM + row * TRAY_STEP_Y
+                key = ("tray", vid)
+                desired[key] = {
+                    "kind": "tray", "output": out["name"], "w": TRAY_W, "h": TRAY_H,
+                    "anchor": 2 | 4, "margins": (0, 0, bottom, left),
+                    "meta": {"app_id": info.get("app_id", "")},
+                    "x_abs": out_rect[0] + left,
+                    "y_abs": out_rect[1] + out_rect[3] - bottom - TRAY_H,
+                }
+
+        # Убрать лишние/закрытые оверлеи.
+        for key in list(self.overlays.keys()):
+            ov = self.overlays[key]
+            if ov.closed or key not in desired:
+                ov.destroy()
+                self.overlays.pop(key, None)
+                if self.pointer_focus is ov:
+                    self.pointer_focus = None
+
+        # Создать/обновить.
+        for key, d in desired.items():
+            ov = self.overlays.get(key)
+            if ov is not None:
+                same_size = (ov.w == d["w"] and ov.h == d["h"] and
+                             ov.output_name == d["output"] and
+                             ov.meta.get("btn_w") == d["meta"].get("btn_w"))
+                if not same_size:
+                    ov.destroy()
+                    self.overlays.pop(key, None)
+                    if self.pointer_focus is ov:
+                        self.pointer_focus = None
+                    ov = None
+            if ov is None:
+                try:
+                    ov = Overlay(self.wl, self, d["kind"], key, d["output"],
+                                 d["w"], d["h"], d["anchor"], d["margins"],
+                                 d["meta"], d["x_abs"], d["y_abs"])
+                    self.overlays[key] = ov
+                except Exception as exc:
+                    log("overlay create failed %r: %r" % (key, exc))
+                    continue
+            else:
+                ov.update_margin(d["margins"])
+                ov.update_meta(d["meta"])
+                ov.x_abs = d["x_abs"]
+                ov.y_abs = d["y_abs"]
+
+    # --- pointer ------------------------------------------------------------
+    def pointer_enter(self, overlay, serial, sx, sy):
+        self.pointer_focus = overlay
+        self.pointer_x = sx
+        self.pointer_y = sy
+        self._update_hover(overlay, sx, sy)
+
+    def pointer_leave(self):
+        ov = self.pointer_focus
+        if ov is not None:
+            ov.set_hover(-1)
+        self.pointer_focus = None
+
+    def pointer_motion(self, sx, sy):
+        self.pointer_x = sx
+        self.pointer_y = sy
+        ov = self.pointer_focus
+        if ov is not None:
+            self._update_hover(ov, sx, sy)
+
+    def _update_hover(self, overlay, sx, sy):
+        if overlay.kind == "win":
+            btn_w = max(1, int(overlay.meta.get("btn_w", BTN_W_DEFAULT)))
+            if sy < 0 or sy >= overlay.surf_h or sx < 0:
+                hover = -1
+            else:
+                idx = int(sx // btn_w)
+                hover = idx if 0 <= idx < 3 else -1
+        else:
+            hover = 0 if (0 <= sx < overlay.surf_w and 0 <= sy < overlay.surf_h) else -1
+        overlay.set_hover(hover)
+
+    def pointer_button_press(self):
+        ov = self.pointer_focus
+        if ov is None:
+            return
+        if ov.kind == "win":
+            if 0 <= ov.hover < 3:
+                self.pending_actions.append(("win", ov.key[1], ov.hover))
+        else:
+            self.pending_actions.append(("tray", ov.key[1], 0))
+
+    # --- actions ------------------------------------------------------------
+    def _focused_view(self, analysis):
+        vid = analysis.get("focused_view")
+        if vid is not None:
+            return analysis["views"].get(vid)
+        for v in analysis["views"].values():
+            if v["visible"] and v["focused"]:
+                return v
+        return None
+
+    def _find_view(self, analysis, vid):
+        if vid in analysis["views"]:
+            return analysis["views"][vid]
+        for hv in analysis["hidden"]:
+            if hv["id"] == vid:
+                return hv
+        return None
+
+    def minimize_window(self, vid=None):
+        analysis = self.refresh_tree()
+        self._ensure_output_rects(analysis)
+        if vid is None:
+            v = self._focused_view(analysis)
+            if not v:
+                return False, "no focused window"
+            vid = v["id"]
+        else:
+            v = analysis["views"].get(vid)
+        hidden_ids = {h["id"] for h in analysis["hidden"]}
+        if vid in hidden_ids:
+            return True, "already minimized"
+        if v is None:
+            return False, "window not found"
+        was_floating = bool(v.get("floating", True))
+        self.minimize_hints[vid] = {
+            "was_floating": was_floating,
+            "seq": self.next_seq(),
+        }
+        self.maximized.pop(vid, None)
+        self.sway.command("[con_id=%d] move to scratchpad" % vid)
+        log("minimize id=%d app=%s floating=%s" % (vid, v.get("app_id"), was_floating))
+        self.reconcile_requested = True
+        return True, "ok"
+
+    def restore_window(self, vid):
+        analysis = self.refresh_tree()
+        self._ensure_output_rects(analysis)
+        hidden_ids = {h["id"] for h in analysis["hidden"]}
+        info = self.minimized.get(vid) or {}
+        hint = self.minimize_hints.get(vid) or {}
+        was_floating = info.get("was_floating", hint.get("was_floating", True))
+        if vid in hidden_ids:
+            cmd = "[con_id=%d] scratchpad show" % vid
+            if not was_floating:
+                cmd += "; [con_id=%d] floating disable" % vid
+            cmd += "; [con_id=%d] focus" % vid
+            self.sway.command(cmd)
+            self.minimized.pop(vid, None)
+            self.minimize_hints.pop(vid, None)
+            log("restore hidden id=%d floating=%s" % (vid, was_floating))
+            self.reconcile_requested = True
+            return True, "ok"
+        v = analysis["views"].get(vid)
+        if v is None:
+            self.minimized.pop(vid, None)
+            self.minimize_hints.pop(vid, None)
+            return False, "window not found"
+        self.minimized.pop(vid, None)
+        self.minimize_hints.pop(vid, None)
+        cur_ws = ""
+        try:
+            ws_list = self.sway.request(self.sway.GET_WORKSPACES)
+            for ws in ws_list or []:
+                if ws.get("focused"):
+                    cur_ws = ws.get("name") or ""
+                    break
+        except Exception:
+            pass
+        v_ws = (v.get("ws") or {}).get("name", "")
+        if cur_ws and v_ws and v_ws != cur_ws:
+            self.sway.command("[con_id=%d] move container to workspace current; [con_id=%d] focus" % (vid, vid))
+        else:
+            self.sway.command("[con_id=%d] focus" % vid)
+        self.reconcile_requested = True
+        return True, "ok"
+
+    def restore_next(self):
+        analysis = self.refresh_tree()
+        self._ensure_output_rects(analysis)
+        hidden_ids = {h["id"] for h in analysis["hidden"]}
+        if not self.minimized and hidden_ids:
+            self._update_minimized(analysis)
+        if self.minimized:
+            items = sorted(self.minimized.items(),
+                           key=lambda kv: (kv[1].get("seq", 0), kv[0]))
+            vid = items[-1][0]
+            return self.restore_window(vid)
+        if hidden_ids:
+            vid = next(iter(hidden_ids))
+            return self.restore_window(vid)
+        return False, "no minimized windows"
+
+    def _max_work_area(self, v):
+        ws = v.get("ws") or {}
+        wr = ws.get("rect") or (0, 0, 0, 0)
+        if wr[2] > 50 and wr[3] > 50:
+            return wr
+        out = v.get("out") or {}
+        orc = out.get("rect") or (0, 0, 1280, 800)
+        left = 160 if orc[2] > 500 else 0
+        return (orc[0] + left, orc[1] + 40, max(100, orc[2] - left - 10),
+                max(100, orc[3] - 40 - 84))
+
+    def maximize_window(self, vid=None):
+        analysis = self.refresh_tree()
+        self._ensure_output_rects(analysis)
+        if vid is None:
+            v = self._focused_view(analysis)
+            if not v:
+                return False, "no focused window"
+            vid = v["id"]
+        else:
+            v = analysis["views"].get(vid)
+        if v is None:
+            return False, "window not found"
+        if vid in self.maximized:
+            saved = self.maximized.pop(vid)
+            cmds = []
+            if saved.get("floating"):
+                if not v.get("floating"):
+                    cmds.append("[con_id=%d] floating enable" % vid)
+                cur_ws = (v.get("ws") or {}).get("name", "")
+                if not saved.get("ws") or saved.get("ws") == cur_ws:
+                    r = saved.get("rect")
+                    if r:
+                        cmds.append("[con_id=%d] resize set %d %d" % (vid, r[2], r[3]))
+                        cmds.append("[con_id=%d] move absolute position %d %d" % (vid, r[0], r[1]))
+            else:
+                if v.get("floating"):
+                    cmds.append("[con_id=%d] floating disable" % vid)
+            cmds.append("[con_id=%d] focus" % vid)
+            if cmds:
+                self.sway.command("; ".join(cmds))
+            log("maximize restore id=%d" % vid)
+            self.reconcile_requested = True
+            return True, "restored"
+        was_floating = bool(v.get("floating"))
+        outer = v.get("outer") or (0, 0, 100, 100)
+        ws_name = (v.get("ws") or {}).get("name", "")
+        self.maximized[vid] = {
+            "floating": was_floating,
+            "rect": outer,
+            "ws": ws_name,
+        }
+        wr = self._max_work_area(v)
+        cmds = []
+        if not was_floating:
+            cmds.append("[con_id=%d] floating enable" % vid)
+        cmds.append("[con_id=%d] resize set %d %d" % (vid, int(wr[2]), int(wr[3])))
+        cmds.append("[con_id=%d] move absolute position %d %d" % (vid, int(wr[0]), int(wr[1])))
+        cmds.append("[con_id=%d] focus" % vid)
+        self.sway.command("; ".join(cmds))
+        log("maximize id=%d area=%s floating=%s" % (vid, wr, was_floating))
+        self.reconcile_requested = True
+        return True, "maximized"
+
+    def close_window(self, vid=None):
+        analysis = self.refresh_tree()
+        self._ensure_output_rects(analysis)
+        if vid is None:
+            v = self._focused_view(analysis)
+            if not v:
+                return False, "no focused window"
+            vid = v["id"]
+        else:
+            v = analysis["views"].get(vid)
+        if v is None:
+            return False, "window not found"
+        pid = v.get("pid")
+        self.sway.command("[con_id=%d] kill" % vid)
+        if isinstance(pid, int) and pid > 1:
+            now = time.monotonic()
+            self.pending_close.append({
+                "id": vid, "pid": pid, "stage": 0, "deadline": now + 1.2,
+            })
+        self.maximized.pop(vid, None)
+        log("close id=%d app=%s pid=%s" % (vid, v.get("app_id"), pid))
+        self.reconcile_requested = True
+        return True, "ok"
+
+    def process_pending_close(self, now):
+        if not self.pending_close:
+            return
+        keep = []
+        for item in self.pending_close:
+            if item["id"] not in self.all_view_ids:
+                continue
+            if now < item["deadline"]:
+                keep.append(item)
+                continue
+            pid = item["pid"]
+            try:
+                if item["stage"] == 0:
+                    os.kill(pid, signal.SIGTERM)
+                    item["stage"] = 1
+                    item["deadline"] = now + 0.8
+                    keep.append(item)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception as exc:
+                log("close kill pid=%d failed: %r" % (pid, exc))
+        self.pending_close = keep
+
+    def process_actions(self):
+        if not self.pending_actions:
+            return
+        actions = self.pending_actions
+        self.pending_actions = []
+        for kind, vid, btn in actions:
+            try:
+                if kind == "tray":
+                    self.restore_window(vid)
+                elif btn == 0:
+                    self.minimize_window(vid)
+                elif btn == 1:
+                    self.maximize_window(vid)
+                elif btn == 2:
+                    self.close_window(vid)
+            except Exception as exc:
+                log("action error %r: %r\n%s" % ((kind, vid, btn), exc, traceback.format_exc()))
+
+    def reload_theme_if_needed(self, now):
+        if now < self.next_theme_check:
+            return
+        self.next_theme_check = now + 1.0
+        mtime = self._theme_mtime()
+        if mtime != self.colors_mtime:
+            self.colors_mtime = mtime
+            self.colors = load_theme()
+            for ov in self.overlays.values():
+                if ov.configured:
+                    ov.redraw()
+
+    # --- command socket -----------------------------------------------------
+    def accept_cmds(self):
+        while True:
+            try:
+                conn, _addr = self.cmd_srv.accept()
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+            conn.setblocking(False)
+            self.cmd_conns.append([conn, b""])
+
+    def handle_cmd_conn(self, entry):
+        conn, buf = entry
+        try:
+            data = conn.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if not data:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if entry in self.cmd_conns:
+                self.cmd_conns.remove(entry)
+            return
+        buf += data
+        if b"\n" not in buf:
+            entry[1] = buf
+            return
+        line = buf.split(b"\n", 1)[0]
+        try:
+            req = json.loads(line.decode("utf-8", "replace"))
+        except Exception:
+            req = {"cmd": line.decode("utf-8", "replace").strip()}
+        resp = self.handle_command(req)
+        try:
+            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+        if entry in self.cmd_conns:
+            self.cmd_conns.remove(entry)
+
+    def handle_command(self, req):
+        cmd = req.get("cmd", "")
+        vid = req.get("id")
+        if vid is not None:
+            try:
+                vid = int(vid)
+            except Exception:
+                vid = None
+        try:
+            if cmd == "ping":
+                return {"ok": True, "pid": os.getpid()}
+            if cmd == "status":
+                return {
+                    "ok": True,
+                    "pid": os.getpid(),
+                    "wayland": bool(self.wl and self.wl.valid),
+                    "overlays": len(self.overlays),
+                    "minimized": [
+                        {"id": k, "app_id": v.get("app_id"),
+                         "was_floating": v.get("was_floating")}
+                        for k, v in sorted(self.minimized.items(),
+                                           key=lambda kv: kv[1].get("seq", 0))
+                    ],
+                    "maximized": list(self.maximized.keys()),
+                    "views": len(self.last_analysis.get("views", {})),
+                }
+            if cmd == "list":
+                return {"ok": True, "views": [
+                    {"id": v["id"], "app_id": v["app_id"], "title": v["title"],
+                     "focused": v["focused"], "visible": v["visible"],
+                     "titlebar": v["titlebar"], "outer": v["outer"]}
+                    for v in self.last_analysis.get("views", {}).values()
+                ]}
+            if cmd == "restore-next":
+                ok, msg = self.restore_next()
+                return {"ok": ok, "message": msg}
+            if cmd == "restore":
+                if vid is None:
+                    return {"ok": False, "message": "id required"}
+                ok, msg = self.restore_window(vid)
+                return {"ok": ok, "message": msg}
+            if cmd == "minimize":
+                ok, msg = self.minimize_window(vid)
+                return {"ok": ok, "message": msg}
+            if cmd == "maximize":
+                ok, msg = self.maximize_window(vid)
+                return {"ok": ok, "message": msg}
+            if cmd == "close":
+                ok, msg = self.close_window(vid)
+                return {"ok": ok, "message": msg}
+            if cmd == "reload":
+                self.colors = load_theme()
+                self.colors_mtime = self._theme_mtime()
+                for ov in self.overlays.values():
+                    if ov.configured:
+                        ov.redraw()
+                self.reconcile_requested = True
+                return {"ok": True}
+            if cmd == "quit":
+                self.running = False
+                return {"ok": True}
+            return {"ok": False, "message": "unknown command: %s" % cmd}
+        except Exception as exc:
+            log("command %s failed: %r\n%s" % (cmd, exc, traceback.format_exc()))
+            return {"ok": False, "message": str(exc)}
+
+    # --- main loop ----------------------------------------------------------
+    def poll_once(self, timeout_ms):
+        wl = self.wl
+        prepared = False
+        wl_readable = False
+        if wl is not None and wl.valid:
+            while True:
+                r = wl.lib.wl_display_prepare_read(wl.display)
+                if r == 0:
+                    prepared = True
+                    break
+                if wl.lib.wl_display_dispatch_pending(wl.display) < 0:
+                    wl.valid = False
+                    break
+            if wl.valid:
+                wl.lib.wl_display_flush(wl.display)
+
+        poller = select.poll()
+        fdmap = {}
+        if wl is not None and wl.valid:
+            poller.register(wl.fd, select.POLLIN)
+            fdmap[wl.fd] = ("wl", None)
+        if self.sway is not None and self.sway.sub_sock is not None:
+            try:
+                sfd = self.sway.sub_sock.fileno()
+                poller.register(sfd, select.POLLIN)
+                fdmap[sfd] = ("sway", None)
+            except Exception:
+                pass
+        if self.cmd_srv is not None:
+            try:
+                cfd = self.cmd_srv.fileno()
+                poller.register(cfd, select.POLLIN)
+                fdmap[cfd] = ("cmd", None)
+            except Exception:
+                pass
+        for entry in list(self.cmd_conns):
+            try:
+                cfd = entry[0].fileno()
+                poller.register(cfd, select.POLLIN)
+                fdmap[cfd] = ("conn", entry)
+            except Exception:
+                pass
+        try:
+            events = poller.poll(max(0, timeout_ms))
+        except Exception:
+            events = []
+
+        for fd, ev in events:
+            kind, extra = fdmap.get(fd, (None, None))
+            if kind == "wl":
+                wl_readable = True
+            elif kind == "sway":
+                for typ, _payload in self.sway.poll_events():
+                    if typ == SwayIPC.EVENT_SHUTDOWN:
+                        self.running = False
+                    else:
+                        self.reconcile_requested = True
+            elif kind == "cmd":
+                self.accept_cmds()
+            elif kind == "conn":
+                self.handle_cmd_conn(extra)
+
+        if wl is not None and wl.valid:
+            if wl_readable:
+                if wl.lib.wl_display_read_events(wl.display) < 0:
+                    wl.valid = False
+            elif prepared:
+                wl.lib.wl_display_cancel_read(wl.display)
+            if wl.valid:
+                if wl.lib.wl_display_dispatch_pending(wl.display) < 0:
+                    wl.valid = False
+                if wl.valid:
+                    wl.process_pending()
+                    for ov in list(self.overlays.values()):
+                        ov.apply_configure()
+
+    def run(self):
+        log("daemon start pid=%d run_dir=%s" % (os.getpid(), RUN_DIR))
+        if not self.connect_sway():
+            log("sway unavailable, exiting")
+            return 1
+        self.setup_cmd_socket()
+        self.connect_wayland()
+        try:
+            self.poll_tree()
+        except Exception as exc:
+            log("initial poll failed: %r\n%s" % (exc, traceback.format_exc()))
+        while self.running:
+            now = time.monotonic()
+            self.ensure_wayland(now)
+            if now >= self.next_poll or self.reconcile_requested:
+                self.reconcile_requested = False
+                try:
+                    self.poll_tree()
+                except Exception as exc:
+                    log("poll failed: %r" % (exc,))
+                self.next_poll = time.monotonic() + POLL_INTERVAL
+                now = time.monotonic()
+            self.process_actions()
+            self.process_pending_close(now)
+            self.reload_theme_if_needed(now)
+            if not self.running:
+                break
+            timeout = max(0.0, self.next_poll - time.monotonic())
+            timeout_ms = int(max(5, min(200, timeout * 1000)))
+            try:
+                self.poll_once(timeout_ms)
+            except Exception as exc:
+                log("poll_once failed: %r\n%s" % (exc, traceback.format_exc()))
+                time.sleep(0.05)
+        self.cleanup()
+        log("daemon exit")
+        return 0
+
+    def cleanup(self):
+        try:
+            for ov in list(self.overlays.values()):
+                ov.destroy()
+            self.overlays.clear()
+        except Exception:
+            pass
+        try:
+            if self.cmd_srv is not None:
+                self.cmd_srv.close()
+        except Exception:
+            pass
+        for entry in list(self.cmd_conns):
+            try:
+                entry[0].close()
+            except Exception:
+                pass
+        try:
+            os.unlink(SOCKET_PATH)
+        except Exception:
+            pass
+        try:
+            os.unlink(PID_FILE)
+        except Exception:
+            pass
+        if self.sway is not None:
+            self.sway.close()
+        if self.wl is not None:
+            self.wl.close()
+
+
+# ------------------------------------------------------------------------------
+# CLI
+# ------------------------------------------------------------------------------
+def daemon_running():
+    if not os.path.exists(SOCKET_PATH):
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(SOCKET_PATH)
+        s.close()
+        return True
+    except Exception:
+        try:
+            s.close()
+        except Exception:
+            pass
+        return False
+
+
+def send_command(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    s.connect(SOCKET_PATH)
+    s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+    buf = b""
+    while b"\n" not in buf:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+    s.close()
+    if not buf:
+        raise RuntimeError("empty response")
+    return json.loads(buf.split(b"\n", 1)[0].decode("utf-8", "replace"))
+
+
+def cli_fallback(args):
+    cmd = args[0]
+    vid = None
+    if len(args) > 1:
+        try:
+            vid = int(args[1])
+        except Exception:
+            vid = None
+    try:
+        sway = SwayIPC()
+    except Exception as exc:
+        print("kos-window: Sway недоступен: %s" % exc, file=sys.stderr)
+        return 1
+    try:
+        analysis = analyze_tree(sway.get_tree())
+        if cmd == "restore-next":
+            hidden = analysis["hidden"]
+            if not hidden:
+                print("kos-window: нет свёрнутых окон", file=sys.stderr)
+                return 1
+            vid = hidden[-1]["id"]
+            sway.command("[con_id=%d] scratchpad show; [con_id=%d] focus" % (vid, vid))
+            return 0
+        if cmd == "restore":
+            if vid is None:
+                return 1
+            hidden_ids = {h["id"] for h in analysis["hidden"]}
+            if vid in hidden_ids:
+                sway.command("[con_id=%d] scratchpad show; [con_id=%d] focus" % (vid, vid))
+            else:
+                sway.command("[con_id=%d] focus" % vid)
+            return 0
+        if cmd == "minimize":
+            if vid is None:
+                fv = analysis.get("focused_view")
+                if fv is None:
+                    return 1
+                vid = fv
+            sway.command("[con_id=%d] move to scratchpad" % vid)
+            return 0
+        if cmd == "close":
+            if vid is None:
+                vid = analysis.get("focused_view")
+            if vid is None:
+                return 1
+            sway.command("[con_id=%d] kill" % vid)
+            return 0
+        if cmd == "maximize":
+            v = analysis["views"].get(vid) if vid is not None else None
+            if v is None and analysis.get("focused_view") is not None:
+                v = analysis["views"].get(analysis["focused_view"])
+            if v is None:
+                return 1
+            ws = v.get("ws") or {}
+            wr = ws.get("rect") or (0, 0, 0, 0)
+            if wr[2] <= 50 or wr[3] <= 50:
+                print("kos-window: демон не запущен, развернуть можно только в окно", file=sys.stderr)
+                return 1
+            sway.command("[con_id=%d] floating enable; [con_id=%d] resize set %d %d; [con_id=%d] move absolute position %d %d; [con_id=%d] focus" % (
+                v["id"], v["id"], wr[2], wr[3], v["id"], wr[0], wr[1], v["id"]))
+            return 0
+        if cmd in ("status", "list"):
+            print(json.dumps({"daemon": False, "views": len(analysis["views"]),
+                              "hidden": len(analysis["hidden"])}, ensure_ascii=False))
+            return 0
+    finally:
+        sway.close()
+    return 1
+
+
+def print_usage():
+    print("""kos-window — кнопки окон и трей свёрнутых (Sway + Wayland layer-shell)
+
+  kos-window daemon                 запустить демон (из sway config)
+  kos-window restore-next           вернуть последнее свёрнутое окно
+  kos-window restore <id>           вернуть окно con_id
+  kos-window minimize [id]          свернуть окно (по умолчанию активное)
+  kos-window maximize [id]          развернуть/вернуть окно (toggle)
+  kos-window close [id]             закрыть окно
+  kos-window status | list | reload | ping
+""")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        args = ["status"]
+    cmd = args[0]
+    if cmd in ("-h", "--help", "help"):
+        print_usage()
+        return 0
+    if cmd == "daemon":
+        if daemon_running():
+            return 0
+        d = Daemon()
+        return d.run()
+
+    if cmd not in ("restore-next", "restore", "minimize", "maximize", "close",
+                   "status", "list", "reload", "ping"):
+        print("kos-window: неизвестная команда %s" % cmd, file=sys.stderr)
+        print_usage()
+        return 2
+
+    req = {"cmd": cmd}
+    if len(args) > 1:
+        try:
+            req["id"] = int(args[1])
+        except Exception:
+            print("kos-window: id должен быть числом", file=sys.stderr)
+            return 2
+
+    if daemon_running():
+        try:
+            resp = send_command(req)
+            if cmd == "status":
+                print(json.dumps(resp, ensure_ascii=False, indent=2))
+            elif cmd == "list":
+                print(json.dumps(resp, ensure_ascii=False, indent=2))
+            elif resp.get("ok"):
+                print("ok")
+            else:
+                print("kos-window: %s" % resp.get("message", "error"), file=sys.stderr)
+            return 0 if resp.get("ok") else 1
+        except Exception as exc:
+            log("cli command %s failed: %r" % (cmd, exc))
+
+    return cli_fallback(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+KOS_WINDOW_PY

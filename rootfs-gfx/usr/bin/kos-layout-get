@@ -1,0 +1,75 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — текущая раскладка клавиатуры.
+# ==============================================================================
+# Использование:
+#   kos-layout-get            подпись для панели (EN/RU)
+#   kos-layout-get --index    индекс активной раскладки (0..N-1)
+#   kos-layout-get --count    число раскладок
+#   kos-layout-get --name     имя активной раскладки из Sway
+#   kos-layout-get --code     код раскладки из layout.conf (us/ru)
+#
+# Без Sway подпись берётся из state-файла /run/kos/layout (его обновляют
+# kos-layout-toggle и kos-layout-watch).
+# ==============================================================================
+
+_kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_kos_layout_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_kos_layout_lib" ]; then
+    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _kos_layout_lib=/usr/bin/kos-layout-lib
+    fi
+fi
+if [ -z "$_kos_layout_lib" ] || [ ! -r "$_kos_layout_lib" ]; then
+    echo "kos-layout-get: не найден kos-layout-lib" >&2
+    exit 1
+fi
+. "$_kos_layout_lib"
+kl_load_conf
+
+usage() {
+    echo "kos-layout-get — текущая раскладка клавиатуры (Sway)"
+    echo "  kos-layout-get | --index | --count | --name | --code"
+}
+
+case "${1:-}" in
+    ''|--label|label)
+        if _lbl=$(kl_current_label) && [ -n "$_lbl" ]; then
+            printf '%s\n' "$_lbl"
+        else
+            exit 1
+        fi
+        ;;
+    --index|index|-i)
+        _q=$(kl_query_sway) || exit 1
+        printf '%s\n' "${_q%%|*}"
+        ;;
+    --count|count|-n)
+        _q=$(kl_query_sway) || exit 1
+        _rest=${_q#*|}
+        printf '%s\n' "${_rest%%|*}"
+        ;;
+    --name|name)
+        _q=$(kl_query_sway) || exit 1
+        _rest=${_q#*|}
+        printf '%s\n' "${_rest#*|}"
+        ;;
+    --code|code)
+        _q=$(kl_query_sway) || exit 1
+        _idx=${_q%%|*}
+        case "$_idx" in ''|*[!0-9]*) exit 1 ;; esac
+        _code=$(kl_csv_get "$KL_LAYOUTS" "$((_idx + 1))") || exit 1
+        [ -n "$_code" ] || exit 1
+        printf '%s\n' "$_code"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        echo "kos-layout-get: неизвестный аргумент '$1'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

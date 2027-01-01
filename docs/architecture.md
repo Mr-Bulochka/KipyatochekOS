@@ -22,11 +22,17 @@
    док), виджеты в окнах foot — `kos-dash` (чашка, имя, цитата), `kos-fetch`
    (сводка о системе) и `kos-sys` (монитор), — полосу ярлыков
    `kos-desktop --band`, а также `kos-arrange` (расстановка окон),
-   `kos-daynight` (тема по времени суток, обои и панели), `kos-festive-auto`
-   (таймер салюта 1 января) и через 2 секунды `kos-festive boot` (обои
-   праздничного режима, если он включён), и, если включено, kOSb. Меню
-   (`kos-menu`), настройки (`kos-settings`) и календарь (`kos-cal`) —
-   терминальные скрипты в окнах foot. Подписи интерфейса берутся из
+   `kos-window daemon` (кнопки свернуть/развернуть/закрыть в шапке активного
+   окна и трей свёрнутых), `kos-layout-watch` (индикатор раскладки в часах),
+   `kos-daynight` (тема по времени суток, обои и панели; он же запускает
+   `kos-wallpaperd` для плавной анимации обоев), `kos-festive-auto` (таймер
+   салюта 1 января) и через 2 секунды `kos-festive boot` (обои праздничного
+   режима, если он включён), и, если включено, kOSb. Меню (`kos-menu`),
+   настройки (`kos-settings`) и календарь (`kos-cal`) — терминальные скрипты
+   в окнах foot. Через 4 секунды после старта Sway запускает
+   `kos-welcome --if-needed` (приветствие при первом входе), а
+   `kos-login-start` блокирует экран при старте сессии, если задан пароль и
+   включён `login_lock`. Подписи интерфейса берутся из
    `/usr/share/kos/i18n/*.tsv` через `/usr/bin/kos-lang-env` (язык —
    `/persist/kos-lang.conf` или `/run/kos/kos-lang.conf`, по умолчанию `ru`).
 
@@ -42,16 +48,21 @@ rootfs/                 базовый слой: init, TUI, пресеты, ко
   etc/kos/presets/      пресеты оформления
 
 rootfs-gfx/             графический слой
-  etc/kos/sway/         конфиг Sway (клавиши, столы, правила окон)
+  etc/kos/sway/         конфиг Sway (клавиши, столы, правила окон, шапки)
+  etc/kos/sway/lock.conf  блокировка Super+L и автозапуск swayidle
+  etc/kos/layout.conf   раскладки us,ru, подписи EN,RU и сигнал Waybar
+  etc/kos/screenlock.conf  автоблокировка, login_lock, запасной фон
+  etc/kos/accessibility.conf  крупный шрифт, контраст, reduce_motion
   etc/kos/templates/waybar/  шаблоны Waybar (верхняя панель, сайдбар, док)
   etc/kos/waybar/       готовые панели по умолчанию (дневная палитра)
   etc/kos/theme.conf    палитра «день/ночь» по умолчанию
-  etc/kos/wallpapers/   24 плавных кадра обоев 1920x1080 (по часу) с
+  etc/kos/wallpapers/   24 статичных кадра обоев 1920x1080 (по часу) с
                         пиксельными солнцем, луной и свечением; там же
-                        kos-newyear-day.png и kos-newyear-night.png
+                        anim/ (day.png, night.png, shimmer-00..15.png,
+                        anim.json) для kos-wallpaperd и
+                        kos-newyear-day.png / kos-newyear-night.png
   etc/kos/wallpaper.png дневной запасной кадр обоев
   etc/kos/kos-newyear-lock.png  новогодний экран блокировки 1920x1080
-  etc/kos/sway/lock.conf  блокировка Super+L и автозапуск swayidle
   etc/kos/ascii/        ASCII-арт (чашка для kos-dash и kos-fetch)
   etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
   etc/kosb/             стартовая страница и расширение kOSb
@@ -62,8 +73,17 @@ rootfs-gfx/             графический слой
   usr/bin/kos-dash      центральный виджет (чашка, имя, цитата)
   usr/bin/kos-fetch     сводка о системе (Rust)
   usr/bin/kos-sys       системный монитор
-  usr/bin/kos-menu      меню по Super+Space (окно foot)
+  usr/bin/kos-menu      меню по Super+Shift+M (окно foot)
+  usr/bin/kos-sidebar   лаунчер окон в сайдбаре (текущий стол, 1:home)
+  usr/bin/kos-window    кнопки окон в шапке и трей свёрнутых
+  usr/bin/kos-layout-toggle, kos-layout-watch, kos-layout-get, kos-layout-lib
+                        раскладка EN/RU и индикатор в часах
   usr/bin/kos-daynight  тема по времени суток, обои и панели
+  usr/bin/kos-wallpaperd  плавные обои (layer-shell, 2 кадра/с)
+  usr/bin/kos-welcome   приветствие первого входа (--if-needed)
+  usr/bin/kos-screenlock, kos-lock, kos-login-start  экран блокировки
+  usr/bin/kos-browser   запуск Chromium/kOSb (профиль, флаги, лог)
+  usr/bin/kos-clock     часы верхней панели с текущей раскладкой
   usr/bin/kos-festive, kos-festive-auto  праздничный режим и таймер салюта
   usr/bin/kos-salute, kos-newyear-art  окно салюта и PNG-спрайты (Rust + SDL2)
   usr/bin/kos-lang, kos-lang-env  язык интерфейса ru/en и функция t()
@@ -111,8 +131,11 @@ docs/                   эта документация
 ```
 
 Стандартный интерфейс: Sway запускает `kos-desktop --band` (полоса ярлыков
-рабочего стола), терминальные `kos-menu`, `kos-settings`, `kos-cal` и
-модули Waybar (верхняя панель, сайдбар, нижний док). Полный режим
+рабочего стола), терминальные `kos-menu`, `kos-settings`, `kos-cal`,
+`kos-window` (кнопки в шапках окон и трей свёрнутых), `kos-layout-watch`
+(индикатор раскладки), `kos-daynight`/`kos-wallpaperd` (тема и плавные
+обои), `kos-welcome --if-needed` (первый вход) и модули Waybar (верхняя
+панель, сайдбар-лаунчер `kos-sidebar`, нижний док). Полный режим
 `kos-desktop` и пиксельные `kos-settings-pixel`/`kos-cal-pixel` в нём не
 запускаются; `kos-shortcuts render` умеет собирать нижний таскбар по
 конфигу ярлыков.
@@ -126,8 +149,8 @@ docs/                   эта документация
   всегда запускает его, кэшированные пакеты не скачиваются заново;
 - `build/build.ps1` — базовый initramfs (busybox, модули ядра, persist-диск);
 - `build/build-alpha.ps1` — полный alpha-образ: базовый слой + пакеты +
-  `rootfs/` + `rootfs-gfx/` + обои (плавный фон с пиксельным светилом),
-  новогодние спрайты (`gen_newyear.py`) и ассеты;
+  `rootfs/` + `rootfs-gfx/` + обои и ассеты анимации `anim/` (плавный фон с
+  пиксельным светилом), новогодние спрайты (`gen_newyear.py`) и ассеты;
 - `build/build-beta.ps1` — бета-образ тем же конвейером (версия из `VERSION`):
   `kOS-beta-initramfs.cpio.gz`, `kOS-beta.iso`, `kOS-beta-vmlinuz`,
   `kOS-beta.sha256`, `kOS-beta.version`, `kOS-beta-build.txt` и общий
@@ -142,11 +165,12 @@ docs/                   эта документация
 - `build/mkiso.py` — ISO с syslinux (BIOS и UEFI);
 - `build/mkfat.py` — диск `/persist` (FAT32);
 - `build/gen_wallpaper.py`, `gen_newyear.py`, `gen_ui_assets.py`,
-  `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы плавных
-  обоев 1920x1080 с пиксельными солнцем, луной и свечением, новогодних
-  спрайтов и обоев (`kos-newyear-*.png`, `kos-newyear-lock.png`), иконок
-  Nerd Font (`kos-icons`), шаблонов Waybar, ASCII-чашки и загрузочного
-  чайника;
+  `gen_theme_assets.py`, `gen_cup.py`, `gen_teapot.py` — генераторы
+  24 статичных кадров и ассетов анимации обоев 1920x1080 (`anim/day.png`,
+  `night.png`, `shimmer-00..15.png`, `anim.json`) с пиксельными солнцем,
+  луной и свечением, новогодних спрайтов и обоев (`kos-newyear-*.png`,
+  `kos-newyear-lock.png`), иконок Nerd Font (`kos-icons`), шаблонов Waybar,
+  ASCII-чашки и загрузочного чайника;
 - `build/kos_repo.py` — локальный APK-репозиторий (`kos-tools`, `kos-games`,
   `kos-docs`, `kos-meta`, подписанный `APKINDEX.tar.gz`, публичный ключ);
 - `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты пиксельного
@@ -171,8 +195,10 @@ docs/                   эта документация
 
 На диск кладётся initramfs целиком, поэтому все файлы графического слоя
 (`rootfs-gfx`: `kos-dash`, `kos-fetch`, `kos-sys`, `kos-menu`, `kos-settings`,
-`kos-cal`, панели Waybar, плавные обои 1920x1080 с пиксельным светилом,
-шрифт CaskaydiaCove NF) попадают в установленную систему автоматически —
+`kos-cal`, `kos-window`, `kos-sidebar`, `kos-layout-*`, `kos-wallpaperd`,
+`kos-welcome`, `kos-screenlock`, панели Waybar, статичные кадры и ассеты
+анимации обоев 1920x1080, шрифт CaskaydiaCove NF) попадают в установленную
+систему автоматически —
 отдельно их копировать не нужно. При загрузке прошивка запускает syslinux с
 раздела `KOSBOOT`, syslinux загружает ядро и initramfs, а `/init` находит
 `KOSDATA` по метке (на любом диске, не только `/dev/vda`) и монтирует его
@@ -203,8 +229,9 @@ docs/                   эта документация
 - `build/test-boot.ps1` — быстрая проверка текстовых режимов;
 - проверка вручную в гостевой системе: `kos-festive status`,
   `kos-festive on`/`off`, `kos-festive-auto --check`, `kos-lang get`,
-  `kos-lang set en`/`ru`, `apk update` и
-  `apk add --no-network kos-meta` (локальный репозиторий kOS).
+  `kos-lang set en`/`ru`, `kos-layout-get`, `kos-wallpaperd --status`,
+  `kos-window status`, `kos-screenlock status`, `kos-welcome --status`,
+  `apk update` и `apk add --no-network kos-meta` (локальный репозиторий kOS).
 
 ## Экспериментальное ядро
 

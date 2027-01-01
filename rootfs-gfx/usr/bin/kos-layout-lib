@@ -1,0 +1,467 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — общие функции раскладки клавиатуры.
+# ==============================================================================
+# Подключается из kos-clock, kos-layout-toggle, kos-layout-watch,
+# kos-layout-get:
+#   . /usr/bin/kos-layout-lib
+#
+# Активная раскладка читается из Sway: swaymsg -t get_inputs -r
+# (JSON разбирается awk, без jq). Если Sway недоступен, используется
+# state-файл /run/kos/layout, который пишут kos-layout-toggle/watch.
+#
+# Переменные:
+#   KOS_LAYOUT_CONF  — конфиг (по умолчанию /etc/kos/layout.conf)
+#   KOS_RUN_DIR      — каталог состояния (по умолчанию /run/kos)
+#   KOS_LAYOUT_STATE — state-файл (перекрывает state_file из конфига)
+#   KOS_LAYOUT_LOG   — лог ошибок (по умолчанию /run/kos/layout.log)
+#   KOS_SWAYMSG      — путь к swaymsg (для тестов)
+# ==============================================================================
+
+KOS_LAYOUT_CONF="${KOS_LAYOUT_CONF:-/etc/kos/layout.conf}"
+KOS_RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+KOS_LAYOUT_LOG="${KOS_LAYOUT_LOG:-$KOS_RUN_DIR/layout.log}"
+
+kl_log() {
+    _msg=$1
+    case "$KOS_LAYOUT_LOG" in
+        */*)
+            _ldir=${KOS_LAYOUT_LOG%/*}
+            [ -n "$_ldir" ] && [ ! -d "$_ldir" ] && mkdir -p "$_ldir" 2>/dev/null
+            ;;
+    esac
+    printf '%s kos-layout: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$_msg" >> "$KOS_LAYOUT_LOG" 2>/dev/null || true
+}
+
+kl_load_conf() {
+    KL_LAYOUTS="us,ru"
+    KL_LABELS="EN,RU"
+    KL_WB_SIGNAL="8"
+    KL_STATE_FILE=""
+    if [ -r "$KOS_LAYOUT_CONF" ]; then
+        while IFS= read -r _line; do
+            _line=$(printf '%s' "$_line" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+            [ -n "$_line" ] || continue
+            case "$_line" in
+                *=*) ;;
+                *) continue ;;
+            esac
+            _key=${_line%%=*}
+            _val=${_line#*=}
+            _key=$(printf '%s' "$_key" | sed 's/[[:space:]]*$//')
+            _val=$(printf '%s' "$_val" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+            case "$_val" in
+                \"*\") _val=${_val#\"}; _val=${_val%\"} ;;
+                \'*\') _val=${_val#\'}; _val=${_val%\'} ;;
+            esac
+            case "$_key" in
+                layouts) KL_LAYOUTS=$_val ;;
+                labels) KL_LABELS=$_val ;;
+                waybar_signal) KL_WB_SIGNAL=$_val ;;
+                state_file) KL_STATE_FILE=$_val ;;
+            esac
+        done <<EOF
+$(tr -d '\r' < "$KOS_LAYOUT_CONF" 2>/dev/null)
+EOF
+    fi
+    [ -n "${KOS_LAYOUT_STATE:-}" ] && KL_STATE_FILE=$KOS_LAYOUT_STATE
+    if [ -n "$KL_STATE_FILE" ]; then
+        case "$KL_STATE_FILE" in
+            /*) ;;
+            *) KL_STATE_FILE="$KOS_RUN_DIR/$KL_STATE_FILE" ;;
+        esac
+    else
+        KL_STATE_FILE="$KOS_RUN_DIR/layout"
+    fi
+    case "$KL_WB_SIGNAL" in ''|*[!0-9]*) KL_WB_SIGNAL=8 ;; esac
+    [ -n "$KL_LAYOUTS" ] || KL_LAYOUTS="us,ru"
+    [ -n "$KL_LABELS" ] || KL_LABELS="EN,RU"
+    return 0
+}
+
+kl_csv_get() { # $1 csv, $2 номер элемента (с 1)
+    _csv=$1
+    _n=$2
+    case "$_n" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_n" -ge 1 ] || return 1
+    _ci=1
+    while [ "$_ci" -lt "$_n" ]; do
+        case "$_csv" in
+            *,*) _csv=${_csv#*,} ;;
+            *) return 1 ;;
+        esac
+        _ci=$((_ci + 1))
+    done
+    printf '%s' "${_csv%%,*}"
+    return 0
+}
+
+kl_label_for_index() { # $1 индекс раскладки (с 0) -> подпись
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    _n=$(( $1 + 1 ))
+    _lbl=$(kl_csv_get "$KL_LABELS" "$_n")
+    if [ -n "$_lbl" ]; then
+        printf '%s' "$_lbl"
+        return 0
+    fi
+    _code=$(kl_csv_get "$KL_LAYOUTS" "$_n")
+    if [ -n "$_code" ]; then
+        printf '%s' "$_code" | tr 'a-z' 'A-Z'
+        return 0
+    fi
+    return 1
+}
+
+kl_label_for_name() { # $1 xkb_active_layout_name из Sway -> подпись
+    _nm=$1
+    [ -n "$_nm" ] || return 1
+    _low=$(printf '%s' "$_nm" | tr 'A-Z' 'a-z')
+    case "$_low" in
+        *russian*) printf 'RU'; return 0 ;;
+        *english*) printf 'EN'; return 0 ;;
+        *ukrain*) printf 'UA'; return 0 ;;
+        *german*) printf 'DE'; return 0 ;;
+        *french*) printf 'FR'; return 0 ;;
+        *spanish*) printf 'ES'; return 0 ;;
+        *italian*) printf 'IT'; return 0 ;;
+        *portuguese*) printf 'PT'; return 0 ;;
+        *polish*) printf 'PL'; return 0 ;;
+        *czech*) printf 'CZ'; return 0 ;;
+        *turkish*) printf 'TR'; return 0 ;;
+        *belarus*) printf 'BE'; return 0 ;;
+        *kazakh*) printf 'KK'; return 0 ;;
+        *georgian*) printf 'KA'; return 0 ;;
+        *hebrew*) printf 'HE'; return 0 ;;
+        *arabic*) printf 'AR'; return 0 ;;
+        *greek*) printf 'GR'; return 0 ;;
+        *swedish*) printf 'SE'; return 0 ;;
+        *norwegian*) printf 'NO'; return 0 ;;
+        *danish*) printf 'DK'; return 0 ;;
+        *finnish*) printf 'FI'; return 0 ;;
+        *dutch*) printf 'NL'; return 0 ;;
+    esac
+    _short=$(printf '%s' "$_nm" | sed 's/[^A-Za-z].*//' | cut -c1-2 | tr 'a-z' 'A-Z')
+    if [ -n "$_short" ]; then
+        printf '%s' "$_short"
+        return 0
+    fi
+    return 1
+}
+
+kl_swaymsg_bin() {
+    if [ -n "${KOS_SWAYMSG:-}" ]; then
+        printf '%s' "$KOS_SWAYMSG"
+        return 0
+    fi
+    command -v swaymsg 2>/dev/null || return 1
+}
+
+kl_sway_sock() {
+    if [ -n "${SWAYSOCK:-}" ]; then
+        printf '%s' "$SWAYSOCK"
+        return 0
+    fi
+    _uid=$(id -u 2>/dev/null || printf '0')
+    for _sd in "${XDG_RUNTIME_DIR:-}" "/run/user/$_uid" /run/user/0 /tmp; do
+        [ -n "$_sd" ] || continue
+        for _ss in "$_sd"/sway-ipc.*.sock; do
+            [ -S "$_ss" ] || continue
+            printf '%s' "$_ss"
+            return 0
+        done
+    done
+    return 1
+}
+
+kl_sway_cmd() {
+    _sm=$(kl_swaymsg_bin) || return 127
+    _sock=$(kl_sway_sock 2>/dev/null) || _sock=""
+    if [ -n "$_sock" ] && [ -z "${SWAYSOCK:-}" ]; then
+        "$_sm" -s "$_sock" "$@"
+    else
+        "$_sm" "$@"
+    fi
+}
+
+kl_sway_json() {
+    _sm=$(kl_swaymsg_bin) || return 1
+    _sock=$(kl_sway_sock 2>/dev/null) || _sock=""
+    if command -v timeout >/dev/null 2>&1; then
+        if [ -n "$_sock" ] && [ -z "${SWAYSOCK:-}" ]; then
+            timeout 2 "$_sm" -s "$_sock" -t get_inputs -r 2>/dev/null
+        else
+            timeout 2 "$_sm" -t get_inputs -r 2>/dev/null
+        fi
+    else
+        if [ -n "$_sock" ] && [ -z "${SWAYSOCK:-}" ]; then
+            "$_sm" -s "$_sock" -t get_inputs -r 2>/dev/null
+        else
+            "$_sm" -t get_inputs -r 2>/dev/null
+        fi
+    fi
+}
+
+kl_parse_sway() {
+    # Вход: JSON от swaymsg -t get_inputs -r (массив устройств).
+    # Выход: "индекс|число_раскладок|имя_активной_раскладки".
+    # Берём клавиатуру с наибольшим числом раскладок (как Waybar sway/language).
+    awk '
+    {
+        buf = buf $0 "\n"
+    }
+    END {
+        n = length(buf)
+        nt = 0
+        i = 1
+        while (i <= n) {
+            c = substr(buf, i, 1)
+            if (c == "\"") {
+                i++
+                s = ""
+                while (i <= n) {
+                    c = substr(buf, i, 1)
+                    if (c == "\\") {
+                        nc = substr(buf, i + 1, 1)
+                        if (nc == "u") {
+                            hex = substr(buf, i + 2, 4)
+                            code = 0
+                            ok = 1
+                            for (k = 1; k <= 4; k++) {
+                                h = tolower(substr(hex, k, 1))
+                                v = index("0123456789abcdef", h)
+                                if (v == 0) { ok = 0; break }
+                                code = code * 16 + (v - 1)
+                            }
+                            if (ok) {
+                                if (code < 128) {
+                                    s = s sprintf("%c", code)
+                                } else if (code < 2048) {
+                                    s = s sprintf("%c%c", 192 + int(code / 64), 128 + (code % 64))
+                                } else {
+                                    s = s sprintf("%c%c%c", 224 + int(code / 4096), 128 + (int(code / 64) % 64), 128 + (code % 64))
+                                }
+                            }
+                            i += 6
+                            continue
+                        }
+                        if (nc == "n") s = s "\n"
+                        else if (nc == "t") s = s "\t"
+                        else if (nc == "r") s = s "\r"
+                        else if (nc == "b") s = s "\b"
+                        else if (nc == "f") s = s "\f"
+                        else s = s nc
+                        i += 2
+                        continue
+                    }
+                    if (c == "\"") { i++; break }
+                    s = s c
+                    i++
+                }
+                nt++
+                tt[nt] = "str"
+                tv[nt] = s
+                continue
+            }
+            if (c == "{" || c == "}" || c == "[" || c == "]" || c == ":" || c == ",") {
+                nt++
+                tt[nt] = c
+                tv[nt] = c
+                i++
+                continue
+            }
+            if (c == " " || c == "\t" || c == "\r" || c == "\n") {
+                i++
+                continue
+            }
+            j = i
+            while (j <= n) {
+                c = substr(buf, j, 1)
+                if (c == " " || c == "\t" || c == "\r" || c == "\n" || c == "{" || c == "}" || c == "[" || c == "]" || c == ":" || c == ",") break
+                j++
+            }
+            nt++
+            tt[nt] = "raw"
+            tv[nt] = substr(buf, i, j - i)
+            i = j
+        }
+
+        d = 0
+        nrec = 0
+        rec = 0
+        in_arr = ""
+        i = 1
+        while (i <= nt) {
+            t = tt[i]
+            if (t == "[" || t == "{") {
+                if (t == "{" && d == 1) {
+                    nrec++
+                    rec = nrec
+                    r_type[rec] = ""
+                    r_idx[rec] = ""
+                    r_name[rec] = ""
+                    r_nlcnt[rec] = 0
+                }
+                d++
+                i++
+                continue
+            }
+            if (t == "]" || t == "}") {
+                d--
+                if (d < 3) in_arr = ""
+                i++
+                continue
+            }
+            if (d == 2 && t == "str" && i + 1 <= nt && tt[i + 1] == ":") {
+                key = tv[i]
+                if (i + 2 <= nt) {
+                    vt = tt[i + 2]
+                    if (vt == "str") {
+                        val = tv[i + 2]
+                        if (key == "type") r_type[rec] = val
+                        else if (key == "xkb_active_layout_name") r_name[rec] = val
+                        i += 3
+                        continue
+                    }
+                    if (vt == "raw") {
+                        val = tv[i + 2]
+                        if (key == "xkb_active_layout_index") r_idx[rec] = val
+                        i += 3
+                        continue
+                    }
+                    if (vt == "[" || vt == "{") {
+                        if (vt == "[") in_arr = key
+                        i += 2
+                        continue
+                    }
+                }
+                i++
+                continue
+            }
+            if (d == 3 && in_arr == "xkb_layout_names" && t == "str") {
+                r_nlcnt[rec]++
+                i++
+                continue
+            }
+            i++
+        }
+
+        best = 0
+        best_cnt = -1
+        for (r = 1; r <= nrec; r++) {
+            if (r_type[r] != "keyboard") continue
+            if (r_nlcnt[r] > 0 && r_nlcnt[r] > best_cnt) {
+                best = r
+                best_cnt = r_nlcnt[r]
+            }
+        }
+        if (best == 0) {
+            for (r = 1; r <= nrec; r++) {
+                if (r_type[r] == "keyboard" && r_name[r] != "") {
+                    best = r
+                    break
+                }
+            }
+        }
+        if (best == 0) exit 1
+        printf "%s|%d|%s\n", r_idx[best], r_nlcnt[best], r_name[best]
+    }
+    ' 2>/dev/null
+}
+
+kl_query_sway() {
+    _json=$(kl_sway_json) || return 1
+    [ -n "$_json" ] || return 1
+    _parsed=$(printf '%s\n' "$_json" | kl_parse_sway) || return 1
+    [ -n "$_parsed" ] || return 1
+    printf '%s' "$_parsed"
+}
+
+kl_label_from_query() { # $1 строка "индекс|число|имя" -> подпись
+    _q=$1
+    [ -n "$_q" ] || return 1
+    _qidx=${_q%%|*}
+    _qrest=${_q#*|}
+    _qname=${_qrest#*|}
+    if [ -n "$_qidx" ] && _qlbl=$(kl_label_for_index "$_qidx") && [ -n "$_qlbl" ]; then
+        printf '%s' "$_qlbl"
+        return 0
+    fi
+    if [ -n "$_qname" ] && _qlbl=$(kl_label_for_name "$_qname") && [ -n "$_qlbl" ]; then
+        printf '%s' "$_qlbl"
+        return 0
+    fi
+    return 1
+}
+
+kl_current_label() {
+    _q=$(kl_query_sway 2>/dev/null) || _q=""
+    if [ -n "$_q" ]; then
+        if _lbl=$(kl_label_from_query "$_q") && [ -n "$_lbl" ]; then
+            printf '%s' "$_lbl"
+            return 0
+        fi
+    fi
+    if [ -r "$KL_STATE_FILE" ]; then
+        _st=$(head -n 1 "$KL_STATE_FILE" 2>/dev/null | tr -d ' \r\n')
+        if [ -n "$_st" ]; then
+            printf '%s' "$_st"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+kl_write_state() {
+    _label=$1
+    [ -n "$_label" ] || return 1
+    case "$KL_STATE_FILE" in
+        */*)
+            _sdir=${KL_STATE_FILE%/*}
+            [ -n "$_sdir" ] && [ ! -d "$_sdir" ] && mkdir -p "$_sdir" 2>/dev/null
+            ;;
+    esac
+    _tmp="$KL_STATE_FILE.tmp.$$"
+    printf '%s\n' "$_label" > "$_tmp" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 1; }
+    mv "$_tmp" "$KL_STATE_FILE" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 1; }
+    return 0
+}
+
+kl_sync_state() {
+    _sq=$(kl_query_sway 2>/dev/null) || return 1
+    _slbl=$(kl_label_from_query "$_sq") || return 1
+    [ -n "$_slbl" ] || return 1
+    kl_write_state "$_slbl" || return 1
+    printf '%s' "$_slbl"
+    return 0
+}
+
+kl_poke_waybar() {
+    _sig=${KL_WB_SIGNAL:-8}
+    case "$_sig" in ''|*[!0-9]*) _sig=8 ;; esac
+    _pids=$(pidof waybar 2>/dev/null || pgrep -x waybar 2>/dev/null) || _pids=""
+    [ -n "$_pids" ] || return 0
+    if command -v pkill >/dev/null 2>&1 && pkill -RTMIN+"$_sig" waybar 2>/dev/null; then
+        return 0
+    fi
+    _rt=""
+    if command -v python3 >/dev/null 2>&1; then
+        _rt=$(python3 -c 'import signal; print(int(signal.SIGRTMIN))' 2>/dev/null)
+    fi
+    case "$_rt" in ''|*[!0-9]*) _rt="" ;; esac
+    if [ -n "$_rt" ]; then
+        _num=$((_rt + _sig))
+        for _p in $_pids; do
+            kill -"$_num" "$_p" 2>/dev/null || kill -s "$_num" "$_p" 2>/dev/null || kill -n "$_num" "$_p" 2>/dev/null || true
+        done
+    else
+        # glibc: SIGRTMIN=34, musl: SIGRTMIN=35. Waybar перехватывает все
+        # RT-сигналы и игнорирует чужие, поэтому шлём оба варианта.
+        for _base in 34 35; do
+            _num=$((_base + _sig))
+            for _p in $_pids; do
+                kill -"$_num" "$_p" 2>/dev/null || kill -s "$_num" "$_p" 2>/dev/null || kill -n "$_num" "$_p" 2>/dev/null || true
+            done
+        done
+    fi
+    return 0
+}
