@@ -15,20 +15,20 @@ TOKEN = os.environ["GH_TOKEN"]
 
 TARGETS = {
     "kOS-beta.iso": {
-        "size": 727998464,
-        "sha256": "8e14af5fc8b199c8b442cef0cb0ee1068ea65e7c182f77dbc56d71a314d58f09",
+        "size": 728926208,
+        "sha256": "49514828c673c5542a32f36b6d5e1524e47b40438c8e5808cd8905c9fb2a5d65",
     },
     "kOS-newyear.iso": {
-        "size": 727998464,
-        "sha256": "806e3275588a62a9f38ac306e25e257c4a9d9ac9933437150e93506edc390eb4",
+        "size": 728926208,
+        "sha256": "717d607a6ca5d47a338a330990b9e76a7440fcd97f6dc18740c2f59fe20c99f0",
     },
     "kOS-beta-initramfs.cpio.gz": {
-        "size": 712297211,
-        "sha256": "521a8c3221ff0a62d123e4af3a17d17682253023bb4721132de3ed5c0cc1c0c0",
+        "size": 713225518,
+        "sha256": "f1682ec7284e47b80489573651dc78cb1519fe03e7821e6f8f61c4c6484696a9",
     },
     "kOS-newyear-initramfs.cpio.gz": {
-        "size": 712296978,
-        "sha256": "324ccda7f293b64b5cdc2eb5315de8532a1af32bde8a120ca80e426929adc51f",
+        "size": 713225332,
+        "sha256": "372cf89434d487f4769fba5b5dadb3ee2a837236ac83dda055cd1db3215eb271",
     },
 }
 
