@@ -249,10 +249,10 @@ fn main() {
         println!("Использование: kos-fetch");
         return;
     }
-    // Ждём, пока Sway разложит окно: иначе ширина заголовка будет старой.
+    // Ждём, пока Sway разложит окно: иначе размер окна будет старым.
     thread::sleep(Duration::from_secs(2));
 
-    let (rows, cols) = terminal_size();
+    let (rows, _cols) = terminal_size();
     let pal = Palette::load();
 
     let kernel = kernel_release();
@@ -263,28 +263,10 @@ fn main() {
 
     let mut out = String::new();
 
-    // --- заголовок окна -------------------------------------------------------
-    // Сначала весь ряд тёмный, затем «вкладка» с заголовком — светлее. Сброс
-    // атрибутов внутри вкладки сбросил бы фон, поэтому фон задаём явно и не
-    // сбрасываем до конца строки.
+    // Заголовок окна — штатная шапка Sway; OSC 0 задаёт имя окна.
+    out.push_str("\x1b]0;kOS — fetch\x07");
     out.push_str("\x1b[?25l\x1b[?7l");
     out.push_str(&format!("{}\x1b[2J\x1b[H", pal.bg_deep));
-    out.push_str(&format!("  {}>_", pal.mint));
-    out.push_str(&format!(
-        "{}  {}kOS@desktop: ~  {}\u{00d7} ",
-        pal.panel, pal.cream, pal.mute
-    ));
-    out.push_str(&format!("{} +", pal.bg_deep));
-    if cols >= 44 {
-        out.push_str(&format!(
-            "\x1b[{}G{}\u{2014}  \u{25a1}  \u{2715}{}",
-            cols - 11,
-            pal.mute,
-            RST
-        ));
-    }
-    out.push('\n');
-    out.push_str(&format!("{}\x1b[2K\n{}", pal.bg_deep, RST));
 
     // --- значения -------------------------------------------------------------
     let mut right: Vec<String> = Vec::new();
@@ -332,7 +314,7 @@ fn main() {
     }
 
     // Подтянуть приглашение к низу окна.
-    let used = 2 + max + 1;
+    let used = max as i64 + 1;
     let blanks = rows - used as i64;
     for _ in 0..blanks.max(0) {
         out.push('\n');

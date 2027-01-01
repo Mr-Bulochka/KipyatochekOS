@@ -1,17 +1,24 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — автозапуск новогоднего салюта 1 января в 00:00:00 (kos-festive-auto)
+# kOS — автозапуск новогоднего салюта 1 января в 00:00 (kos-festive-auto)
 # ==============================================================================
 # Фоновый таймер (запускается из Sway: exec /usr/bin/kos-festive-auto).
-# Ждёт местную полночь 1 января, один раз в год запускает kos-salute в окне
-# foot и ставит флаг /persist/kos-festive-salute.done (в нём год салюта).
-# Повторно в тот же год салют не запускается.
+# Ждёт местную полночь 1 января в выбранном часовом поясе (KOS_TIMEZONE из
+# /run/kos/theme.env, см. kos-newyear-lib) и один раз за год запускает салют
+# ровно в окне [00:00:00, 00:02:00). Если окно уже прошло (вход 1 января в
+# 00:02 и позже) или салют в этом году уже был — запуск не происходит.
+# Салют получает --auto и сам закрывается в 00:02:00 по местному времени.
+# Год запуска пишется в /persist/kos-festive-salute.done (или в /run/kos/...,
+# если /persist недоступен) и не даёт повторно запустить салют в тот же год.
 #
 # Команды:
 #   kos-festive-auto            цикл (обычный запуск из Sway)
-#   kos-festive-auto --check    показать следующую цель и статус флага
-#   kos-festive-auto --fire     выполнить запуск сейчас (для проверки)
-# Переменные: KOS_PERSIST_DIR, KOS_RUN_DIR, KOS_SALUTE_BIN.
+#   kos-festive-auto --check    показать местное время, TZ, флаг и следующую цель
+#   kos-festive-auto --target   вывести эпоху следующего пробуждения
+#   kos-festive-auto --window   код 0, если сейчас окно 1 января 00:00–00:02
+#   kos-festive-auto --fire     выполнить ручной запуск сейчас (для проверки)
+# Переменные: KOS_PERSIST_DIR, KOS_RUN_DIR, KOS_SALUTE_BIN, KOS_FESTIVE_BIN,
+# KOS_THEME_ENV, KOS_FESTIVE_TZ, KOS_FESTIVE_NOW, KOS_FESTIVE_NOW_FILE.
 # ==============================================================================
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
@@ -19,7 +26,17 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
 PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
 SALUTE_BIN="${KOS_SALUTE_BIN:-/usr/bin/kos-salute}"
-GRACE=300
+FESTIVE_BIN="${KOS_FESTIVE_BIN:-/usr/bin/kos-festive}"
+
+_SELF_DIR=$(dirname "$0" 2>/dev/null)
+_NY_LIB="${KOS_NEWYEAR_LIB:-$_SELF_DIR/kos-newyear-lib}"
+if [ -r "$_NY_LIB" ]; then
+    . "$_NY_LIB"
+elif [ -r /usr/bin/kos-newyear-lib ]; then
+    . /usr/bin/kos-newyear-lib
+fi
+
+KOS_FIRED_MEM=""
 
 mark_file() {
     if [ -d "$PERSIST_DIR" ] && [ -w "$PERSIST_DIR" ]; then
@@ -32,57 +49,35 @@ mark_file() {
 fired_year() {
     _mf=$(mark_file)
     [ -r "$_mf" ] || return 0
-    tr -dc '0-9' < "$_mf" 2>/dev/null
+    tail -n 1 "$_mf" 2>/dev/null | tr -dc '0-9'
 }
 
-# Эпоха местной полуночи 1 января года $1.
-jan1_epoch() {
-    _y=$1
-    _e=$(date -d "$_y-01-01 00:00:00" +%s 2>/dev/null)
-    case "$_e" in
-        ''|*[!0-9]*) ;;
-        *) printf '%s' "$_e"; return 0 ;;
-    esac
-    # Запасной расчёт без date -d: дни от 1970-01-01 минус смещение зоны.
-    _days=$(awk -v y="$_y" 'BEGIN{ print 365*(y-1970) + int((y-1969)/4) - int((y-1901)/100) + int((y-1601)/400) }')
-    _off=$(date +%z 2>/dev/null)
-    _sign=1
-    case "$_off" in
-        -*) _sign=-1; _off=${_off#-} ;;
-        +*) _off=${_off#+} ;;
-    esac
-    _off=$(printf '%s' "$_off" | tr -dc '0-9')
-    _off=${_off#0}
-    _oh=${_off%??}
-    _om=${_off#??}
-    _osec=$(( ${_oh:-0} * 3600 + ${_om:-0} * 60 ))
-    [ "$_sign" = "-1" ] && _osec=$(( -_osec ))
-    printf '%s' $(( _days * 86400 - _osec ))
+already_fired() { # $1 год
+    [ "${KOS_FIRED_MEM:-}" = "$1" ] && return 0
+    [ "$(fired_year)" = "$1" ]
 }
 
-next_target() {
-    _now=$(date +%s)
-    _y=$(date +%Y)
-    _t=$(jan1_epoch "$_y")
-    _fy=$(fired_year)
-    if [ "$_now" -ge "$_t" ] && [ "$_now" -lt $((_t + GRACE)) ] && [ "$_fy" != "$_y" ]; then
-        printf '%s' "$_t"
-        return 0
-    fi
-    if [ "$_now" -lt "$_t" ] && [ "$_fy" != "$_y" ]; then
-        printf '%s' "$_t"
-        return 0
-    fi
-    jan1_epoch $((_y + 1))
-}
-
-fire() { # $1 год
+fire() { # $1 год, $2 auto|manual (по умолчанию manual)
+    _fire_year=$1
+    _fire_mode=${2:-manual}
     _mf=$(mark_file)
     mkdir -p "$(dirname "$_mf")" 2>/dev/null
-    printf '%s\n' "$1" > "$_mf" 2>/dev/null
+    printf '%s\n' "$_fire_year" > "$_mf" 2>/dev/null
+    KOS_FIRED_MEM=$_fire_year
     [ -x "$SALUTE_BIN" ] || return 0
-    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-        setsid "$SALUTE_BIN" >/dev/null 2>&1 &
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    if command -v setsid >/dev/null 2>&1; then
+        if [ "$_fire_mode" = "auto" ]; then
+            setsid "$SALUTE_BIN" --auto >/dev/null 2>&1 &
+        else
+            setsid "$SALUTE_BIN" >/dev/null 2>&1 &
+        fi
+    else
+        if [ "$_fire_mode" = "auto" ]; then
+            "$SALUTE_BIN" --auto >/dev/null 2>&1 &
+        else
+            "$SALUTE_BIN" >/dev/null 2>&1 &
+        fi
     fi
     return 0
 }
@@ -91,54 +86,120 @@ festive_conf_exists() {
     [ -f "$PERSIST_DIR/kos-festive.conf" ] || [ -f "$RUN_DIR/kos-festive.conf" ] || [ -f "$PERSIST_DIR/kos-festive" ]
 }
 
+auto_enable_festive() {
+    [ -x "$FESTIVE_BIN" ] || return 0
+    # Если режим уже включён (например, флагом новогоднего издания
+    # /etc/kos/festive.conf), не дёргаем kos-festive on лишний раз —
+    # это перезагрузка Waybar и перерисовка обоев.
+    if "$FESTIVE_BIN" is-on >/dev/null 2>&1; then
+        return 0
+    fi
+    "$FESTIVE_BIN" on >/dev/null 2>&1
+}
+
+# Ближайшее действие: «сейчас», если окно открыто и салют ещё не был,
+# иначе следующая местная полночь 1 января.
+next_action_epoch() { # $1 эпоха, $2 год, $3 месяц, $4 день
+    if kos_in_window "$1" "$2" "$3" "$4" && ! already_fired "$2"; then
+        printf '%s' "$1"
+    else
+        kos_next_target_epoch "$1" "$2"
+    fi
+}
+
 run_loop() {
-    # 1 января: если праздничный режим ещё не настраивали — включаем сами,
-    # и один раз за год запускаем салют (в 00:00 или при первом входе в этот день).
+    kos_tz_init
+    _festive_tried=""
     while :; do
-        _y=$(date +%Y)
-        _md=$(date +%m-%d)
-        if [ "$_md" = "01-01" ]; then
-            if ! festive_conf_exists && [ -x /usr/bin/kos-festive ]; then
-                /usr/bin/kos-festive on >/dev/null 2>&1
-            fi
-            if [ "$(fired_year)" != "$_y" ]; then
-                fire "$_y"
+        _now=$(kos_now_epoch)
+        kos_local_fields "$_now"
+
+        # Салют — строго 1 января в окне [00:00:00, 00:02:00) по местному времени.
+        if kos_in_window "$_now" "$KOS_Y" "$KOS_M" "$KOS_D"; then
+            if ! already_fired "$KOS_Y"; then
+                fire "$KOS_Y" auto
             fi
         fi
-        _now=$(date +%s)
-        _t=$(jan1_epoch "$_y")
-        if [ "$_now" -lt "$_t" ]; then
-            _target=$_t
-        else
-            _target=$(jan1_epoch $((_y + 1)))
+
+        # Праздничное оформление 1 января: включаем, если режим ещё не настраивали.
+        if [ "$KOS_M" = "01" ] && [ "$KOS_D" = "01" ] && [ "$_festive_tried" != "$KOS_Y" ]; then
+            if ! festive_conf_exists; then
+                auto_enable_festive
+            fi
+            _festive_tried=$KOS_Y
         fi
-        while :; do
-            _now=$(date +%s)
-            [ "$_now" -ge "$_target" ] && break
-            _d=$((_target - _now))
-            [ "$_d" -gt 20 ] && _d=20
-            sleep "$_d"
-        done
+
+        _target=$(next_action_epoch "$_now" "$KOS_Y" "$KOS_M" "$KOS_D")
+        _rem=$((_target - _now))
+        [ "$_rem" -lt 1 ] && _rem=1
+        [ "$_rem" -gt 60 ] && _rem=60
+        sleep "$_rem"
     done
+}
+
+cmd_check() {
+    kos_tz_init
+    _now=$(kos_now_epoch)
+    kos_local_fields "$_now"
+    _mf=$(mark_file)
+    _fy=$(fired_year)
+    _in="нет"
+    if kos_in_window "$_now" "$KOS_Y" "$KOS_M" "$KOS_D"; then
+        _in="да"
+    fi
+    _target=$(next_action_epoch "$_now" "$KOS_Y" "$KOS_M" "$KOS_D")
+    echo "Сейчас:      $(date -d "@$_now" '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || printf '%s' "$_now")"
+    echo "Часовой пояс: ${KOS_TZ_SPEC:-local}"
+    echo "Флаг:        $_mf -> ${_fy:-нет}"
+    echo "Окно салюта: 1 января 00:00:00–00:02:00 (сейчас в окне: $_in)"
+    if [ "$_target" = "$_now" ]; then
+        echo "Следующий:   сейчас (окно открыто)"
+        echo "Через:       0 с"
+    else
+        echo "Следующий:   $(date -d "@$_target" '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || printf '%s' "$_target")"
+        echo "Через:       $((_target - _now)) с"
+    fi
 }
 
 case "${1:-}" in
     --check|check)
-        _now=$(date +%s)
-        _t=$(next_target)
-        echo "Сейчас:    $(date '+%Y-%m-%d %H:%M:%S %Z')"
-        echo "Флаг:      $(mark_file) -> $(fired_year)"
-        echo "Следующий: $(date -d "@$_t" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || echo "$_t")"
-        echo "Через:     $((_t - _now)) с"
+        cmd_check
+        ;;
+    --target|target)
+        kos_tz_init
+        _now=$(kos_now_epoch)
+        kos_local_fields "$_now"
+        next_action_epoch "$_now" "$KOS_Y" "$KOS_M" "$KOS_D"
+        echo
+        ;;
+    --window|--in-window|window|in-window)
+        kos_tz_init
+        _now=$(kos_now_epoch)
+        kos_local_fields "$_now"
+        kos_in_window "$_now" "$KOS_Y" "$KOS_M" "$KOS_D"
         ;;
     --fire|fire)
-        _y=$(date +%Y)
-        if [ "$(date +%m-%d)" = "01-01" ]; then _y=$(date +%Y); fi
-        fire "$_y"
+        kos_tz_init
+        _now=$(kos_now_epoch)
+        kos_local_fields "$_now"
+        fire "$KOS_Y" manual
         echo "Салют запущен (флаг: $(mark_file))."
         ;;
     ""|--daemon|run)
         run_loop
+        ;;
+    -h|--help|help)
+        cat <<'EOF'
+kos-festive-auto — автозапуск новогоднего салюта 1 января в 00:00
+
+  kos-festive-auto            цикл (обычный запуск из Sway)
+  kos-festive-auto --check    местное время, TZ, флаг и следующая цель
+  kos-festive-auto --target   эпоха следующего пробуждения
+  kos-festive-auto --window   код 0, если сейчас 1 января 00:00–00:02
+  kos-festive-auto --fire     ручной запуск салюта сейчас (для проверки)
+
+Окно салюта: 1 января [00:00:00, 00:02:00) по выбранному часовому поясу.
+EOF
         ;;
     *)
         echo "kos-festive-auto: неизвестный аргумент '$1'" >&2

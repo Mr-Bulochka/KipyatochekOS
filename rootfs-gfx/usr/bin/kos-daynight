@@ -33,6 +33,12 @@
 DEFAULT_CONF="${KOS_THEME_DEFAULT:-/etc/kos/theme.conf}"
 RUN_DIR="${KOS_THEME_RUN:-/run/kos}"
 THEME_ENV="$RUN_DIR/theme.env"
+TZ_ENV_FILE="$RUN_DIR/timezone.env"
+SHELL_TZ_ENV="$RUN_DIR/tz.env"
+RUN_LOCALTIME="$RUN_DIR/localtime"
+ZONEINFO_DIR="${KOS_ZONEINFO_DIR:-/usr/share/zoneinfo}"
+ETC_LOCALTIME="${KOS_ETC_LOCALTIME:-/etc/localtime}"
+ETC_TIMEZONE="${KOS_ETC_TIMEZONE:-/etc/timezone}"
 SWAY_COLORS="$RUN_DIR/sway-colors.conf"
 WAYBAR_DIR="$RUN_DIR/waybar"
 FOOT_DIR="$RUN_DIR/foot"
@@ -573,6 +579,214 @@ sh_quote() { # $1 значение -> SHQ: безопасно для присв�
             SHQ=$1
             ;;
     esac
+}
+
+# ------------------------------------------------------------------------------
+# Системный часовой пояс.
+# ------------------------------------------------------------------------------
+# Выбранный в теме пояс должен работать не только в kos-clock, но и для
+# системного date и приложений: обновляем /etc/localtime и /etc/timezone,
+# держим резервную копию в /run/kos/localtime. Если /etc недоступен на
+# запись — сессия и shell получают TZ=:/run/kos/localtime (файл обновляется
+# при каждой смене пояса, поэтому новые процессы видят актуальное время).
+# /run/kos/tz.env содержит TZ выбранного пояса для новых shell (profile/shrc).
+write_tz_plain() { # $1 путь, $2 значение
+    _wtp_path=$1
+    _wtp_val=$2
+    [ -n "$_wtp_path" ] || return 1
+    if [ -f "$_wtp_path" ] && [ "$(cat "$_wtp_path" 2>/dev/null)" = "$_wtp_val" ]; then
+        return 0
+    fi
+    _wtp_tmp="${_wtp_path}.tmp.$$"
+    if printf '%s\n' "$_wtp_val" > "$_wtp_tmp" 2>/dev/null && \
+       chmod 644 "$_wtp_tmp" 2>/dev/null && \
+       mv -f "$_wtp_tmp" "$_wtp_path" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_wtp_tmp" 2>/dev/null
+    return 1
+}
+
+write_tz_shell_file() { # $1 путь, $2 unset|run|direct, $3 значение
+    _wts_path=$1
+    _wts_mode=$2
+    _wts_val=$3
+    case "$_wts_mode" in unset|run|direct) ;; *) return 1 ;; esac
+    _wts_tmp="${_wts_path}.tmp.$$"
+    {
+        echo "# kOS — часовой пояс. Сгенерировано kos-daynight; не редактировать."
+        case "$_wts_mode" in
+            unset)
+                echo "unset TZ"
+                ;;
+            run)
+                sh_quote ":$_wts_val"
+                printf 'TZ=%s\n' "$SHQ"
+                echo "export TZ"
+                ;;
+            direct)
+                sh_quote "$_wts_val"
+                printf 'TZ=%s\n' "$SHQ"
+                echo "export TZ"
+                ;;
+        esac
+    } > "$_wts_tmp" 2>/dev/null || { rm -f "$_wts_tmp" 2>/dev/null; return 1; }
+    if [ -f "$_wts_path" ] && cmp -s "$_wts_tmp" "$_wts_path" 2>/dev/null; then
+        rm -f "$_wts_tmp" 2>/dev/null
+        return 0
+    fi
+    if ! mv -f "$_wts_tmp" "$_wts_path" 2>/dev/null; then
+        rm -f "$_wts_tmp" 2>/dev/null
+        return 1
+    fi
+    return 0
+}
+
+install_localtime_file() { # $1 назначение, $2 источник, $3 copy — только копия
+    _ilf_dst=$1
+    _ilf_src=$2
+    _ilf_copy=${3:-}
+    [ -n "$_ilf_dst" ] && [ -n "$_ilf_src" ] || return 1
+    if [ "$_ilf_copy" != "copy" ] && [ -L "$_ilf_dst" ] && \
+       [ "$(readlink "$_ilf_dst" 2>/dev/null)" = "$_ilf_src" ]; then
+        return 0
+    fi
+    if [ -f "$_ilf_dst" ] && [ ! -L "$_ilf_dst" ] && \
+       cmp -s "$_ilf_dst" "$_ilf_src" 2>/dev/null; then
+        return 0
+    fi
+    _ilf_tmp="${_ilf_dst}.tmp.$$"
+    rm -f "$_ilf_tmp" 2>/dev/null
+    if [ "$_ilf_copy" != "copy" ]; then
+        if ln -s "$_ilf_src" "$_ilf_tmp" 2>/dev/null && \
+           mv -f "$_ilf_tmp" "$_ilf_dst" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$_ilf_tmp" 2>/dev/null
+    fi
+    if cp "$_ilf_src" "$_ilf_tmp" 2>/dev/null && \
+       chmod 644 "$_ilf_tmp" 2>/dev/null && \
+       mv -f "$_ilf_tmp" "$_ilf_dst" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$_ilf_tmp" 2>/dev/null
+    return 1
+}
+
+make_fixed_offset_tzif() { # $1 смещение в секундах, $2 POSIX TZ, $3 файл
+    _mft_out=$3
+    command -v python3 >/dev/null 2>&1 || return 1
+    _mft_tmp="${_mft_out}.tmp.$$"
+    if python3 -c 'import struct,sys; off=int(sys.argv[1]); abbr=sys.argv[2].encode()+b"\0"; posix=sys.argv[3].encode(); hdr=b"TZif2"+b"\0"*15+struct.pack(">6I",0,0,0,0,1,len(abbr)); blk=hdr+struct.pack(">iBB",off,0,0)+abbr; open(sys.argv[4],"wb").write(blk+blk+b"\n"+posix+b"\n")' "$1" "UTC" "$2" "$_mft_tmp" 2>/dev/null; then
+        chmod 644 "$_mft_tmp" 2>/dev/null
+        if [ -f "$_mft_out" ] && cmp -s "$_mft_tmp" "$_mft_out" 2>/dev/null; then
+            rm -f "$_mft_tmp" 2>/dev/null
+            return 0
+        fi
+        if mv -f "$_mft_tmp" "$_mft_out" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    rm -f "$_mft_tmp" 2>/dev/null
+    return 1
+}
+
+apply_system_timezone() {
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+    _ast_tz=$timezone
+    _ast_src=""
+    _ast_posix=""
+    _ast_shell_tz=""
+    _ast_generated=0
+    _ast_etc_ok=0
+    _ast_run_ok=0
+    case "$_ast_tz" in
+        ''|local)
+            write_tz_shell_file "$TZ_ENV_FILE" unset "" || return 1
+            write_tz_shell_file "$SHELL_TZ_ENV" unset "" || return 1
+            return 0
+            ;;
+        +*|-*)
+            if parse_tz_offset "$_ast_tz"; then
+                _ast_offmin=$TZ_OFFSET_MIN
+                _ast_abs=$_ast_offmin
+                [ "$_ast_abs" -lt 0 ] && _ast_abs=$((-_ast_abs))
+                _ast_hh=$((_ast_abs / 60))
+                _ast_mm=$((_ast_abs % 60))
+                if [ "$_ast_offmin" -eq 0 ]; then
+                    _ast_posix="UTC"
+                else
+                    if [ "$_ast_offmin" -gt 0 ]; then _ast_inv="-"; else _ast_inv="+"; fi
+                    _ast_posix=$(printf 'UTC%s%02d:%02d' "$_ast_inv" "$_ast_hh" "$_ast_mm")
+                fi
+                _ast_shell_tz=$_ast_posix
+                if [ "$_ast_mm" -eq 0 ]; then
+                    if [ "$_ast_hh" -eq 0 ]; then
+                        _ast_etc="$ZONEINFO_DIR/UTC"
+                    elif [ "$_ast_offmin" -gt 0 ]; then
+                        _ast_etc="$ZONEINFO_DIR/Etc/GMT-$_ast_hh"
+                    else
+                        _ast_etc="$ZONEINFO_DIR/Etc/GMT+$_ast_hh"
+                    fi
+                    if [ -e "$_ast_etc" ]; then
+                        _ast_src=$_ast_etc
+                    fi
+                fi
+                if [ -z "$_ast_src" ] && make_fixed_offset_tzif "$((_ast_offmin * 60))" "$_ast_posix" "$RUN_DIR/localtime.tzif"; then
+                    _ast_src="$RUN_DIR/localtime.tzif"
+                    _ast_generated=1
+                fi
+            fi
+            ;;
+        *)
+            if [ -e "$ZONEINFO_DIR/$_ast_tz" ]; then
+                _ast_src="$ZONEINFO_DIR/$_ast_tz"
+            fi
+            _ast_shell_tz=$_ast_tz
+            ;;
+    esac
+    if [ -n "$_ast_src" ]; then
+        if install_localtime_file "$RUN_LOCALTIME" "$_ast_src"; then
+            _ast_run_ok=1
+        fi
+        if [ "$_ast_generated" = "1" ]; then
+            if install_localtime_file "$ETC_LOCALTIME" "$_ast_src" copy; then
+                _ast_etc_ok=1
+            fi
+        else
+            if install_localtime_file "$ETC_LOCALTIME" "$_ast_src"; then
+                _ast_etc_ok=1
+            fi
+        fi
+        if ! write_tz_plain "$ETC_TIMEZONE" "$_ast_tz" 2>/dev/null; then
+            write_tz_plain "$RUN_DIR/timezone" "$_ast_tz" 2>/dev/null || :
+        fi
+    elif [ -z "$_ast_posix" ]; then
+        write_tz_shell_file "$SHELL_TZ_ENV" direct "$_ast_shell_tz" 2>/dev/null || :
+        return 1
+    else
+        if ! write_tz_plain "$ETC_TIMEZONE" "$_ast_tz" 2>/dev/null; then
+            write_tz_plain "$RUN_DIR/timezone" "$_ast_tz" 2>/dev/null || :
+        fi
+    fi
+    if [ "$_ast_etc_ok" = "1" ]; then
+        write_tz_shell_file "$TZ_ENV_FILE" unset "" || return 1
+    elif [ "$_ast_run_ok" = "1" ]; then
+        write_tz_shell_file "$TZ_ENV_FILE" run "$RUN_LOCALTIME" || return 1
+    elif [ -n "$_ast_posix" ]; then
+        write_tz_shell_file "$TZ_ENV_FILE" direct "$_ast_posix" || return 1
+    else
+        write_tz_shell_file "$TZ_ENV_FILE" unset "" || return 1
+    fi
+    if [ -n "$_ast_shell_tz" ]; then
+        write_tz_shell_file "$SHELL_TZ_ENV" direct "$_ast_shell_tz" || return 1
+    else
+        write_tz_shell_file "$SHELL_TZ_ENV" unset "" || return 1
+    fi
+    if [ "$_ast_etc_ok" = "1" ] || [ "$_ast_run_ok" = "1" ] || [ -n "$_ast_posix" ]; then
+        return 0
+    fi
+    return 1
 }
 
 write_theme_env() {
@@ -1122,6 +1336,45 @@ waybar_ready_pids() {
     printf '%s' "$_wr_ready"
 }
 
+# Сразу перезапустить custom/clock в уже работающем Waybar (signal 8 в
+# конфиге): смена пояса должна менять часы без ожидания interval=20 с.
+waybar_refresh_clock() {
+    [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
+    _wrc_pids=$(pidof waybar 2>/dev/null) || return 0
+    [ -n "$_wrc_pids" ] || return 0
+    for _wrc_p in $_wrc_pids; do
+        _wrc_age=$(waybar_proc_age "$_wrc_p" 2>/dev/null)
+        if [ -z "$_wrc_age" ] || [ "$_wrc_age" -lt 1 ]; then
+            # Только что запущенный Waybar ещё не установил обработчик сигнала
+            # и сам прочитает свежий theme.env.
+            return 0
+        fi
+    done
+    if command -v pkill >/dev/null 2>&1 && pkill -RTMIN+8 waybar 2>/dev/null; then
+        return 0
+    fi
+    _wrc_rt=""
+    if command -v python3 >/dev/null 2>&1; then
+        _wrc_rt=$(python3 -c 'import signal; print(int(signal.SIGRTMIN))' 2>/dev/null)
+    fi
+    case "$_wrc_rt" in ''|*[!0-9]*) _wrc_rt="" ;; esac
+    if [ -n "$_wrc_rt" ]; then
+        _wrc_num=$((_wrc_rt + 8))
+        for _wrc_p in $_wrc_pids; do
+            kill -"$_wrc_num" "$_wrc_p" 2>/dev/null || kill -s "$_wrc_num" "$_wrc_p" 2>/dev/null || kill -n "$_wrc_num" "$_wrc_p" 2>/dev/null || true
+        done
+    else
+        # glibc: SIGRTMIN=34, musl: SIGRTMIN=35.
+        for _wrc_base in 34 35; do
+            _wrc_num=$((_wrc_base + 8))
+            for _wrc_p in $_wrc_pids; do
+                kill -"$_wrc_num" "$_wrc_p" 2>/dev/null || kill -s "$_wrc_num" "$_wrc_p" 2>/dev/null || kill -n "$_wrc_num" "$_wrc_p" 2>/dev/null || true
+            done
+        done
+    fi
+    return 0
+}
+
 reload_waybar() {
     # WAYBAR_RESTARTED=1 только если панели пришлось перезапустить.
     WAYBAR_RESTARTED=0
@@ -1363,6 +1616,7 @@ log_apply() {
 render_only() {
     load_config
     compute_all
+    apply_system_timezone || :
     write_theme_env || return 1
     write_sway_colors || return 1
     render_waybar || return 1
@@ -1380,6 +1634,7 @@ render_only() {
 apply_all() {
     load_config
     compute_all
+    apply_system_timezone || :
     write_theme_env || return 1
     write_sway_colors || return 1
     render_waybar || return 1
@@ -1394,6 +1649,9 @@ apply_all() {
     restart_fetch
     if [ "$WAYBAR_RESTARTED" = "1" ] || [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
         arrange_widgets
+    fi
+    if [ "$WAYBAR_RESTARTED" != "1" ]; then
+        waybar_refresh_clock
     fi
     printf '%s\n' "$SIG" > "$SIGFILE" 2>/dev/null || :
     log_apply
@@ -1418,10 +1676,17 @@ run_daemon() {
     last_sig=""
     last_wall=""
     last_fetch=""
+    last_sys_tz=""
     first=1
     while :; do
         maybe_load_config
         compute_all
+        sys_tz_changed=0
+        if [ "$first" = "1" ] || [ "$timezone" != "$last_sys_tz" ]; then
+            sys_tz_changed=1
+            apply_system_timezone || :
+            last_sys_tz=$timezone
+        fi
         write_wallpaper_state
         ensure_wallpaper_daemon
         fetch_sig="$mode|$timezone|$hour_override|$PHASE|$day_bg$day_panel$day_border$day_accent$day_text$day_muted|$night_bg$night_panel$night_border$night_accent$night_text$night_muted|$sun_morning$sun_evening$moon"
@@ -1447,6 +1712,9 @@ run_daemon() {
                     fi
                     if [ "$WAYBAR_RESTARTED" = "1" ] || [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
                         arrange_widgets
+                    fi
+                    if [ "$sys_tz_changed" = "1" ] && [ "$WAYBAR_RESTARTED" != "1" ]; then
+                        waybar_refresh_clock
                     fi
                 fi
                 last_sig=$SIG
@@ -1497,6 +1765,9 @@ valid_timezone() {
             case "$tz" in
                 *..*|*[!A-Za-z0-9_+/-]*|/*|*/|*//*) return 1 ;;
             esac
+            if [ -d "$ZONEINFO_DIR" ] && [ ! -e "$ZONEINFO_DIR/$tz" ]; then
+                return 1
+            fi
             return 0 ;;
         *) return 1 ;;
     esac

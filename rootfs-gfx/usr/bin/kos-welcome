@@ -38,6 +38,8 @@ LANG_ENV="${KOS_LANG_ENV:-/usr/bin/kos-lang-env}"
 A11Y_BIN="${KOS_ACCESSIBILITY_BIN:-/usr/bin/kos-accessibility}"
 SCREENLOCK_BIN="${KOS_SCREENLOCK_BIN:-/usr/bin/kos-screenlock}"
 TERM_BIN="${KOS_TERM_BIN:-/usr/bin/kos-term}"
+THEME_ENV_BIN="${KOS_THEME_ENV_BIN:-/usr/bin/kos-theme-env}"
+ZONEINFO_DIR="${KOS_ZONEINFO_DIR:-/usr/share/zoneinfo}"
 DOC_FILE="${KOS_DOC_FILE:-/usr/share/doc/kos/README.md}"
 STORE_BIN="${KOS_STORE_BIN:-/usr/bin/kos-store}"
 UPDATE_BIN="${KOS_UPDATE_BIN:-/usr/bin/kos-update}"
@@ -97,9 +99,12 @@ kos_version() {
 
 theme_value() {
     _tv=""
-    for _tf in "$PERSIST_DIR/kos-theme.conf" /etc/kos/theme.conf; do
+    # Как kos-daynight: пользовательский конфиг в /persist, иначе в /run/kos
+    # (live-режим), и только потом /etc/kos/theme.conf по умолчанию.
+    for _tf in "${KOS_THEME_USER:-}" "$PERSIST_DIR/kos-theme.conf" "$RUN_DIR/kos-theme.conf" /etc/kos/theme.conf; do
+        [ -n "$_tf" ] || continue
         [ -r "$_tf" ] || continue
-        _tv=$(grep -m1 "^$1=" "$_tf" 2>/dev/null | cut -d= -f2-)
+        _tv=$(grep -m1 "^$1=" "$_tf" 2>/dev/null | cut -d= -f2- | tr -d '\r')
         [ -n "$_tv" ] && break
     done
     printf '%s' "$_tv"
@@ -247,8 +252,8 @@ reset_welcome() {
 # TUI
 # ------------------------------------------------------------------------------
 setup_colors() {
-    if [ -r /usr/bin/kos-theme-env ]; then
-        . /usr/bin/kos-theme-env 2>/dev/null
+    if [ -r "$THEME_ENV_BIN" ]; then
+        . "$THEME_ENV_BIN" 2>/dev/null
     fi
     : "${KOS_BG_RGB:=13;9;6}"
     : "${KOS_TEXT_RGB:=234;220;203}"
@@ -622,7 +627,8 @@ menu_theme() {
         case "$SEL_KEY" in
             set:*)
                 _m="${SEL_KEY#set:}"
-                tui_run_op daynight_set mode "$_m" ;;
+                tui_run_op daynight_set mode "$_m"
+                setup_colors ;;
             back)
                 rm -f "$_mt_file" 2>/dev/null
                 return 0 ;;
@@ -668,8 +674,23 @@ menu_timezone() {
                 tui_enter
                 _mtz_in=$(printf '%s' "$_mtz_in" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
                 if [ -n "$_mtz_in" ]; then
-                    if [ -x "$DAYNIGHT_BIN" ]; then
+                    _mtz_bad=0
+                    case "$_mtz_in" in
+                        local|+*|-*) ;;
+                        *)
+                            if [ -d "$ZONEINFO_DIR" ] && [ ! -e "$ZONEINFO_DIR/$_mtz_in" ]; then
+                                _mtz_bad=1
+                            fi
+                            ;;
+                    esac
+                    if [ "$_mtz_bad" = "1" ]; then
+                        tui_leave
+                        tf tz_bad "$_mtz_in"; echo
+                        press_enter
+                        tui_enter
+                    elif [ -x "$DAYNIGHT_BIN" ]; then
                         tui_run_op "$DAYNIGHT_BIN" timezone "$_mtz_in"
+                        setup_colors
                     else
                         tui_leave
                         tf bin_missing "kos-daynight" "$DAYNIGHT_BIN"; echo
@@ -680,7 +701,8 @@ menu_timezone() {
                 ;;
             tz:*)
                 _tz="${SEL_KEY#tz:}"
-                tui_run_op daynight_set timezone "$_tz" ;;
+                tui_run_op daynight_set timezone "$_tz"
+                setup_colors ;;
             back)
                 rm -f "$_tz_file" 2>/dev/null
                 return 0 ;;

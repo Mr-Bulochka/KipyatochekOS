@@ -254,6 +254,18 @@ theme_timezone_input() {
     read -r tz
     tz=$(printf '%s' "$tz" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     [ -z "$tz" ] && return
+    zi="${KOS_ZONEINFO_DIR:-/usr/share/zoneinfo}"
+    case "$tz" in
+        local|+*|-*) ;;
+        *)
+            if [ -d "$zi" ] && [ ! -e "$zi/$tz" ]; then
+                printf '\n  %sЧасовой пояс не найден: %s (пример: Asia/Yekaterinburg или +05:00)%s\n\n  Enter — назад' "$TXT" "$tz" "$RST"
+                read x
+                theme_msg="Пояс не изменён: $tz"
+                return
+            fi
+            ;;
+    esac
     out=$(daynight timezone "$tz" 2>&1)
     if [ $? -eq 0 ]; then
         theme_msg="Часовой пояс: $tz"

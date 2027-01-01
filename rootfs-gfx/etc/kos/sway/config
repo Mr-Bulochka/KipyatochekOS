@@ -96,6 +96,8 @@ for_window [app_id="kos-keys"]   floating enable, border normal 1, move position
 for_window [app_id="kos-power"]  floating enable, border normal 1, move position center
 for_window [app_id="kos-games"]  floating enable, border normal 1
 for_window [app_id="kos-snake"]  floating enable, border normal 1, move position center
+# Виджеты 1:home kos-window прячет на скрытый стол 9:home-widgets, пока
+# на 1:home открыто обычное окно приложения, и возвращает их, когда окон нет.
 for_window [app_id="kos-dash"]   floating enable, border none
 # Новогодний режим: PNG-спрайты kos-newyear-art (welcome, салют).
 # Позицию welcome-спрайта kos-welcome ставит сам под текущее разрешение.
@@ -106,14 +108,15 @@ for_window [app_id="kos-newyear-salute"] floating enable, border pixel 1, resize
 # без обоев/чашки/карточек) поверх 1:home. Размер и место ставит
 # kos-arrange-once: 537x190 в (160,40), над прозрачным kos-dash.
 for_window [app_id="kos-desktop"] floating enable, border none
-for_window [app_id="kos-sys"]    floating enable, border pixel 1
+for_window [app_id="kos-sys"]    floating enable, border normal 1
 # fetch перезапускается при смене темы: возвращаем его на 1:home и не
 # забираем фокус у активного окна.
-for_window [app_id="kos-fetch"]  floating enable, border pixel 1, move to workspace $ws1
+for_window [app_id="kos-fetch"]  floating enable, border normal 1, move to workspace $ws1
 no_focus [app_id="kos-fetch"]
 for_window [app_id="kos-cal"]    floating enable, border normal 1
 for_window [app_id="kos-settings"] floating enable, border normal 1, move position center
 for_window [app_id="kos-term"]   floating enable, border normal 1
+for_window [app_id="kos-files-gui"] border normal 1
 for_window [app_id="chromium"]   border normal 1
 for_window [app_id="foot"]       border normal 1
 # «Косынка» — игра на весь экран (app_id задаёт SDL_VIDEO_WAYLAND_WMCLASS).

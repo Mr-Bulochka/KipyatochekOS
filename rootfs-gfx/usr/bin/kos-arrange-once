@@ -98,16 +98,28 @@ CMD=""
 if [ "$CUR_WS" != "1:home" ]; then
     CMD="workspace 1:home; "
 fi
+# kos-window убирает виджеты 1:home на скрытый стол 9:home-widgets, пока
+# на 1:home открыто окно приложения. Не вытаскиваем их оттуда перекладкой.
+HIDE_WS="9:home-widgets"
+HIDDEN_WIDGETS=$(swaymsg -t get_tree -r 2>/dev/null | jq -r --arg ws "$HIDE_WS" '
+    [ .nodes[] | select(.type == "output" and (.name // "") != "__i3")
+      | .nodes[] | select(.type == "workspace" and .name == $ws)
+      | .. | objects | select(.app_id? != null) | .app_id ] | length
+' 2>/dev/null)
+case "$HIDDEN_WIDGETS" in ''|*[!0-9]*) HIDDEN_WIDGETS=0 ;; esac
+
 # Полоса ярлыков рабочего стола: 537x190 в (160,40) — пустая верхняя часть
 # колонки 1:home (чашка ниже, солнце/луна правее, док снизу).
-CMD="${CMD}[app_id=\"kos-desktop\"] move absolute position 160 40; "
-CMD="${CMD}[app_id=\"kos-desktop\"] resize set 537 190; "
-CMD="${CMD}[app_id=\"kos-dash\"] move absolute position $DASH_X $DASH_Y; "
-CMD="${CMD}[app_id=\"kos-dash\"] resize set $DASH_W $DASH_H; "
-CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "
-CMD="${CMD}[app_id=\"kos-fetch\"] resize set $FETCH_W $FETCH_H; "
-CMD="${CMD}[app_id=\"kos-sys\"] move absolute position $SYS_X $SYS_Y; "
-CMD="${CMD}[app_id=\"kos-sys\"] resize set $SYS_W $SYS_H; "
+if [ "$HIDDEN_WIDGETS" -eq 0 ]; then
+    CMD="${CMD}[app_id=\"kos-desktop\"] move absolute position 160 40; "
+    CMD="${CMD}[app_id=\"kos-desktop\"] resize set 537 190; "
+    CMD="${CMD}[app_id=\"kos-dash\"] move absolute position $DASH_X $DASH_Y; "
+    CMD="${CMD}[app_id=\"kos-dash\"] resize set $DASH_W $DASH_H; "
+    CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "
+    CMD="${CMD}[app_id=\"kos-fetch\"] resize set $FETCH_W $FETCH_H; "
+    CMD="${CMD}[app_id=\"kos-sys\"] move absolute position $SYS_X $SYS_Y; "
+    CMD="${CMD}[app_id=\"kos-sys\"] resize set $SYS_W $SYS_H; "
+fi
 CMD="${CMD}[app_id=\"kos-menu\"] move absolute position $MENU_X $MENU_Y_ADJ; "
 CMD="${CMD}[app_id=\"kos-menu\"] resize set $MENU_W $MENU_H_ADJ; "
 CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y_ADJ; "

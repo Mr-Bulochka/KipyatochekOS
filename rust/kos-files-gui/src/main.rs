@@ -51,7 +51,7 @@ const FONTS: [&str; 3] = [
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_INIT_EVENTS: u32 = 0x4000;
 const SDL_WINDOW_SHOWN: u32 = 0x4;
-const SDL_WINDOW_BORDERLESS: u32 = 0x10;
+const SDL_WINDOW_RESIZABLE: u32 = 0x20;
 const SDL_WINDOWPOS_CENTERED: c_int = 0x2fff0000;
 const SDL_RENDERER_SOFTWARE: u32 = 0x1;
 const SDL_BLENDMODE_BLEND: c_int = 1;
@@ -121,6 +121,7 @@ extern "C" {
         flags: u32,
     ) -> *mut c_void;
     fn SDL_DestroyWindow(window: *mut c_void);
+    fn SDL_GetWindowSize(window: *mut c_void, w: *mut c_int, h: *mut c_int);
     fn SDL_CreateRenderer(window: *mut c_void, index: c_int, flags: u32) -> *mut c_void;
     fn SDL_DestroyRenderer(renderer: *mut c_void);
     fn SDL_SetRenderDrawColor(renderer: *mut c_void, r: u8, g: u8, b: u8, a: u8) -> c_int;
@@ -1314,6 +1315,9 @@ enum Btn {
 }
 
 struct Layout {
+    w: i32,
+    h: i32,
+    compact: bool,
     addr: SdlRect,
     sidebar: SdlRect,
     list: SdlRect,
@@ -1330,40 +1334,66 @@ const BODY_Y: i32 = 108;
 const SIDEBAR_X: i32 = 12;
 const SIDEBAR_W: i32 = 180;
 const LIST_X: i32 = 204;
-const LIST_W: i32 = 744;
-const BODY_H: i32 = 464;
 const SIDEBAR_ROW: i32 = 30;
 
-fn compute_layout() -> Layout {
+fn compute_layout(win_w: i32, win_h: i32) -> Layout {
+    let w = win_w.max(320);
+    let h = win_h.max(260);
+    let compact = w < 760;
     let mut buttons = Vec::new();
     let mut x = 12;
-    for (b, w) in [
-        (Btn::Back, 74),
-        (Btn::Forward, 84),
-        (Btn::Up, 70),
-        (Btn::Home, 76),
-        (Btn::Refresh, 96),
-    ] {
-        buttons.push((b, SdlRect { x, y: BTN_Y, w, h: BTN_H }));
-        x += w + 6;
+    let left = if compact {
+        [
+            (Btn::Back, 36),
+            (Btn::Forward, 36),
+            (Btn::Up, 36),
+            (Btn::Home, 36),
+            (Btn::Refresh, 36),
+        ]
+    } else {
+        [
+            (Btn::Back, 74),
+            (Btn::Forward, 84),
+            (Btn::Up, 70),
+            (Btn::Home, 76),
+            (Btn::Refresh, 96),
+        ]
+    };
+    for (b, bw) in left {
+        buttons.push((b, SdlRect { x, y: BTN_Y, w: bw, h: BTN_H }));
+        x += bw + 6;
     }
-    let mut rx = 12 + SIDEBAR_W + 12 + LIST_W;
-    for (b, w) in [
-        (Btn::Terminal, 100),
-        (Btn::Delete, 86),
-        (Btn::NewFolder, 122),
-    ] {
-        rx -= w;
-        buttons.push((b, SdlRect { x: rx, y: BTN_Y, w, h: BTN_H }));
+    let right = if compact {
+        [
+            (Btn::Terminal, 36),
+            (Btn::Delete, 36),
+            (Btn::NewFolder, 36),
+        ]
+    } else {
+        [
+            (Btn::Terminal, 100),
+            (Btn::Delete, 86),
+            (Btn::NewFolder, 122),
+        ]
+    };
+    let mut rx = (w - 12).max(12);
+    for (b, bw) in right {
+        rx -= bw;
+        buttons.push((b, SdlRect { x: rx, y: BTN_Y, w: bw, h: BTN_H }));
         rx -= 6;
     }
+    let list_w = (w - 12 - LIST_X).max(240);
+    let body_h = (h - BODY_Y - 28).max(160);
     Layout {
-        addr: SdlRect { x: 12, y: ADDR_Y, w: 936, h: ADDR_H },
-        sidebar: SdlRect { x: SIDEBAR_X, y: BODY_Y, w: SIDEBAR_W, h: BODY_H },
-        list: SdlRect { x: LIST_X, y: BODY_Y, w: LIST_W, h: BODY_H },
+        w,
+        h,
+        compact,
+        addr: SdlRect { x: 12, y: ADDR_Y, w: (w - 24).max(240), h: ADDR_H },
+        sidebar: SdlRect { x: SIDEBAR_X, y: BODY_Y, w: SIDEBAR_W, h: body_h },
+        list: SdlRect { x: LIST_X, y: BODY_Y, w: list_w, h: body_h },
         rows_y: BODY_Y + LIST_HEAD_H,
         buttons,
-        hidden_btn: SdlRect { x: 948 - 170, y: 7, w: 158, h: 22 },
+        hidden_btn: SdlRect { x: (w - 24 - 158).max(12), y: 7, w: 158, h: 22 },
     }
 }
 
@@ -1443,11 +1473,11 @@ fn draw_ui(
     icons: &mut Icons,
     mouse: (i32, i32),
 ) {
-    fill(renderer, 0, 0, WIN_W, WIN_H, t.bg, 255);
+    fill(renderer, 0, 0, l.w, l.h, t.bg, 255);
 
     // Заголовок
-    fill(renderer, 0, 0, WIN_W, 36, t.bg_deep, 255);
-    fill(renderer, 0, 35, WIN_W, 1, t.border, 255);
+    fill(renderer, 0, 0, l.w, 36, t.bg_deep, 255);
+    fill(renderer, 0, 35, l.w, 1, t.border, 255);
     icons.draw(renderer, 24, "files", 10, 6, 24);
     draw_text_vcenter(renderer, fonts.f_title, "kOS Файлы", 42, 18, t.accent);
     let ht = if st.show_hidden { "Скрытые: вкл" } else { "Скрытые: выкл" };
@@ -1465,19 +1495,23 @@ fn draw_ui(
         let enabled = btn_is_enabled(b, st);
         fill(renderer, r.x, r.y, r.w, r.h, if hover { t.panel_alt } else { t.panel }, 255);
         frame(renderer, r.x, r.y, r.w, r.h, if hover { t.accent } else { t.border }, 255, 1);
-        let label = button_label(b);
-        let (tw, _) = text_size(fonts.f_main, label);
-        let content_w = 18 + 4 + tw;
-        let start_x = r.x + (r.w - content_w).max(4) / 2;
-        icons.draw(renderer, 24, button_icon(b), start_x, r.y + (r.h - 18) / 2, 18);
-        draw_text_vcenter(
-            renderer,
-            fonts.f_main,
-            label,
-            start_x + 22,
-            r.y + r.h / 2,
-            if enabled { t.text } else { t.dim },
-        );
+        if l.compact {
+            icons.draw(renderer, 24, button_icon(b), r.x + (r.w - 18) / 2, r.y + (r.h - 18) / 2, 18);
+        } else {
+            let label = button_label(b);
+            let (tw, _) = text_size(fonts.f_main, label);
+            let content_w = 18 + 4 + tw;
+            let start_x = r.x + (r.w - content_w).max(4) / 2;
+            icons.draw(renderer, 24, button_icon(b), start_x, r.y + (r.h - 18) / 2, 18);
+            draw_text_vcenter(
+                renderer,
+                fonts.f_main,
+                label,
+                start_x + 22,
+                r.y + r.h / 2,
+                if enabled { t.text } else { t.dim },
+            );
+        }
     }
 
     // Адресная строка
@@ -1574,8 +1608,8 @@ fn draw_ui(
     scroll_bar(renderer, l, st, t);
 
     // Строка состояния
-    let status_y = 576;
-    fill(renderer, 12, status_y, 936, 20, t.bg_deep, 255);
+    let status_y = l.h - 24;
+    fill(renderer, 12, status_y, (l.w - 24).max(240), 20, t.bg_deep, 255);
     let mut left = if st.total_visible > MAX_ENTRIES {
         format!("Показаны первые {} из {} (папка большая)", MAX_ENTRIES, st.total_visible)
     } else {
@@ -1589,28 +1623,28 @@ fn draw_ui(
     if let Some(c) = &st.clipboard {
         let right = format!("Буфер: {}", basename(c));
         let right = truncate_to_width(fonts.f_small, &right, 240);
-        draw_text_right(renderer, fonts.f_small, &right, 944, status_y + 10, t.dim);
+        draw_text_right(renderer, fonts.f_small, &right, l.w - 16, status_y + 10, t.dim);
     }
 
     // Модальные окна
     match &st.mode {
         Mode::Normal => {}
-        Mode::PathInput(s) => modal_input(renderer, t, fonts, "Перейти к пути", s, "Enter — перейти, Esc — отмена"),
-        Mode::Rename(s) => modal_input(renderer, t, fonts, "Переименовать", s, "Enter — сохранить, Esc — отмена"),
-        Mode::NewFolder(s) => modal_input(renderer, t, fonts, "Новая папка", s, "Enter — создать, Esc — отмена"),
+        Mode::PathInput(s) => modal_input(renderer, t, fonts, l, "Перейти к пути", s, "Enter — перейти, Esc — отмена"),
+        Mode::Rename(s) => modal_input(renderer, t, fonts, l, "Переименовать", s, "Enter — сохранить, Esc — отмена"),
+        Mode::NewFolder(s) => modal_input(renderer, t, fonts, l, "Новая папка", s, "Enter — создать, Esc — отмена"),
         Mode::ConfirmDelete => {
             let e = st.selected_entry();
             let name = e.map(|x| x.name).unwrap_or_default();
-            modal_confirm(renderer, t, fonts, &format!("В корзину: {}?", name));
+            modal_confirm(renderer, t, fonts, l, &format!("В корзину: {}?", name));
         }
     }
 
     // Сообщение
     if let Some((msg, at)) = &st.message {
         if at.elapsed() < Duration::from_secs(5) {
-            let w = 520.min(WIN_W - 40);
-            let x = (WIN_W - w) / 2;
-            let y = WIN_H - 64;
+            let w = 520.min(l.w - 40);
+            let x = (l.w - w) / 2;
+            let y = l.h - 64;
             fill(renderer, x, y, w, 30, t.panel_alt, 245);
             frame(renderer, x, y, w, 30, t.accent, 255, 1);
             let txt = truncate_to_width(fonts.f_small, msg, w - 20);
@@ -1619,12 +1653,12 @@ fn draw_ui(
     }
 }
 
-fn modal_rect() -> SdlRect {
-    SdlRect { x: (WIN_W - 480) / 2, y: (WIN_H - 150) / 2, w: 480, h: 150 }
+fn modal_rect(l: &Layout) -> SdlRect {
+    SdlRect { x: (l.w - 480) / 2, y: (l.h - 150) / 2, w: 480, h: 150 }
 }
 
-fn modal_input(renderer: *mut c_void, t: &Theme, fonts: &Fonts, title: &str, value: &str, hint: &str) {
-    let r = modal_rect();
+fn modal_input(renderer: *mut c_void, t: &Theme, fonts: &Fonts, l: &Layout, title: &str, value: &str, hint: &str) {
+    let r = modal_rect(l);
     fill(renderer, r.x, r.y, r.w, r.h, t.panel, 255);
     frame(renderer, r.x, r.y, r.w, r.h, t.accent, 255, 2);
     draw_text(renderer, fonts.f_title, title, r.x + 16, r.y + 12, t.accent);
@@ -1636,8 +1670,8 @@ fn modal_input(renderer: *mut c_void, t: &Theme, fonts: &Fonts, title: &str, val
     draw_text(renderer, fonts.f_small, hint, r.x + 16, r.y + 96, t.muted);
 }
 
-fn modal_confirm(renderer: *mut c_void, t: &Theme, fonts: &Fonts, question: &str) {
-    let r = modal_rect();
+fn modal_confirm(renderer: *mut c_void, t: &Theme, fonts: &Fonts, l: &Layout, question: &str) {
+    let r = modal_rect(l);
     fill(renderer, r.x, r.y, r.w, r.h, t.panel, 255);
     frame(renderer, r.x, r.y, r.w, r.h, t.accent, 255, 2);
     draw_text(renderer, fonts.f_title, "Удалить в корзину", r.x + 16, r.y + 12, t.accent);
@@ -1817,7 +1851,7 @@ fn run(start: String) -> Result<(), String> {
             SDL_WINDOWPOS_CENTERED,
             WIN_W,
             WIN_H,
-            SDL_WINDOW_SHOWN | SDL_WINDOW_BORDERLESS,
+            SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE,
         )
     };
     if window.is_null() {
@@ -1837,7 +1871,16 @@ fn run(start: String) -> Result<(), String> {
         SDL_StartTextInput();
     }
 
-    let layout = compute_layout();
+    let mut win_w = WIN_W;
+    let mut win_h = WIN_H;
+    unsafe {
+        SDL_GetWindowSize(window, &mut win_w, &mut win_h);
+    }
+    if win_w <= 0 || win_h <= 0 {
+        win_w = WIN_W;
+        win_h = WIN_H;
+    }
+    let mut layout = compute_layout(win_w, win_h);
     let mut state = State::new(start);
     let mut theme = state.refresh_theme();
     let mut icons = Icons::new();
@@ -1856,7 +1899,14 @@ fn run(start: String) -> Result<(), String> {
                         let we = ev.0[12];
                         match we {
                             SDL_WINDOWEVENT_CLOSE => running = false,
-                            SDL_WINDOWEVENT_SIZE_CHANGED | SDL_WINDOWEVENT_EXPOSED => dirty = true,
+                            SDL_WINDOWEVENT_SIZE_CHANGED => {
+                                SDL_GetWindowSize(window, &mut win_w, &mut win_h);
+                                if win_w > 0 && win_h > 0 {
+                                    layout = compute_layout(win_w, win_h);
+                                }
+                                dirty = true;
+                            }
+                            SDL_WINDOWEVENT_EXPOSED => dirty = true,
                             _ => {}
                         }
                     }
@@ -1874,7 +1924,7 @@ fn run(start: String) -> Result<(), String> {
                             if matches!(state.mode, Mode::Normal) {
                                 handle_click(&layout, &mut state, mx, my, clicks);
                             } else if matches!(state.mode, Mode::ConfirmDelete) {
-                                let r = modal_rect();
+                                let r = modal_rect(&layout);
                                 let yes = SdlRect { x: r.x + 16, y: r.y + 106, w: 180, h: 30 };
                                 let no = SdlRect { x: r.x + 208, y: r.y + 106, w: 180, h: 30 };
                                 if in_rect(yes, mx, my) {

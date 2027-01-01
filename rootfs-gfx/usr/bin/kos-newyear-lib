@@ -1,0 +1,284 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — общие функции новогоднего салюта (kos-newyear-lib)
+# ==============================================================================
+# Подключается из kos-festive-auto, kos-salute и kos-festive:
+#   . /usr/bin/kos-newyear-lib
+#
+# Часовой пояс берётся оттуда же, откуда его берут часы и тема:
+#   1) KOS_FESTIVE_TZ — явное переопределение (тесты/отладка);
+#   2) KOS_TIMEZONE из /run/kos/theme.env (путь переопределяется KOS_THEME_ENV);
+#   3) timezone= из /run/kos/theme-runtime.conf, /persist/kos-theme.conf,
+#      /etc/kos/theme.conf (пути переопределяются KOS_THEME_RUN,
+#      KOS_THEME_USER, KOS_THEME_DEFAULT);
+#   4) KOS_TIMEZONE из окружения или системный пояс (TZ / /etc/localtime).
+# Формат значения: local, +HH:MM/-HH:MM (или +HHMM/+HH), имя зоны
+# (Asia/Yekaterinburg). Для смещений POSIX TZ строится с обратным знаком:
+# +05:00 -> UTC-05:00.
+#
+# Окно поздравления: 1 января по местному времени, [00:00:00, 00:02:00).
+# ==============================================================================
+
+KOS_NEWYEAR_WINDOW=120
+
+kos_ny_unquote() { # $1 сырое значение -> KOS_NY_VAL (без кавычек, CR и пробелов)
+    _ny_v=$1
+    case "$_ny_v" in
+        \'*\')
+            _ny_v=${_ny_v#\'}
+            _ny_v=${_ny_v%\'}
+            ;;
+        \"*\")
+            _ny_v=${_ny_v#\"}
+            _ny_v=${_ny_v%\"}
+            ;;
+    esac
+    KOS_NY_VAL=$(printf '%s' "$_ny_v" | tr -d '\r\t ')
+}
+
+kos_ny_theme_tz() {
+    _ny_te="${KOS_THEME_ENV:-/run/kos/theme.env}"
+    [ -r "$_ny_te" ] || return 1
+    _ny_line=$(sed -n 's/^KOS_TIMEZONE=//p' "$_ny_te" 2>/dev/null | head -n 1)
+    [ -n "$_ny_line" ] || return 1
+    kos_ny_unquote "$_ny_line"
+    printf '%s' "$KOS_NY_VAL"
+    return 0
+}
+
+kos_ny_conf_tz() {
+    for _ny_f in \
+        "${KOS_THEME_RUN:-/run/kos}/theme-runtime.conf" \
+        "${KOS_THEME_USER:-/persist/kos-theme.conf}" \
+        "${KOS_THEME_DEFAULT:-/etc/kos/theme.conf}"; do
+        [ -r "$_ny_f" ] || continue
+        _ny_line=$(sed -n 's/^[[:space:]]*timezone=//p' "$_ny_f" 2>/dev/null | head -n 1)
+        [ -n "$_ny_line" ] || continue
+        kos_ny_unquote "$_ny_line"
+        [ -n "$KOS_NY_VAL" ] || continue
+        printf '%s' "$KOS_NY_VAL"
+        return 0
+    done
+    return 1
+}
+
+kos_ny_parse_offset() { # $1 +HH:MM|-HH:MM|+HHMM|+HH -> KOS_NY_TZ_ENV (POSIX TZ)
+    _ny_off=$1
+    case "$_ny_off" in
+        +*|-*) ;;
+        *) return 1 ;;
+    esac
+    _ny_sign=${_ny_off%"${_ny_off#?}"}
+    _ny_rest=${_ny_off#?}
+    case "$_ny_rest" in
+        *:*)
+            _ny_hh=${_ny_rest%%:*}
+            _ny_mm=${_ny_rest#*:}
+            case "$_ny_hh" in ''|*[!0-9]*) return 1 ;; esac
+            case "$_ny_mm" in ''|*[!0-9]*) return 1 ;; esac
+            [ ${#_ny_hh} -le 2 ] || return 1
+            [ ${#_ny_mm} -eq 2 ] || return 1
+            ;;
+        [0-9][0-9][0-9][0-9])
+            _ny_hh=${_ny_rest%??}
+            _ny_mm=${_ny_rest#??}
+            ;;
+        [0-9][0-9])
+            _ny_hh=$_ny_rest
+            _ny_mm=00
+            ;;
+        *) return 1 ;;
+    esac
+    _ny_hh=${_ny_hh#0}
+    [ -n "$_ny_hh" ] || _ny_hh=0
+    _ny_mm=${_ny_mm#0}
+    [ -n "$_ny_mm" ] || _ny_mm=0
+    [ "$_ny_hh" -le 14 ] || return 1
+    [ "$_ny_mm" -le 59 ] || return 1
+    if [ "$_ny_sign" = "+" ]; then
+        _ny_inv="-"
+    else
+        _ny_inv="+"
+    fi
+    KOS_NY_TZ_ENV=$(printf 'UTC%s%02d:%02d' "$_ny_inv" "$_ny_hh" "$_ny_mm")
+    return 0
+}
+
+kos_ny_zone_known() { # $1 имя зоны
+    case "$1" in
+        *..*|*[!A-Za-z0-9_+/-]*|/*|*/|*//*) return 1 ;;
+    esac
+    for _ny_d in /usr/share/zoneinfo /usr/lib/zoneinfo /usr/share/lib/zoneinfo; do
+        [ -r "$_ny_d/$1" ] && return 0
+    done
+    return 1
+}
+
+kos_tz_init() {
+    _ny_raw=""
+    _ny_src="local"
+    if [ -n "${KOS_FESTIVE_TZ:-}" ]; then
+        _ny_raw=$KOS_FESTIVE_TZ
+        _ny_src="override"
+    else
+        _ny_raw=$(kos_ny_theme_tz 2>/dev/null)
+        if [ -n "$_ny_raw" ]; then
+            _ny_src="theme.env"
+        else
+            _ny_raw=$(kos_ny_conf_tz 2>/dev/null)
+            if [ -n "$_ny_raw" ]; then
+                _ny_src="theme.conf"
+            else
+                _ny_raw=${KOS_TIMEZONE:-}
+                [ -n "$_ny_raw" ] && _ny_src="env"
+            fi
+        fi
+    fi
+    _ny_raw=$(printf '%s' "$_ny_raw" | tr -d '\r\t ')
+    KOS_TZ_SPEC=$_ny_raw
+    KOS_TZ_ENV=""
+    KOS_TZ_SOURCE=$_ny_src
+    case "$_ny_raw" in
+        ''|local)
+            KOS_TZ_SPEC=local
+            KOS_TZ_ENV=${TZ:-}
+            ;;
+        +*|-*)
+            if kos_ny_parse_offset "$_ny_raw"; then
+                KOS_TZ_ENV=$KOS_NY_TZ_ENV
+            else
+                KOS_TZ_SPEC=local
+                KOS_TZ_ENV=${TZ:-}
+            fi
+            ;;
+        *)
+            if kos_ny_zone_known "$_ny_raw"; then
+                KOS_TZ_ENV=$_ny_raw
+            else
+                KOS_TZ_SPEC=local
+                KOS_TZ_ENV=${TZ:-}
+            fi
+            ;;
+    esac
+    if [ -n "$KOS_TZ_ENV" ]; then
+        TZ=$KOS_TZ_ENV
+        export TZ
+    else
+        unset TZ
+    fi
+    return 0
+}
+
+kos_now_epoch() { # текущая эпоха; KOS_FESTIVE_NOW / KOS_FESTIVE_NOW_FILE — для тестов
+    if [ -n "${KOS_FESTIVE_NOW_FILE:-}" ] && [ -r "$KOS_FESTIVE_NOW_FILE" ]; then
+        _ny_n=$(tr -dc '0-9' < "$KOS_FESTIVE_NOW_FILE" 2>/dev/null)
+        if [ -n "$_ny_n" ]; then
+            printf '%s' "$_ny_n"
+            return 0
+        fi
+    fi
+    if [ -n "${KOS_FESTIVE_NOW:-}" ]; then
+        case "$KOS_FESTIVE_NOW" in
+            ''|*[!0-9]*) ;;
+            *)
+                printf '%s' "$KOS_FESTIVE_NOW"
+                return 0
+                ;;
+        esac
+    fi
+    _ny_n=$(date +%s 2>/dev/null)
+    case "$_ny_n" in
+        ''|*[!0-9]*) _ny_n=0 ;;
+    esac
+    printf '%s' "$_ny_n"
+}
+
+kos_local_fields() { # [$1 эпоха] -> KOS_NOW KOS_Y KOS_M KOS_D KOS_H KOS_MIN KOS_S KOS_MD
+    if [ -n "${1:-}" ]; then
+        KOS_NOW=$1
+    else
+        KOS_NOW=$(kos_now_epoch)
+    fi
+    _ny_fields=$(date -d "@$KOS_NOW" '+%Y %m %d %H %M %S' 2>/dev/null)
+    set -- $_ny_fields
+    if [ "$#" -ne 6 ]; then
+        set -- $(date '+%Y %m %d %H %M %S' 2>/dev/null)
+    fi
+    KOS_Y=${1:-1970}
+    KOS_M=${2:-01}
+    KOS_D=${3:-01}
+    KOS_H=${4:-00}
+    KOS_MIN=${5:-00}
+    KOS_S=${6:-00}
+    KOS_MD="${KOS_M}-${KOS_D}"
+    case "$KOS_Y$KOS_M$KOS_D$KOS_H$KOS_MIN$KOS_S" in
+        *[!0-9]*)
+            KOS_Y=1970; KOS_M=01; KOS_D=01
+            KOS_H=00; KOS_MIN=00; KOS_S=00
+            KOS_MD="01-01"
+            ;;
+    esac
+}
+
+kos_jan1_epoch() { # $1 год -> эпоха местной полуночи 1 января в текущем TZ
+    _ny_jy=$1
+    _ny_je=$(date -d "$(printf '%04d' "$_ny_jy")-01-01 00:00:00" +%s 2>/dev/null)
+    case "$_ny_je" in
+        ''|*[!0-9]*) ;;
+        *)
+            printf '%s' "$_ny_je"
+            return 0
+            ;;
+    esac
+    # Запасной расчёт без date -d "YYYY-MM-DD HH:MM:SS": дни от 1970-01-01
+    # минус смещение зоны, взятое на 1 января.
+    _ny_days=$(awk -v y="$_ny_jy" 'BEGIN{ print 365*(y-1970) + int((y-1969)/4) - int((y-1901)/100) + int((y-1601)/400) }')
+    case "$_ny_days" in
+        ''|*[!0-9-]*) _ny_days=0 ;;
+    esac
+    _ny_guess=$((_ny_days * 86400))
+    _ny_i=0
+    while [ "$_ny_i" -lt 3 ]; do
+        _ny_zoff=$(date -d "@$_ny_guess" '+%z' 2>/dev/null)
+        case "$_ny_zoff" in
+            [+-][0-9][0-9][0-9][0-9]) ;;
+            *) _ny_zoff="+0000" ;;
+        esac
+        _ny_zsign=1
+        case "$_ny_zoff" in -*) _ny_zsign=-1 ;; esac
+        _ny_zrest=${_ny_zoff#?}
+        _ny_zhh=${_ny_zrest%??}
+        _ny_zmm=${_ny_zrest#??}
+        _ny_zhh=${_ny_zhh#0}
+        [ -n "$_ny_zhh" ] || _ny_zhh=0
+        _ny_zmm=${_ny_zmm#0}
+        [ -n "$_ny_zmm" ] || _ny_zmm=0
+        _ny_zsec=$(( _ny_zsign * (_ny_zhh * 3600 + _ny_zmm * 60) ))
+        _ny_new=$((_ny_days * 86400 - _ny_zsec))
+        [ "$_ny_new" = "$_ny_guess" ] && break
+        _ny_guess=$_ny_new
+        _ny_i=$((_ny_i + 1))
+    done
+    printf '%s' "$_ny_guess"
+}
+
+kos_next_target_epoch() { # $1 эпоха, $2 местный год -> следующая местная полночь 1 января
+    _ny_nt_now=$1
+    _ny_nt_y=$2
+    _ny_nt_t=$(kos_jan1_epoch "$_ny_nt_y")
+    if [ "$_ny_nt_now" -lt "$_ny_nt_t" ]; then
+        printf '%s' "$_ny_nt_t"
+    else
+        printf '%s' "$(kos_jan1_epoch $((_ny_nt_y + 1)))"
+    fi
+}
+
+kos_in_window() { # $1 эпоха, $2 год, $3 месяц, $4 день -> 0 в [00:00:00, 00:02:00) 1 января
+    _ny_iw_now=$1
+    _ny_iw_y=$2
+    _ny_iw_m=$3
+    _ny_iw_d=$4
+    [ "$_ny_iw_m" = "01" ] && [ "$_ny_iw_d" = "01" ] || return 1
+    _ny_iw_t=$(kos_jan1_epoch "$_ny_iw_y")
+    [ "$_ny_iw_now" -ge "$_ny_iw_t" ] && [ "$_ny_iw_now" -lt $((_ny_iw_t + KOS_NEWYEAR_WINDOW)) ]
+}

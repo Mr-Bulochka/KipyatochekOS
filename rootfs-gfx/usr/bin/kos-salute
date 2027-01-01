@@ -1,5 +1,61 @@
 #!/bin/sh
+# ==============================================================================
 # kOS — новогодний салют: PNG-кадры, которые рисует kos-newyear-art (SDL2).
-# Enter — повторить, q/Esc — закрыть. Запускается вручную, из welcome или
-# автоматически 1 января в 00:00 (kos-festive-auto).
-exec /usr/bin/kos-newyear-art salute
+# ==============================================================================
+# Ручной запуск (kos-salute, kos-salute --manual, kos-salute --seconds N):
+# окно живёт до q/Esc/Enter, как и раньше.
+# Автозапуск (kos-salute --auto, из kos-festive-auto): только 1 января по
+# местному времени в окне [00:00:00, 00:02:00); салют сам закрывается ровно
+# в 00:02:00 (kos-newyear-art salute --until <эпоха 00:02:00>). Вне окна
+# --auto тихо завершается, ничего не показывая.
+#
+# Часовой пояс — через kos-newyear-lib (KOS_TIMEZONE из /run/kos/theme.env).
+# Переменные: KOS_NEWYEAR_ART_BIN (для тестов), KOS_FESTIVE_TZ,
+# KOS_FESTIVE_NOW, KOS_FESTIVE_NOW_FILE.
+# ==============================================================================
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+
+ART_BIN="${KOS_NEWYEAR_ART_BIN:-/usr/bin/kos-newyear-art}"
+
+_SELF_DIR=$(dirname "$0" 2>/dev/null)
+_NY_LIB="${KOS_NEWYEAR_LIB:-$_SELF_DIR/kos-newyear-lib}"
+if [ -r "$_NY_LIB" ]; then
+    . "$_NY_LIB"
+elif [ -r /usr/bin/kos-newyear-lib ]; then
+    . /usr/bin/kos-newyear-lib
+fi
+
+case "${1:-}" in
+    ""|--manual|manual)
+        exec "$ART_BIN" salute
+        ;;
+    --auto|auto)
+        kos_tz_init
+        _now=$(kos_now_epoch)
+        kos_local_fields "$_now"
+        kos_in_window "$_now" "$KOS_Y" "$KOS_M" "$KOS_D" || exit 0
+        _t=$(kos_jan1_epoch "$KOS_Y")
+        _end=$((_t + KOS_NEWYEAR_WINDOW))
+        [ "$_now" -lt "$_end" ] || exit 0
+        exec "$ART_BIN" salute --until "$_end"
+        ;;
+    --until|--seconds)
+        exec "$ART_BIN" salute "$@"
+        ;;
+    -h|--help|help)
+        cat <<'EOF'
+kos-salute — новогодний салют
+
+  kos-salute                 запустить салют вручную (q/Esc/Enter — закрыть)
+  kos-salute --seconds N     закрыть салют через N секунд
+  kos-salute --until ЭПОХА   закрыть салют в указанное время (эпоха, с)
+  kos-salute --auto          авто-режим: только 1 января 00:00–00:02,
+                             закрытие ровно в 00:02:00 по местному времени
+EOF
+        ;;
+    *)
+        echo "kos-salute: неизвестный аргумент '$1'" >&2
+        exit 2
+        ;;
+esac

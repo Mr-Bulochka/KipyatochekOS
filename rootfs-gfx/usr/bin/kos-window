@@ -17,6 +17,10 @@
 #   kos-window restore-next | restore <id> | minimize [id] | maximize [id]
 #   kos-window close [id] | status | list | reload | ping
 #
+# Демон также убирает виджеты рабочего стола 1:home (kos-desktop, kos-dash,
+# kos-fetch, kos-sys, новогодние спрайты) на скрытый стол 9:home-widgets,
+# пока на 1:home открыто обычное окно приложения, и возвращает их, когда окон нет.
+#
 # Python-код лежит в heredoc, чтобы sh -n (тесты) проверял оболочку.
 # ==============================================================================
 
@@ -36,6 +40,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -58,6 +63,17 @@ TRAY_STEP_X = 38
 TRAY_STEP_Y = 32
 TRAY_COLS = 8
 POLL_INTERVAL = 0.05
+
+HOME_WS = "1:home"
+HIDDEN_WIDGET_WS = "9:home-widgets"
+HOME_WIDGET_APP_IDS = (
+    "kos-desktop", "kos-dash", "kos-fetch", "kos-sys",
+    "kos-newyear-welcome", "kos-newyear-dash",
+)
+HOME_IGNORED_APP_IDS = (
+    "kos-menu", "kos-keys", "kos-power", "kos-games",
+    "kos-cal", "kos-cal-pixel", "kos-newyear-salute",
+)
 
 FALLBACK_COLORS = {
     "BG_DEEP": "#080503",
@@ -1659,12 +1675,59 @@ class Daemon:
             log("compensate kos-welcome id=%d th=%d -> 1084x%d @%d,%d" % (
                 vid, th, new_h, base_x, new_y))
 
+    def _sync_home_widgets(self, analysis):
+        if self.sway is None:
+            return
+        views = analysis.get("views") or {}
+        home_app = False
+        welcome_open = False
+        widgets = []
+        for v in views.values():
+            app_id = v.get("app_id") or ""
+            ws_name = ((v.get("ws") or {}).get("name") or "")
+            if ws_name == HOME_WS:
+                if app_id == "kos-welcome":
+                    welcome_open = True
+                if app_id not in HOME_WIDGET_APP_IDS and app_id not in HOME_IGNORED_APP_IDS:
+                    home_app = True
+            if app_id in HOME_WIDGET_APP_IDS and v.get("id") is not None:
+                widgets.append((v["id"], app_id, ws_name))
+        if not widgets:
+            return
+        cmds = []
+        restored = False
+        for vid, app_id, ws_name in widgets:
+            hide = home_app and not (app_id == "kos-newyear-welcome" and welcome_open)
+            if hide and ws_name == HOME_WS:
+                cmds.append('[con_id=%d] move container to workspace "%s"' % (vid, HIDDEN_WIDGET_WS))
+            elif not hide and ws_name == HIDDEN_WIDGET_WS:
+                cmds.append('[con_id=%d] move container to workspace "%s"' % (vid, HOME_WS))
+                restored = True
+        if cmds:
+            self.sway.command("; ".join(cmds))
+            log("home widgets: %s" % ("; ".join(cmds)))
+            if restored:
+                self._schedule_arrange()
+
+    def _schedule_arrange(self):
+        try:
+            env = os.environ.copy()
+            env["KOS_ARRANGE_KEEP_CURSOR"] = "1"
+            subprocess.Popen(["/usr/bin/kos-arrange-once"],
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             env=env, start_new_session=True)
+        except Exception as exc:
+            log("home arrange failed: %r" % (exc,))
+
     def reconcile(self, analysis=None):
         if analysis is None:
             analysis = self.last_analysis
         self._ensure_output_rects(analysis)
         self._update_minimized(analysis)
         self._maybe_compensate(analysis)
+        self._sync_home_widgets(analysis)
 
         if self.wl is None or not self.wl.valid:
             return

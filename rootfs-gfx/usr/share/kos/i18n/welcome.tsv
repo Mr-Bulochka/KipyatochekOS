@@ -82,3 +82,4 @@ lock_clear_pw	Удалить пароль блокировки	Remove lock passw
 lock_status_item	Показать состояние блокировки	Show lock status
 lock_hint	Super+L — заблокировать экран · пароль общий с kos-lock	Super+L locks the screen · password shared with kos-lock
 dismiss_live_session	Приветствие скрыто до перезагрузки (live-режим, %s).	Welcome hidden until reboot (live mode, %s).
+tz_bad	Часовой пояс не найден: %s (пример: Asia/Yekaterinburg или +05:00)	Timezone not found: %s (e.g. Asia/Yekaterinburg or +05:00)

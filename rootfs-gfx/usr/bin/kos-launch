@@ -2,15 +2,29 @@
 # ==============================================================================
 # kOS — запуск приложения из реестра /usr/share/kos/apps/<id>.desktop
 # ==============================================================================
-# Используется таскбаром и ярлыками рабочего стола. Если в .desktop задан
-# Workspace, сначала переключаемся на него, затем запускаем Exec.
+# Используется таскбаром и ярлыками рабочего стола. Приложение запускается
+# окном на текущем рабочем столе; поле Workspace в .desktop — только метаданные.
+# Для старого поведения (переход на Workspace) задайте KOS_LAUNCH_WORKSPACE=1
+# или вызовите kos-launch --workspace <app>.
 # Пасхалки (Requires=solitaire|doom) запускаются, только когда включены.
 # ==============================================================================
 
 APPS_DIR="${KOS_APPS_DIR:-/usr/share/kos/apps}"
+use_workspace=0
+case "${KOS_LAUNCH_WORKSPACE:-}" in
+    1|true|yes|on|TRUE|YES|ON) use_workspace=1 ;;
+esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --workspace) use_workspace=1; shift ;;
+        --no-workspace) use_workspace=0; shift ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
 id="$1"
 if [ -z "$id" ]; then
-    echo "usage: kos-launch <app>" >&2
+    echo "usage: kos-launch [--workspace] <app>" >&2
     exit 2
 fi
 case "$id" in
@@ -91,7 +105,7 @@ case "$cmd_word" in
         ;;
 esac
 
-if [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; then
+if [ "$use_workspace" = "1" ] && [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; then
     swaymsg -- workspace "$ws" >/dev/null 2>&1 || true
 fi
 

@@ -24,6 +24,14 @@
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
 
+_SELF_DIR=$(dirname "$0" 2>/dev/null)
+_NY_LIB="${KOS_NEWYEAR_LIB:-$_SELF_DIR/kos-newyear-lib}"
+if [ -r "$_NY_LIB" ]; then
+    . "$_NY_LIB"
+elif [ -r /usr/bin/kos-newyear-lib ]; then
+    . /usr/bin/kos-newyear-lib
+fi
+
 RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
 PERSIST_DIR="${KOS_PERSIST_DIR:-/persist}"
 WALL_DIR="${KOS_FESTIVE_WALLPAPER_DIR:-/etc/kos/wallpapers}"
@@ -88,6 +96,9 @@ pick_wallpaper() {
             printf '%s' /etc/kos/wallpaper.png
             return 0
         fi
+    fi
+    if command -v kos_tz_init >/dev/null 2>&1; then
+        kos_tz_init
     fi
     _h=$(date +%H 2>/dev/null)
     _h=${_h#0}
@@ -386,18 +397,25 @@ cmd_off() {
 }
 
 cmd_boot() {
+    # Только праздничное оформление (обои, ёлка, гирлянда). Поздравление и
+    # салют при входе не запускаются — этим занимается kos-festive-auto
+    # строго 1 января в окне 00:00–00:02 по местному времени.
     is_on || return 0
     render_wallpapers
     apply_wallpaper
 }
 
 cmd_status() {
+    if command -v kos_tz_init >/dev/null 2>&1; then
+        kos_tz_init
+    fi
     if is_on; then
         echo "Праздничный режим: включён"
     else
         echo "Праздничный режим: выключен"
     fi
     echo "  Состояние:  $(state_conf)"
+    echo "  Часовой пояс: ${KOS_TZ_SPEC:-local}"
     _wp=$(pick_wallpaper)
     if [ -r "$_wp" ]; then
         echo "  Обои:       $_wp"
@@ -409,10 +427,16 @@ cmd_status() {
     else
         echo "  Блокировка: нет файла $LOCK_IMG"
     fi
+    _salute_flag=""
     if [ -f "$PERSIST_DIR/kos-festive-salute.done" ]; then
-        echo "  Салют:      авто-салют уже был ($(cat "$PERSIST_DIR/kos-festive-salute.done" 2>/dev/null))"
+        _salute_flag="$PERSIST_DIR/kos-festive-salute.done"
+    elif [ -f "$RUN_DIR/kos-festive-salute.done" ]; then
+        _salute_flag="$RUN_DIR/kos-festive-salute.done"
+    fi
+    if [ -n "$_salute_flag" ]; then
+        echo "  Салют:      авто-салют уже был ($(tail -n 1 "$_salute_flag" 2>/dev/null | tr -dc '0-9'))"
     else
-        echo "  Салют:      1 января 00:00 (авто)"
+        echo "  Салют:      1 января 00:00–00:02 (авто)"
     fi
     echo "  Включить:   kos-festive on · выключить: kos-festive off"
 }

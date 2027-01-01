@@ -108,7 +108,10 @@ parse_tz_offset() { # $1 +HH:MM|+HHMM|+HH -> TZ_SIGN, TZ_HH, TZ_MM
 }
 
 local_date() {
-    ( unset TZ; date "$@" )
+    # Системное время: не сбрасываем TZ — сессия получает его из
+    # kos-theme-env (/run/kos/timezone.env) или /etc/localtime, и при
+    # отсутствии theme.env часы должны совпадать с системным date.
+    date "$@"
 }
 
 tz=""

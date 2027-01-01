@@ -1,9 +1,11 @@
 // kOS — новогодние спрайты (PNG) в лёгких окнах SDL2.
 // Режимы: dash (ёлка+подпись на фоне обоев), welcome (ёлка+подарки),
-// salute (анимация салюта по PNG-кадрам). Вся графика — готовые PNG-спрайты.
+// salute (анимация салюта по PNG-кадрам; --seconds/--until — авто-закрытие).
+// Вся графика — готовые PNG-спрайты.
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_INIT_EVENTS: u32 = 0x4000;
@@ -192,7 +194,44 @@ fn run_welcome() -> Result<(), String> {
     Ok(())
 }
 
-fn run_salute() -> Result<(), String> {
+fn run_salute(args: &[String]) -> Result<(), String> {
+    let mut auto_stop_secs: Option<u64> = None;
+    let mut until_epoch: Option<u64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "--seconds" => {
+                i += 1;
+                let v = args.get(i).ok_or_else(|| "--seconds: нужно число секунд".to_string())?;
+                auto_stop_secs = Some(v.parse::<u64>().map_err(|_| format!("--seconds: не число: {}", v))?);
+            }
+            "--until" => {
+                i += 1;
+                let v = args.get(i).ok_or_else(|| "--until: нужна эпоха в секундах".to_string())?;
+                until_epoch = Some(v.parse::<u64>().map_err(|_| format!("--until: не число: {}", v))?);
+            }
+            other => return Err(format!("salute: неизвестный аргумент: {}", other)),
+        }
+        i += 1;
+    }
+
+    // Авто-закрытие: по монотонному таймеру от старта, чтобы окно салюта
+    // гарантированно закрылось в дедлайн (00:02:00) и не осталось процессом.
+    let auto_stop: Option<Instant> = if let Some(secs) = auto_stop_secs {
+        if secs == 0 { return Ok(()); }
+        let dur = Duration::from_secs(secs);
+        Some(Instant::now().checked_add(dur).ok_or_else(|| "--seconds: слишком большой интервал".to_string())?)
+    } else if let Some(until) = until_epoch {
+        let deadline = UNIX_EPOCH + Duration::from_secs(until);
+        let now = SystemTime::now();
+        if deadline <= now { return Ok(()); }
+        let dur = deadline.duration_since(now).unwrap_or(Duration::from_secs(0));
+        Some(Instant::now().checked_add(dur).ok_or_else(|| "--until: слишком далёкий дедлайн".to_string())?)
+    } else {
+        None
+    };
+
     const W: i32 = 740;
     const H: i32 = 550;
     let (window, renderer) = open_window("kos-newyear-salute", "kOS — салют", W, H)?;
@@ -210,6 +249,9 @@ fn run_salute() -> Result<(), String> {
     let mut idx: usize = 0;
     let mut ticks: u32 = 0;
     while running {
+        if let Some(dl) = auto_stop {
+            if Instant::now() >= dl { break; }
+        }
         let mut ev = [0u8; 64];
         unsafe {
             while SDL_PollEvent(ev.as_mut_ptr() as *mut c_void) != 0 {
@@ -225,7 +267,16 @@ fn run_salute() -> Result<(), String> {
             SDL_RenderClear(renderer);
         }
         draw_png(renderer, frames[idx].0, SdlRect { x: 0, y: 0, w: W, h: H });
-        unsafe { SDL_RenderPresent(renderer); SDL_Delay(30); }
+        let mut delay_ms: u32 = 30;
+        if let Some(dl) = auto_stop {
+            let now = Instant::now();
+            if now >= dl { break; }
+            let rem_ms = dl.duration_since(now).as_millis();
+            if rem_ms < delay_ms as u128 {
+                delay_ms = if rem_ms > 0 { rem_ms as u32 } else { 1 };
+            }
+        }
+        unsafe { SDL_RenderPresent(renderer); SDL_Delay(delay_ms); }
         ticks += 1;
         if ticks % 4 == 0 { idx = (idx + 1) % frames.len(); }
     }
@@ -279,7 +330,7 @@ fn main() {
     let res = match mode.as_str() {
         "dash" => run_dash(),
         "welcome" => run_welcome(),
-        "salute" => run_salute(),
+        "salute" => run_salute(&args[1..]),
         "wallpaper" => run_wallpaper(&args[1..]),
         _ => Err(format!("неизвестный режим: {}", mode)),
     };

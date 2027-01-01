@@ -60,9 +60,17 @@ _kos_unquote() {
     esac
 }
 
-# Часовой пояс из темы: экспортируем TZ, чтобы date и дочерние программы
-# в терминале и виджетах показывали то же время, что и часы на панели.
+# Часовой пояс: kos-daynight пишет /run/kos/timezone.env. В обычном режиме
+# там `unset TZ` — все процессы читают обновлённый /etc/localtime, поэтому
+# смена пояса сразу действует и в уже запущенных скриптах. Если /etc
+# недоступен на запись, там TZ=:/run/kos/localtime. Старый расчёт из
+# KOS_TIMEZONE оставлен запасным вариантом, если файла ещё нет.
 _kos_apply_tz() {
+    _kos_tz_env="${KOS_TZ_ENV_FILE:-${KOS_THEME_RUN:-/run/kos}/timezone.env}"
+    if [ -r "$_kos_tz_env" ]; then
+        . "$_kos_tz_env"
+        return 0
+    fi
     _kos_tz=${KOS_TIMEZONE:-}
     case "$_kos_tz" in
         '') return 0 ;;
@@ -175,4 +183,4 @@ if [ -r /usr/bin/kos-lang-env ]; then
 fi
 
 _kos_apply_tz
-unset _kos_tz _kos_sign _kos_rest _kos_hh _kos_mm _kos_inv
+unset _kos_tz _kos_sign _kos_rest _kos_hh _kos_mm _kos_inv _kos_tz_env

@@ -8,6 +8,7 @@
 # ==============================================================================
 
 export TERM=xterm-256color
+printf '\033]0;kOS — система\007'
 printf '\033[?25l\033[?7l'
 . /usr/bin/kos-icons
 
@@ -54,19 +55,6 @@ cpu_sample() {
     printf '%s %s\n' "$total" "$idle"
 }
 
-title() {
-    cols=$1
-    printf '\033[48;2;%sm\033[2K\033[H' "$KOS_BG_DEEP_RGB"
-    printf '  %s>_' "$MINT"
-    printf '\033[48;2;%sm  %skOS@desktop  %s× ' "$KOS_PANEL_RGB" "$CREAM" "$MUTE"
-    printf '\033[48;2;%sm +' "$KOS_BG_DEEP_RGB"
-    if [ "$cols" -ge 44 ]; then
-        printf '\033[%dG%s—  □  ✕%s' $((cols - 11)) "$MUTE" "$RST"
-    fi
-    printf '\n'
-    printf '\033[48;2;%sm\033[2K\n%s' "$KOS_BG_DEEP_RGB" "$RST"
-}
-
 left=""
 right=""
 cleanup() {
@@ -99,8 +87,6 @@ while :; do
     rows=$(stty size 2>/dev/null | cut -d' ' -f1)
     [ -z "$cols" ] && cols=59
     [ -z "$rows" ] && rows=17
-
-    title "$cols"
 
     # CPU: два замера с паузой.
     set -- $(cpu_sample)
