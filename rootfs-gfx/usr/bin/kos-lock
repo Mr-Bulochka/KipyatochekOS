@@ -44,6 +44,37 @@ STATE_FILE="${KOS_LOCK_STATE:-$RUN_DIR/locked}"
 SECURITY_CONF="${KOS_SECURITY_CONF:-/etc/kos/security.conf}"
 cr=$(printf '\r')
 
+BRAND_BIN="${KOS_BRAND_BIN:-}"
+if [ -z "$BRAND_BIN" ]; then
+    _lock_self=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+    if [ -n "$_lock_self" ] && [ -x "$_lock_self/kos-brand" ]; then
+        BRAND_BIN="$_lock_self/kos-brand"
+    else
+        BRAND_BIN="/usr/bin/kos-brand"
+    fi
+fi
+
+brand_header() {
+    [ -x "$BRAND_BIN" ] || return 0
+    _bh_rows=$(stty size 2>/dev/null | cut -d' ' -f1)
+    _bh_cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+    case "$_bh_rows" in ''|*[!0-9]*) _bh_rows=24 ;; esac
+    case "$_bh_cols" in ''|*[!0-9]*) _bh_cols=80 ;; esac
+    [ "$_bh_rows" -ge 20 ] || return 0
+    [ "$_bh_cols" -ge 46 ] || return 0
+    _bh_art=$("$BRAND_BIN" lockup 2>/dev/null) || return 0
+    [ -n "$_bh_art" ] || return 0
+    # Рамка блокировки — 55 колонок с отступом 3; лок (30 колонок) ставим
+    # по её центру: 3 + (55 - 30) / 2 = 15.
+    _bh_pad=15
+    _bh_i=1
+    while [ "$_bh_i" -le 8 ]; do
+        _bh_line=$(printf '%s\n' "$_bh_art" | sed -n "${_bh_i}p")
+        printf '%*s%s\n' "$_bh_pad" "" "$_bh_line"
+        _bh_i=$((_bh_i + 1))
+    done
+}
+
 persist_ok() {
     [ -d "$PERSIST_DIR" ] || return 1
     if command -v mountpoint >/dev/null 2>&1; then
@@ -336,7 +367,9 @@ lock_screen() {
     attempts=0
     while :; do
         printf '\033[2J\033[H'
-        printf '\n\n'
+        printf '\n'
+        brand_header
+        printf '\n'
         printf '   ╔════════════════════════════════════════════════╗\n'
         printf '   ║%s║\n' "$(t lock_box)"
         printf '   ╚════════════════════════════════════════════════╝\n\n'

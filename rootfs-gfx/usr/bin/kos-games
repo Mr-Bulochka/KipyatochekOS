@@ -95,7 +95,7 @@ while :; do
         "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_close)" "$RST" "$DIM" "$RST" \
         "$ACC2" "$I_TERM" "$RST" "$MUTE" "$RST" "$MUTE" "$(t hint_run)" "$RST"
     printf '\n'
-    center_last "$DIM KipyatochekOS $RST" 13 "$cols"
+    center_last "$DIM $I_COFFEE KipyatochekOS $RST" 15 "$cols"
 
     printf '\033[?2026l'
 

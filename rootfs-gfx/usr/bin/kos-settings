@@ -1344,6 +1344,8 @@ case "${1:-}" in
     --theme|theme) direct_theme=1 ;;
 esac
 
+printf '\033]0;kOS — настройки\007'
+
 if [ "$direct_theme" = "1" ]; then
     theme_section
     exit 0

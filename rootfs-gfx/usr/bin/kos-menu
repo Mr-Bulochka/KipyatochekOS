@@ -110,7 +110,7 @@ while :; do
             "$ACC2" "$I_CLOSE" "$RST" "$MUTE" "$(t hint_back)" "$RST" "$ACC2" "$I_ARROWS" "$RST" "$MUTE" "$(t hint_menu)" "$RST" "$DIM" "$RST" "$MUTE" "$RST"
     fi
     printf '\n'
-    center_last "$DIM KipyatochekOS $RST" 13 "$cols"
+    center_last "$DIM $I_COFFEE KipyatochekOS $RST" 15 "$cols"
 
     printf '\033[?2026l'
 

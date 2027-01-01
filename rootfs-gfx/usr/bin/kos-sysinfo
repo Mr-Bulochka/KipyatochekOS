@@ -1,21 +1,100 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — информация о системе
+# kOS — информация о системе («О системе»)
+# ==============================================================================
+# Заголовок — бренд-лок: каноническая ASCII-чашка (главный маскот ОС) и
+# пиксельная «Кружка >_» (редкий маркетинговый логотип). Лок-ап показывается,
+# только если окно достаточно широкое и все строки помещаются рядом с ним;
+# иначе — обычный текстовый заголовок.
 # ==============================================================================
 
-. /usr/bin/kos-theme-env
-ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
-MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
-RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_BG_RGB")
-printf '\033[48;2;%sm\033[2J\033[H' "$KOS_BG_RGB"
-printf '\n  %sKOS%s (KipyatochekOS)\n\n' "$ACC" "$RST"
-printf '  Ядро:        %s\n' "$(uname -r)"
-printf '  Хост:        %s\n' "$(hostname)"
-printf '  Аптайм:      %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
-printf '  Память:      %s\n' "$(grep MemTotal /proc/meminfo | sed 's/MemTotal: *//')"
-printf '  Тема:        %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
-printf '  Диск:        %s\n' "$(mount | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live, без диска')"
-printf '  Sway:        %s\n' "$(sway --version 2>/dev/null | head -n 1)"
-printf '  Chromium:    %s\n' "$(chromium --version 2>/dev/null)"
+SELF_DIR=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd) || SELF_DIR=""
+THEME_ENV="${KOS_THEME_ENV_BIN:-/usr/bin/kos-theme-env}"
+if [ ! -r "$THEME_ENV" ] && [ -n "$SELF_DIR" ] && [ -r "$SELF_DIR/kos-theme-env" ]; then
+    THEME_ENV="$SELF_DIR/kos-theme-env"
+fi
+[ -r "$THEME_ENV" ] && . "$THEME_ENV"
+
+ACC=$(printf '\033[1;38;2;%sm' "${KOS_ACCENT2_RGB:-231;188;151}")
+MUTE=$(printf '\033[38;2;%sm' "${KOS_MUTED_RGB:-166;146;126}")
+RST=$(printf '\033[0m\033[48;2;%sm' "${KOS_BG_RGB:-13;9;6}")
+BG=$(printf '\033[48;2;%sm' "${KOS_BG_RGB:-13;9;6}")
+printf '%s\033[2J\033[H' "$BG"
+
+BRAND_BIN="${KOS_BRAND_BIN:-}"
+if [ -z "$BRAND_BIN" ]; then
+    if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/kos-brand" ]; then
+        BRAND_BIN="$SELF_DIR/kos-brand"
+    else
+        BRAND_BIN="/usr/bin/kos-brand"
+    fi
+fi
+
+sysinfo_fields() { # $1 = 1 — без ANSI-цветов (для замера ширины)
+    _sf_plain="${1:-0}"
+    _sf_acc="$ACC"
+    _sf_rst="$RST"
+    if [ "$_sf_plain" = "1" ]; then
+        _sf_acc=""
+        _sf_rst=""
+    fi
+    printf '  %sKOS%s (KipyatochekOS)\n' "$_sf_acc" "$_sf_rst"
+    printf '\n'
+    printf '  Ядро:        %s\n' "$(uname -r)"
+    printf '  Хост:        %s\n' "$(hostname)"
+    printf '  Аптайм:      %s сек\n' "$(cut -d' ' -f1 /proc/uptime)"
+    printf '  Память:      %s\n' "$(grep MemTotal /proc/meminfo | sed 's/MemTotal: *//')"
+    printf '  Тема:        %s\n' "$(cat /run/kos/theme 2>/dev/null || echo mint)"
+    printf '  Диск:        %s\n' "$(mount | grep -q ' /persist ' && echo 'постоянный (/persist)' || echo 'live, без диска')"
+    printf '  Sway:        %s\n' "$(sway --version 2>/dev/null | head -n 1)"
+    printf '  Chromium:    %s\n' "$(chromium --version 2>/dev/null | awk '{print $2}')"
+}
+
+rows=$(stty size 2>/dev/null | cut -d' ' -f1)
+cols=$(stty size 2>/dev/null | cut -d' ' -f2)
+case "$rows" in ''|*[!0-9]*) rows=24 ;; esac
+case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+
+lockup=""
+if [ -x "$BRAND_BIN" ] && [ "$cols" -ge 80 ] && [ "$rows" -ge 20 ]; then
+    # Ширина лок-апа — 30 колонок + отступ 2 + 2 между локом и полем = 34.
+    # Если самая длинная строка не помещается в cols, лок-ап не показываем,
+    # чтобы текст не переносился под него и не обрезался справа.
+    plain=$(sysinfo_fields 1)
+    info_w=0
+    set -f
+    _old_ifs=$IFS
+    IFS='
+'
+    for _ln in $plain; do
+        _w=$(printf '%s' "$_ln" | tr -d '\200-\277' | wc -c | tr -d ' ')
+        case "$_w" in ''|*[!0-9]*) _w=0 ;; esac
+        [ "$_w" -gt "$info_w" ] && info_w=$_w
+    done
+    IFS=$_old_ifs
+    set +f
+    if [ $((34 + info_w)) -le "$cols" ]; then
+        lockup=$("$BRAND_BIN" lockup "${KOS_BG_RGB:-13;9;6}" 2>/dev/null) || lockup=""
+    fi
+fi
+
+if [ -n "$lockup" ]; then
+    info=$(sysinfo_fields)
+    printf '\n'
+    i=1
+    while [ "$i" -le 10 ]; do
+        if [ "$i" -le 8 ]; then
+            ll=$(printf '%s\n' "$lockup" | sed -n "${i}p")
+        else
+            ll="                              "
+        fi
+        il=$(printf '%s\n' "$info" | sed -n "${i}p")
+        printf '  %s  %s\n' "$ll" "$il"
+        i=$((i + 1))
+    done
+else
+    printf '\n'
+    sysinfo_fields
+fi
 printf '\n  %sВсё ещё кипяток.%s\n\n  Enter — закрыть' "$MUTE" "$RST"
 read x

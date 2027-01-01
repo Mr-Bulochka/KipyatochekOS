@@ -1623,7 +1623,7 @@ render_only() {
     render_foot || return 1
     apply_accessibility
     write_wallpaper_state || return 1
-    if [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ]; then
+    if [ "${WAYBAR_LAYOUT_CHANGED:-0}" = "1" ] || [ "${WAYBAR_CSS_CHANGED:-0}" = "1" ] || [ "${WAYBAR_CONFIG_CHANGED:-0}" = "1" ]; then
         # kos-accessibility после --render сам шлёт SIGUSR2 Waybar; вернём
         # плавающие окна на место, когда полосы снова настроятся.
         schedule_floating_restore

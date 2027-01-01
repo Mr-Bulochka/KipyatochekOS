@@ -266,6 +266,7 @@ cleanup() {
 }
 
 run_interactive() {
+    printf '\033]0;kOS — калькулятор\007'
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM

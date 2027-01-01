@@ -77,16 +77,14 @@ case "$action" in
     trash)
         apps='["kos-files-gui","kos-files"]'
         trash_dir=""
-        if [ -d /persist/.Trash ]; then
+        if grep -qs '^[^ ]* /persist ' /proc/mounts 2>/dev/null &&
+           mkdir -p /persist/.Trash 2>/dev/null; then
             trash_dir=/persist/.Trash
-        elif [ -d /run/kos/.Trash ]; then
+        else
+            mkdir -p /run/kos/.Trash 2>/dev/null || true
             trash_dir=/run/kos/.Trash
         fi
-        if [ -n "$trash_dir" ]; then
-            launch="/usr/bin/kos-files-gui --path $trash_dir"
-        else
-            launch='/usr/bin/kos-files-gui'
-        fi
+        launch="/usr/bin/kos-files-gui --path $trash_dir"
         ;;
     web)
         apps='["chromium","kosb","kos-browser"]'

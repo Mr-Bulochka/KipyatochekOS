@@ -34,4 +34,4 @@ while [ "$i" -lt 30 ]; do
     i=$((i + 1))
 done
 
-swaymsg "[app_id=\"$APP\"] floating enable; [app_id=\"$APP\"] move absolute position $CAL_X $CAL_Y; [app_id=\"$APP\"] resize set $CAL_W $CAL_H; [app_id=\"$APP\"] raise; [app_id=\"$APP\"] focus" >/dev/null 2>&1
+swaymsg "[app_id=\"^$APP$\"] floating enable; [app_id=\"^$APP$\"] resize set $CAL_W $CAL_H; [app_id=\"^$APP$\"] move absolute position $CAL_X $CAL_Y; [app_id=\"^$APP$\"] raise; [app_id=\"^$APP$\"] focus" >/dev/null 2>&1

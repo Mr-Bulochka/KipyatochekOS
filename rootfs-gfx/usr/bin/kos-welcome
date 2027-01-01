@@ -46,6 +46,15 @@ UPDATE_BIN="${KOS_UPDATE_BIN:-/usr/bin/kos-update}"
 BACKUP_BIN="${KOS_BACKUP_BIN:-/usr/bin/kos-backup}"
 SECURITY_BIN="${KOS_SECURITY_BIN:-/usr/bin/kos-security}"
 SETTINGS_BIN="${KOS_SETTINGS_BIN:-/usr/bin/kos-settings}"
+BRAND_BIN="${KOS_BRAND_BIN:-}"
+if [ -z "$BRAND_BIN" ]; then
+    _welcome_self=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+    if [ -n "$_welcome_self" ] && [ -x "$_welcome_self/kos-brand" ]; then
+        BRAND_BIN="$_welcome_self/kos-brand"
+    else
+        BRAND_BIN="/usr/bin/kos-brand"
+    fi
+fi
 PERSIST_FLAG="$PERSIST_DIR/kos-welcome.done"
 RUN_FLAG="$RUN_DIR/kos-welcome.done"
 LOCK_FILE="$RUN_DIR/kos-welcome.lock"
@@ -317,6 +326,19 @@ term_rows() {
     printf '%s' "$_r"
 }
 
+term_cols() {
+    _c=$(stty size 2>/dev/null | cut -d' ' -f2)
+    case "$_c" in ''|*[!0-9]*) _c=80 ;; esac
+    [ "$_c" -lt 20 ] && _c=20
+    printf '%s' "$_c"
+}
+
+text_cols() {
+    _tc=$(printf '%s' "$1" | tr -d '\200-\277' | wc -c | tr -d ' ')
+    case "$_tc" in ''|*[!0-9]*) _tc=0 ;; esac
+    printf '%s' "$_tc"
+}
+
 read_key() {
     rk_saved=""
     if [ -n "$TTY_STATE" ]; then
@@ -385,6 +407,7 @@ select_from_list() {
     sl_header="$2"
     sl_sel="${3:-1}"
     sl_hint="${4:-↑↓ выбор · Enter открыть · q назад}"
+    sl_splash="${5:-0}"
     sl_count=$(grep -c '' "$sl_file" 2>/dev/null)
     case "$sl_count" in ''|*[!0-9]*) sl_count=0 ;; esac
     [ "$sl_count" -lt 1 ] && return 1
@@ -392,7 +415,17 @@ select_from_list() {
     [ "$sl_sel" -lt 1 ] && sl_sel=1
     while :; do
         sl_rows=$(term_rows)
-        sl_vis=$((sl_rows - 5))
+        sl_splash_on=0
+        sl_cols=80
+        if [ "$sl_splash" = "1" ] && [ -n "$BRAND_LOCKUP" ]; then
+            sl_cols=$(term_cols)
+            [ "$sl_cols" -ge 40 ] && sl_splash_on=1
+        fi
+        if [ "$sl_splash_on" = "1" ]; then
+            sl_vis=$((sl_rows - 13))
+        else
+            sl_vis=$((sl_rows - 5))
+        fi
         [ "$sl_vis" -lt 3 ] && sl_vis=3
         sl_top=1
         if [ "$sl_sel" -gt "$sl_vis" ]; then
@@ -401,8 +434,27 @@ select_from_list() {
         sl_end=$((sl_top + sl_vis - 1))
         [ "$sl_end" -gt "$sl_count" ] && sl_end=$sl_count
         printf '%s' "$CLEAR"
-        printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
-        printf '  %s%s%s\n\n' "$DIM" "$sl_hint" "$RST"
+        if [ "$sl_splash_on" = "1" ]; then
+            sl_pad=$(((sl_cols - 30) / 2))
+            [ "$sl_pad" -lt 0 ] && sl_pad=0
+            sl_hi=1
+            while [ "$sl_hi" -le 8 ]; do
+                sl_ll=$(printf '%s\n' "$BRAND_LOCKUP" | sed -n "${sl_hi}p")
+                printf '%*s%s\n' "$sl_pad" "" "$sl_ll"
+                sl_hi=$((sl_hi + 1))
+            done
+            sl_hw=$(text_cols "$sl_header")
+            sl_pad=$(((sl_cols - sl_hw) / 2))
+            [ "$sl_pad" -lt 0 ] && sl_pad=0
+            printf '%*s%s%s%s\n' "$sl_pad" "" "$ACC" "$sl_header" "$RST"
+            sl_hw=$(text_cols "$sl_hint")
+            sl_pad=$(((sl_cols - sl_hw) / 2))
+            [ "$sl_pad" -lt 0 ] && sl_pad=0
+            printf '%*s%s%s%s\n\n' "$sl_pad" "" "$DIM" "$sl_hint" "$RST"
+        else
+            printf '  %s%s%s\n' "$ACC" "$sl_header" "$RST"
+            printf '  %s%s%s\n\n' "$DIM" "$sl_hint" "$RST"
+        fi
         sl_i=$sl_top
         while [ "$sl_i" -le "$sl_end" ]; do
             sl_line=$(sed -n "${sl_i}p" "$sl_file")
@@ -808,6 +860,15 @@ run_tui() {
         _art_pid=$!
         place_welcome_art
     fi
+    BRAND_LOCKUP=""
+    if [ -x "$BRAND_BIN" ]; then
+        # Передаём фон темы: иначе прозрачные пиксели кружки и сброс цвета
+        # берут терминальный default (день), и на ночной теме за лок-апом
+        # остаётся тёмный прямоугольник.
+        BRAND_LOCKUP=$("$BRAND_BIN" lockup "${KOS_BG_RGB:-}" 2>/dev/null) ||
+            BRAND_LOCKUP=$("$BRAND_BIN" lockup 2>/dev/null) ||
+            BRAND_LOCKUP=""
+    fi
     tui_enter
     while :; do
         if persist_ready; then _mode_s="диск"; else _mode_s="live"; fi
@@ -846,7 +907,7 @@ run_tui() {
         [ "$_festive_on" = "1" ] && _title=$(t title_ny)
         # OSC 0 — заголовок окна foot/Sway (не «foot»).
         printf '\033]0;%s\007' "$_title"
-        if ! select_from_list "$_menu" "$_title" 1 "$_hint"; then
+        if ! select_from_list "$_menu" "$_title" 1 "$_hint" 1; then
             break
         fi
         case "$SEL_KEY" in

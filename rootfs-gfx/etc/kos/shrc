@@ -1,0 +1,60 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — стартовый файл интерактивного shell в графическом терминале
+# ==============================================================================
+# Подключается через ENV (см. kos-session). Срабатывает только для
+# интерактивных shell, поэтому скрипты и утилиты его не читают.
+#
+# Зачем: foot запускает /bin/sh без -l, а busybox ash в Alpine не считает
+# такой shell login-шеллом и не читает /etc/profile. Здесь мы делаем это сами.
+#
+# Этот файл в rootfs-gfx перекрывает rootfs/etc/kos/shrc и добавляет в
+# приветствие каноническую ASCII-чашку kOS (как в kos-dash и kos-fetch).
+# ==============================================================================
+
+# Новые файлы из терминала — только для root (600/700).
+umask 077
+
+# Чистим экран: при открытии терминала туда иногда попадают служебные глифы.
+# kos-fetch уже нарисовал приветствие и просит не стирать его (KOS_KEEP=1).
+[ -n "$KOS_KEEP" ] || printf '\033[2J\033[H'
+
+# Тема «день/ночь»: цвета приглашения и фона терминала из /run/kos/theme.env.
+[ -f /usr/bin/kos-theme-env ] && . /usr/bin/kos-theme-env
+
+# TZ выбранного пояса для интерактивного shell (kos-daynight пишет tz.env;
+# при смене пояса новый терминал получит актуальное значение).
+[ -r /run/kos/tz.env ] && . /run/kos/tz.env
+
+# OSC 10/11/12 сообщают foot текущие цвет текста, фона и курсора. Так уже
+# открытые терминалы меняют палитру при смене дня/ночи без перезапуска.
+if [ -t 1 ] && [ "$TERM" != "linux" ]; then
+    printf '\033]10;%s\007\033]11;%s\007\033]12;%s\007' \
+        "${KOS_TEXT:-#eadccb}" "${KOS_BG:-#0d0906}" "${KOS_ACCENT:-#e0a97a}"
+fi
+
+# Фирменное приглашение и привычные алиасы.
+KOS_ACCENT_FG=$(printf '\033[38;2;%sm' "${KOS_ACCENT_RGB:-224;169;122}")
+KOS_MUTE_FG=$(printf '\033[38;2;%sm' "${KOS_MUTED_RGB:-166;146;126}")
+KOS_TEXT_FG=$(printf '\033[38;2;%sm' "${KOS_TEXT_RGB:-234;220;203}")
+KOS_RST=$(printf '\033[0m')
+
+# Бренд: каноническая ASCII-чашка в новом интерактивном терминале.
+# Если kos-fetch уже нарисовал чашку (KOS_KEEP=1), не дублируем её; в
+# вложенных shell тоже не повторяем (KOS_BRAND_SHOWN).
+if [ -n "${KOS_KEEP:-}" ]; then
+    export KOS_BRAND_SHOWN=1
+elif [ -z "${KOS_BRAND_SHOWN:-}" ] && [ -t 1 ] && [ "$TERM" != "linux" ]; then
+    export KOS_BRAND_SHOWN=1
+    _kos_cup="${KOS_ASCII_DIR:-/etc/kos/ascii}/cup-big.txt"
+    if [ -r "$_kos_cup" ]; then
+        printf '\n%s' "$KOS_TEXT_FG"
+        sed 's/^/  /' "$_kos_cup"
+        printf '%s  %sKipyatochekOS%s\n\n' "$KOS_RST" "$KOS_MUTE_FG" "$KOS_RST"
+    fi
+    unset _kos_cup
+fi
+
+export PS1="${KOS_ACCENT_FG}kOS@desktop${KOS_RST} ${KOS_MUTE_FG}~${KOS_RST}]\$ "
+alias ls='ls --color=auto'
+alias ll='ls -la'

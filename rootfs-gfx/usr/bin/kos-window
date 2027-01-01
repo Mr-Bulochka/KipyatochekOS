@@ -1448,6 +1448,7 @@ class Daemon:
         self.minimized = {}
         self.minimize_hints = {}
         self.maximized = {}
+        self.pending_restore = {}
         self.compensated = set()
         self.pending_actions = []
         self.pending_close = []
@@ -1614,6 +1615,9 @@ class Daemon:
         for vid in list(self.maximized.keys()):
             if vid not in self.all_view_ids:
                 self.maximized.pop(vid, None)
+        for vid in list(self.pending_restore.keys()):
+            if vid not in self.all_view_ids:
+                self.pending_restore.pop(vid, None)
         for vid in list(self.compensated):
             if vid not in self.all_view_ids:
                 self.compensated.discard(vid)
@@ -1910,6 +1914,7 @@ class Daemon:
             "seq": self.next_seq(),
         }
         self.maximized.pop(vid, None)
+        self.pending_restore.pop(vid, None)
         self.sway.command("[con_id=%d] move to scratchpad" % vid)
         log("minimize id=%d app=%s floating=%s" % (vid, v.get("app_id"), was_floating))
         self.reconcile_requested = True
@@ -1999,6 +2004,7 @@ class Daemon:
         if vid in self.maximized:
             saved = self.maximized.pop(vid)
             cmds = []
+            restore_rect = None
             if saved.get("floating"):
                 if not v.get("floating"):
                     cmds.append("[con_id=%d] floating enable" % vid)
@@ -2008,15 +2014,23 @@ class Daemon:
                     if r:
                         cmds.append("[con_id=%d] resize set %d %d" % (vid, r[2], r[3]))
                         cmds.append("[con_id=%d] move absolute position %d %d" % (vid, r[0], r[1]))
+                        restore_rect = r
             else:
                 if v.get("floating"):
                     cmds.append("[con_id=%d] floating disable" % vid)
             cmds.append("[con_id=%d] focus" % vid)
             if cmds:
                 self.sway.command("; ".join(cmds))
+            if restore_rect:
+                self.pending_restore[vid] = {
+                    "rect": tuple(restore_rect),
+                    "deadline": time.monotonic() + 0.2,
+                    "attempts": 0,
+                }
             log("maximize restore id=%d" % vid)
             self.reconcile_requested = True
             return True, "restored"
+        self.pending_restore.pop(vid, None)
         was_floating = bool(v.get("floating"))
         outer = v.get("outer") or (0, 0, 100, 100)
         ws_name = (v.get("ws") or {}).get("name", "")
@@ -2057,6 +2071,7 @@ class Daemon:
                 "id": vid, "pid": pid, "stage": 0, "deadline": now + 1.2,
             })
         self.maximized.pop(vid, None)
+        self.pending_restore.pop(vid, None)
         log("close id=%d app=%s pid=%s" % (vid, v.get("app_id"), pid))
         self.reconcile_requested = True
         return True, "ok"
@@ -2085,6 +2100,35 @@ class Daemon:
             except Exception as exc:
                 log("close kill pid=%d failed: %r" % (pid, exc))
         self.pending_close = keep
+
+    def process_pending_restore(self, now):
+        if not self.pending_restore or self.sway is None:
+            return
+        for vid, info in list(self.pending_restore.items()):
+            if now < info.get("deadline", 0):
+                continue
+            if info.get("attempts", 0) >= 2:
+                self.pending_restore.pop(vid, None)
+                continue
+            analysis = self.refresh_tree()
+            v = analysis["views"].get(vid)
+            if v is None:
+                self.pending_restore.pop(vid, None)
+                continue
+            r = info["rect"]
+            outer = v.get("outer") or (0, 0, 0, 0)
+            if (abs(outer[0] - r[0]) <= 1 and abs(outer[1] - r[1]) <= 1 and
+                    abs(outer[2] - r[2]) <= 1 and abs(outer[3] - r[3]) <= 1):
+                self.pending_restore.pop(vid, None)
+                continue
+            info["attempts"] = info.get("attempts", 0) + 1
+            info["deadline"] = now + 0.25
+            self.sway.command(
+                "[con_id=%d] resize set %d %d; [con_id=%d] move absolute position %d %d" % (
+                    vid, int(r[2]), int(r[3]), vid, int(r[0]), int(r[1])))
+            log("restore geometry fix id=%d attempt=%d outer=%s want=%s" % (
+                vid, info["attempts"], outer, r))
+            self.reconcile_requested = True
 
     def process_actions(self):
         if not self.pending_actions:
@@ -2331,6 +2375,7 @@ class Daemon:
                 self.next_poll = time.monotonic() + POLL_INTERVAL
                 now = time.monotonic()
             self.process_actions()
+            self.process_pending_restore(time.monotonic())
             self.process_pending_close(now)
             self.reload_theme_if_needed(now)
             if not self.running:

@@ -243,16 +243,13 @@ fn kos_version() -> &'static str {
     })
 }
 
-fn main() {
-    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
-        println!("kos-fetch — карточка системы в окне терминала, затем /bin/sh");
-        println!("Использование: kos-fetch");
-        return;
-    }
-    // Ждём, пока Sway разложит окно: иначе размер окна будет старым.
-    thread::sleep(Duration::from_secs(2));
+fn write_out(text: &str) {
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.flush();
+}
 
-    let (rows, _cols) = terminal_size();
+fn render_card(rows: i64) -> String {
     let pal = Palette::load();
 
     let kernel = kernel_release();
@@ -321,19 +318,77 @@ fn main() {
     }
 
     out.push_str("\x1b[?25h\x1b[?7h");
+    out
+}
 
-    let mut stdout = io::stdout();
-    let _ = stdout.write_all(out.as_bytes());
-    let _ = stdout.flush();
+#[cfg(unix)]
+fn run_shell_with_resize() -> ! {
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    const SIGTSTP: i32 = 20;
+    const SIGWINCH: i32 = 28;
+    const SIG_IGN: usize = 1;
+
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    let mut child = match Command::new("/bin/sh")
+        .env("TERM", TERM)
+        .env("KOS_KEEP", "1")
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("kos-fetch: failed to exec /bin/sh: {}", err);
+            std::process::exit(1);
+        }
+    };
+
+    unsafe {
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        signal(SIGTSTP, SIG_IGN);
+    }
+
+    let mut last_size = terminal_size();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => std::process::exit(status.code().unwrap_or(0)),
+            Ok(None) => {}
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(80));
+        let size = terminal_size();
+        if size != last_size {
+            last_size = size;
+            write_out(&render_card(size.0));
+            unsafe {
+                kill(child.id() as i32, SIGWINCH);
+            }
+        }
+    }
+}
+
+fn main() {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("kos-fetch — карточка системы в окне терминала, затем /bin/sh");
+        println!("Использование: kos-fetch");
+        return;
+    }
+    // Ждём, пока Sway разложит окно: иначе размер окна будет старым.
+    thread::sleep(Duration::from_secs(2));
+
+    let (rows, _cols) = terminal_size();
+    write_out(&render_card(rows));
 
     #[cfg(unix)]
+    run_shell_with_resize();
+
+    #[cfg(not(unix))]
     {
-        let err = Command::new("/bin/sh")
-            .env("TERM", TERM)
-            .env("KOS_KEEP", "1")
-            .exec();
-        eprintln!("kos-fetch: failed to exec /bin/sh: {}", err);
-        std::process::exit(1);
+        let _ = Command::new("/bin/sh").env("TERM", TERM).env("KOS_KEEP", "1").status();
     }
 }
 

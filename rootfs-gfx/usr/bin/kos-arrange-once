@@ -111,33 +111,35 @@ case "$HIDDEN_WIDGETS" in ''|*[!0-9]*) HIDDEN_WIDGETS=0 ;; esac
 # Полоса ярлыков рабочего стола: 537x190 в (160,40) — пустая верхняя часть
 # колонки 1:home (чашка ниже, солнце/луна правее, док снизу).
 if [ "$HIDDEN_WIDGETS" -eq 0 ]; then
-    CMD="${CMD}[app_id=\"kos-desktop\"] move absolute position 160 40; "
-    CMD="${CMD}[app_id=\"kos-desktop\"] resize set 537 190; "
-    CMD="${CMD}[app_id=\"kos-dash\"] move absolute position $DASH_X $DASH_Y; "
-    CMD="${CMD}[app_id=\"kos-dash\"] resize set $DASH_W $DASH_H; "
-    CMD="${CMD}[app_id=\"kos-fetch\"] move absolute position $FETCH_X $FETCH_Y; "
-    CMD="${CMD}[app_id=\"kos-fetch\"] resize set $FETCH_W $FETCH_H; "
-    CMD="${CMD}[app_id=\"kos-sys\"] move absolute position $SYS_X $SYS_Y; "
-    CMD="${CMD}[app_id=\"kos-sys\"] resize set $SYS_W $SYS_H; "
+    CMD="$CMD[app_id=\"^kos-desktop$\"] resize set 537 190; "
+    CMD="$CMD[app_id=\"^kos-desktop$\"] move absolute position 160 40; "
+    CMD="$CMD[app_id=\"^kos-dash$\"] resize set $DASH_W $DASH_H; "
+    CMD="$CMD[app_id=\"^kos-dash$\"] move absolute position $DASH_X $DASH_Y; "
+    CMD="$CMD[app_id=\"^kos-fetch$\"] resize set $FETCH_W $FETCH_H; "
+    CMD="$CMD[app_id=\"^kos-fetch$\"] move absolute position $FETCH_X $FETCH_Y; "
+    CMD="$CMD[app_id=\"^kos-sys$\"] resize set $SYS_W $SYS_H; "
+    CMD="$CMD[app_id=\"^kos-sys$\"] move absolute position $SYS_X $SYS_Y; "
 fi
-CMD="${CMD}[app_id=\"kos-menu\"] move absolute position $MENU_X $MENU_Y_ADJ; "
-CMD="${CMD}[app_id=\"kos-menu\"] resize set $MENU_W $MENU_H_ADJ; "
-CMD="${CMD}[app_id=\"kos-games\"] move absolute position $MENU_X $MENU_Y_ADJ; "
-CMD="${CMD}[app_id=\"kos-games\"] resize set $MENU_W $MENU_H_ADJ; "
-CMD="${CMD}[app_id=\"kos-snake\"] move absolute position $SNAKE_X $SNAKE_Y; "
-CMD="${CMD}[app_id=\"kos-cal\"] move absolute position $CAL_X $CAL_Y_ADJ; "
-CMD="${CMD}[app_id=\"kos-cal\"] resize set $CAL_W $CAL_H_ADJ; "
-CMD="${CMD}[app_id=\"kos-cal-pixel\"] move absolute position $CAL_X $CAL_Y; "
-CMD="${CMD}[app_id=\"kos-cal-pixel\"] resize set 420 380"
-if [ "$CUR_WS" != "1:home" ]; then
-    CMD="$CMD; workspace \"$CUR_WS_ESC\""
-fi
+CMD="$CMD[app_id=\"^kos-menu$\"] resize set $MENU_W $MENU_H_ADJ; "
+CMD="$CMD[app_id=\"^kos-menu$\"] move absolute position $MENU_X $MENU_Y_ADJ; "
+CMD="$CMD[app_id=\"^kos-games$\"] resize set $MENU_W $MENU_H_ADJ; "
+CMD="$CMD[app_id=\"^kos-games$\"] move absolute position $MENU_X $MENU_Y_ADJ; "
+CMD="$CMD[app_id=\"^kos-snake$\"] move absolute position $SNAKE_X $SNAKE_Y; "
+CMD="$CMD[app_id=\"^kos-cal$\"] resize set $CAL_W $CAL_H_ADJ; "
+CMD="$CMD[app_id=\"^kos-cal$\"] move absolute position $CAL_X $CAL_Y_ADJ; "
+CMD="$CMD[app_id=\"^kos-cal-pixel$\"] resize set 420 380; "
+CMD="$CMD[app_id=\"^kos-cal-pixel$\"] move absolute position $CAL_X $CAL_Y"
+swaymsg "$CMD" >/dev/null 2>&1
+# Sway/foot при уменьшении плавающего окна могут применить размер не с первого
+# раза (например, 552x291 вместо 555x307). Повторяем раскладку после короткой
+# паузы, чтобы одного запуска kos-arrange-once хватало.
+sleep 0.2
 swaymsg "$CMD" >/dev/null 2>&1
 
 # После перезагрузки Waybar (смена темы) Sway пересчитывает рабочую область и
 # сдвигает окно настроек. Возвращаем его на место, если оно открыто на 6:sys.
 if [ "$CUR_WS" = "6:sys" ]; then
-    swaymsg "[app_id=\"kos-settings-pixel\"] move absolute position 340 132; [app_id=\"kos-settings-pixel\"] resize set 760 520" >/dev/null 2>&1
+    swaymsg "[app_id=\"^kos-settings-pixel$\"] resize set 760 520; [app_id=\"^kos-settings-pixel$\"] move absolute position 340 132" >/dev/null 2>&1
 fi
 
 # Свести курсор с сайдбара в пустую зону: иначе на старте подсвечивается

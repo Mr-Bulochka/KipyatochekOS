@@ -16,10 +16,14 @@ cfg=/run/kos/foot/foot.ini
 [ -f "$cfg" ] || cfg=/etc/xdg/foot/foot.ini
 
 explicit=0
+explicit_title=0
 for arg in "$@"; do
     case "$arg" in
         -a|--app-id|--app-id=*)
             explicit=1
+            ;;
+        -T|--title|--title=*)
+            explicit_title=1
             ;;
     esac
 done
@@ -52,4 +56,15 @@ if [ -n "$cmd" ]; then
     esac
 fi
 
+case "$app_id" in
+    kos-term) title='kOS — терминал' ;;
+    kos-calc) title='kOS — калькулятор' ;;
+    kos-settings) title='kOS — настройки' ;;
+    kos-sysinfo) title='kOS — система' ;;
+    *) title="kOS — $app_id" ;;
+esac
+
+if [ "$explicit_title" = "0" ]; then
+    exec foot -c "$cfg" -a "$app_id" --title "$title" "$@"
+fi
 exec foot -c "$cfg" -a "$app_id" "$@"

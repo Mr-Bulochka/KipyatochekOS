@@ -1,0 +1,125 @@
+#!/bin/busybox sh
+# ==============================================================================
+# kOS — загрузочная анимация
+# ==============================================================================
+# 1) kOS посимвольно разворачивается в KIPYATOCHEKOS
+# 2) каноническая ASCII-чашка kOS (cup-big.txt, как в kos-dash) с точками
+#    загрузки. Это версия из rootfs-gfx: она перекрывает базовый kos-boot с
+#    чайником в полной сборке alpha/beta.
+# ==============================================================================
+
+W=$(stty size 2>/dev/null | cut -d' ' -f2)
+[ -z "$W" ] && W=80
+
+# Настоящие ESC-байты: printf '%s' не разворачивает '\033' в аргументе.
+G=$(printf '\033[1;32m')   # мятно-зелёный
+C=$(printf '\033[1;36m')   # циан
+R=$(printf '\033[0m')
+WORD=KIPYATOCHEKOS
+
+# Ширина строки в колонках: busybox ash считает ${#s} в байтах, а кириллица
+# и тире занимают по два-три байта. Убираем байты-продолжения UTF-8.
+text_width() {
+    printf '%s' "$1" | tr -d '\200-\277' | wc -c | tr -d ' '
+}
+
+center() {
+    s="$1"
+    w=$(text_width "$s")
+    p=$(( (W - w) / 2 ))
+    [ $p -lt 0 ] && p=0
+    printf "%${p}s%s\n" "" "$s"
+}
+
+center_c() {
+    s="$1"; c="$2"
+    w=$(text_width "$s")
+    p=$(( (W - w) / 2 ))
+    [ $p -lt 0 ] && p=0
+    printf "%${p}s%s%s%s\n" "" "$c" "$s" "$R"
+}
+
+restore_cursor() {
+    printf '\033[?25h'
+}
+trap restore_cursor EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+printf '\033[?25l'
+
+# Канон ASCII-чашки: /etc/kos/ascii/cup-big.txt; запасной путь — рядом с
+# rootfs-gfx (удобно для проверки на хосте).
+ASCII_DIR="${KOS_ASCII_DIR:-/etc/kos/ascii}"
+CUP_FILE="$ASCII_DIR/cup-big.txt"
+if [ ! -r "$CUP_FILE" ]; then
+    _self=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+    if [ -n "$_self" ] && [ -r "$_self/../../etc/kos/ascii/cup-big.txt" ]; then
+        CUP_FILE="$_self/../../etc/kos/ascii/cup-big.txt"
+    fi
+fi
+
+# --- Этап 1: kOS ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+sleep 0.5
+
+# --- Этап 2: разворачивание в KIPYATOCHEKOS ---
+i=1
+while [ $i -le ${#WORD} ]; do
+    printf '\033[2J\033[H'
+    center ""
+    center_c "kOS" "$G"
+    center ""
+    center_c "$(printf %s "$WORD" | cut -c1-$i)" "$C"
+    sleep 0.07
+    i=$((i+1))
+done
+
+# --- Этап 3: полный заголовок + девиз ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+center ""
+center_c "$WORD" "$C"
+center ""
+center "— маленький дистрибутив для больших дел —"
+sleep 0.7
+
+# --- Этап 4: каноническая ASCII-чашка kOS ---
+n=0
+while [ "$n" -lt 32 ]; do
+    printf '\033[2J\033[H'
+    center ""
+    center_c "kOS" "$G"
+    center ""
+    center_c "$WORD" "$C"
+    center ""
+    if [ -r "$CUP_FILE" ]; then
+        pad=$(( (W - 11) / 2 ))
+        [ "$pad" -lt 0 ] && pad=0
+        sp=$(printf '%*s' "$pad" '')
+        printf "%s%s%s\n" "$G" "$(sed "s/^/$sp/" "$CUP_FILE")" "$R"
+    fi
+    center ""
+    case $((n % 4)) in
+        0) dots="." ;;
+        1) dots=".." ;;
+        2) dots="..." ;;
+        3) dots="...." ;;
+    esac
+    center_c "загрузка$dots" "$C"
+    n=$((n+1))
+    sleep 0.11
+done
+
+# --- Этап 5: готово ---
+printf '\033[2J\033[H'
+center ""
+center_c "kOS" "$G"
+center ""
+center "загрузка завершена"
+sleep 0.35
+printf '\033[?25h'

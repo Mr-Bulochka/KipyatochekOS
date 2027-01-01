@@ -1,0 +1,23 @@
+/* XPM */
+static char * kos_mug[] = {
+"15 15 4 1",
+"  c None",
+"C c #f2e9da",
+"P c #e6a977",
+"D c #1c120c",
+"....P....P.....",
+"...P....P......",
+"....P....P.....",
+"...............",
+".CCCCCCCCCCC...",
+".CCCCCCCCCCCCCC",
+".CDDCCCCCCCDDCC",
+".CCDDCCCCCCDDDC",
+".CCCDDCCCCCDDDC",
+".CCDDCCCCCCDDCC",
+".CDDCCDDDCCCCCC",
+".CCCCCCCCCCC...",
+"..CCCCCCCCC....",
+"...............",
+"PPPPPPPPPPPPPP."
+};

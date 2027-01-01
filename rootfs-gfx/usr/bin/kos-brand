@@ -1,0 +1,179 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — бренд-помощник: каноническая ASCII-чашка и пиксельная «Кружка >_».
+# ==============================================================================
+# В самой ОС главный маскот — ASCII-чашка «Cup of coffee» (как в kos-dash и
+# kos-fetch). Пиксельная «Кружка >_» — маркетинговый логотип, в интерфейсе
+# используется редко: приветствие, экран блокировки, «О системе», справка.
+#
+# Команды:
+#   kos-brand cup        большая ASCII-чашка (канон ОС, как в kos-dash)
+#   kos-brand cup-mini   мини-чашка (канон ОС, как в kos-fetch)
+#   kos-brand mug [BG]   пиксельная «Кружка >_» полублоками (ANSI 24-bit);
+#                        BG = r;g;b — явный фон вместо терминального default
+#   kos-brand lockup [BG] ASCII-чашка + пиксельная кружка рядом (30x8)
+#   kos-brand paths      пути к ассетам бренда
+#   kos-brand check      проверить наличие ассетов (код 0/1)
+#   kos-brand help
+#
+# Переменные окружения:
+#   KOS_ASCII_DIR  каталог с cup-big.txt / cup-mini.txt (по умолчанию /etc/kos/ascii)
+#   KOS_BRAND_DIR  каталог с kos-mug.* (по умолчанию /usr/share/kos/brand)
+# ==============================================================================
+
+set -u
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd) || SELF_DIR=""
+
+ASCII_DIR="${KOS_ASCII_DIR:-/etc/kos/ascii}"
+if [ ! -d "$ASCII_DIR" ] && [ -n "$SELF_DIR" ] && [ -d "$SELF_DIR/../../etc/kos/ascii" ]; then
+    ASCII_DIR="$SELF_DIR/../../etc/kos/ascii"
+fi
+
+BRAND_DIR="${KOS_BRAND_DIR:-/usr/share/kos/brand}"
+if [ ! -d "$BRAND_DIR" ] && [ -n "$SELF_DIR" ] && [ -d "$SELF_DIR/../share/kos/brand" ]; then
+    BRAND_DIR="$SELF_DIR/../share/kos/brand"
+fi
+
+CUP_BIG="$ASCII_DIR/cup-big.txt"
+CUP_MINI="$ASCII_DIR/cup-mini.txt"
+MUG_ANS="$BRAND_DIR/kos-mug.ans"
+
+usage() {
+    cat <<'EOF'
+kos-brand — бренд kOS: ASCII-чашка и пиксельная «Кружка >_»
+
+  kos-brand cup        большая ASCII-чашка (канон ОС, как в kos-dash)
+  kos-brand cup-mini   мини-чашка (канон ОС, как в kos-fetch)
+  kos-brand mug [BG]   пиксельная «Кружка >_» полублоками (ANSI 24-bit)
+  kos-brand lockup [BG] ASCII-чашка + пиксельная кружка рядом (30x8)
+  kos-brand paths      пути к ассетам бренда
+  kos-brand check      проверить наличие ассетов (код 0/1)
+  kos-brand help       эта справка
+
+BG — цвет фона в формате r;g;b (например, 13;9;6). Если он задан, прозрачные
+пиксели и сброс цвета используют этот фон, а не терминальный default —
+нужно, когда скрипт сам красит фон под тему (kos-welcome, kos-sysinfo).
+
+В ОС главный маскот — ASCII-чашка; пиксельная «Кружка >_» используется
+редко: приветствие, экран блокировки, «О системе», справка по бренду.
+EOF
+}
+
+print_file() { # $1 файл, $2 подсказка
+    if [ ! -r "$1" ]; then
+        echo "kos-brand: нет файла $1 ($2)" >&2
+        return 1
+    fi
+    cat "$1"
+}
+
+valid_rgb() { # $1 = r;g;b -> 0, если это три числа 0..255
+    case "$1" in ''|*[!0-9\;]*) return 1 ;; esac
+    _vr_r=${1%%;*}
+    _vr_rest=${1#*;}
+    [ "$_vr_rest" != "$1" ] || return 1
+    _vr_g=${_vr_rest%%;*}
+    _vr_b=${_vr_rest#*;}
+    [ "$_vr_b" != "$_vr_rest" ] || return 1
+    case "$_vr_b" in *';'*) return 1 ;; esac
+    for _vr_n in "$_vr_r" "$_vr_g" "$_vr_b"; do
+        case "$_vr_n" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_vr_n" -le 255 ] || return 1
+    done
+    return 0
+}
+
+render_mug() { # $1 = r;g;b или пусто (терминальный default)
+    [ -r "$MUG_ANS" ] || return 1
+    if [ -z "${1:-}" ]; then
+        cat "$MUG_ANS"
+        return 0
+    fi
+    _rm_bg="$1"
+    valid_rgb "$_rm_bg" || return 1
+    _rm_esc=$(printf '\033')
+    sed \
+        -e "s/^/${_rm_esc}[48;2;${_rm_bg}m/" \
+        -e "s/${_rm_esc}\\[49m/${_rm_esc}[48;2;${_rm_bg}m/g" \
+        -e "s/${_rm_esc}\\[39;49m/${_rm_esc}[39;48;2;${_rm_bg}m/g" \
+        -e "s/${_rm_esc}\\[0m/${_rm_esc}[0m${_rm_esc}[48;2;${_rm_bg}m/g" \
+        "$MUG_ANS"
+}
+
+lockup() { # $1 = r;g;b или пусто
+    if [ ! -r "$CUP_BIG" ] || [ ! -r "$MUG_ANS" ]; then
+        return 1
+    fi
+    _lu_bg="${1:-}"
+    if [ -n "$_lu_bg" ]; then
+        valid_rgb "$_lu_bg" || return 1
+    fi
+    _lu_mugs=$(render_mug "$_lu_bg") || return 1
+    _lu_i=1
+    while [ "$_lu_i" -le 8 ]; do
+        _lu_cup=$(sed -n "${_lu_i}p" "$CUP_BIG" 2>/dev/null)
+        [ "$_lu_i" -le 6 ] || _lu_cup="           "
+        _lu_mug=$(printf '%s\n' "$_lu_mugs" | sed -n "${_lu_i}p")
+        if [ -n "$_lu_bg" ]; then
+            printf '\033[48;2;%sm\033[38;2;234;220;203m%s\033[0m\033[48;2;%sm    %s\n' \
+                "$_lu_bg" "$_lu_cup" "$_lu_bg" "$_lu_mug"
+        else
+            printf '\033[38;2;234;220;203m%s\033[0m    %s\n' "$_lu_cup" "$_lu_mug"
+        fi
+        _lu_i=$((_lu_i + 1))
+    done
+}
+
+check_assets() {
+    _ck_rc=0
+    for _ck_f in \
+        "$CUP_BIG" \
+        "$CUP_MINI" \
+        "$MUG_ANS" \
+        "$BRAND_DIR/kos-mug-64.png" \
+        "$BRAND_DIR/kos-mug-256.png" \
+        "$BRAND_DIR/kos-mug.xpm" \
+        "$BRAND_DIR/kos-mug.svg" \
+        "$BRAND_DIR/kos-mug-marketing-256.png"
+    do
+        if [ -r "$_ck_f" ]; then
+            printf 'ok %s\n' "$_ck_f"
+        else
+            printf 'missing %s\n' "$_ck_f"
+            _ck_rc=1
+        fi
+    done
+    return "$_ck_rc"
+}
+
+cmd="${1:-cup}"
+case "$cmd" in
+    cup|cup-big) print_file "$CUP_BIG" "канон ASCII-чашки" ;;
+    cup-mini) print_file "$CUP_MINI" "мини-чашка для fetch" ;;
+    mug)
+        if ! render_mug "${2:-}"; then
+            echo "kos-brand: нет ассета или неверный фон для mug ($MUG_ANS)" >&2
+            exit 1
+        fi
+        ;;
+    lockup)
+        if ! lockup "${2:-}"; then
+            echo "kos-brand: нет ассетов или неверный фон для lockup ($CUP_BIG, $MUG_ANS)" >&2
+            exit 1
+        fi
+        ;;
+    paths)
+        printf 'ascii=%s\n' "$ASCII_DIR"
+        printf 'brand=%s\n' "$BRAND_DIR"
+        printf 'cup=%s\n' "$CUP_BIG"
+        printf 'mug=%s\n' "$MUG_ANS"
+        ;;
+    check) check_assets ;;
+    help|-h|--help) usage ;;
+    *)
+        echo "kos-brand: неизвестная команда '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
