@@ -314,8 +314,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", default="all",
                     choices=["install", "boot", "console", "uefi", "all"])
-    ap.add_argument("--memory", type=int, default=3584)
-    ap.add_argument("--install-memory", type=int, default=3584)
+    ap.add_argument("--memory", type=int, default=8192)
+    ap.add_argument("--install-memory", type=int, default=8192)
     ap.add_argument("--disk", default="")
     ap.add_argument("--iso", default="")
     args = ap.parse_args()

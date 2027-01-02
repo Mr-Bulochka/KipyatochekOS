@@ -260,6 +260,11 @@ build\run-kos-tui.cmd
 build\run-kos-minimal.cmd
 ```
 
+Скрипты запуска по умолчанию выделяют гостю 8192 МБ памяти (8 ГБ): initramfs
+с Wi-Fi прошивками распаковывается в память (~3,5 ГБ), и при 4 ГБ не хватает
+места (ENOSPC в rootfs, графика не стартует). Объём можно переопределить
+параметром `-Memory` (например, `.\run-kos.ps1 -Memory 6144`).
+
 Выход из QEMU: в текстовом режиме — `Ctrl+A`, потом `X`; в графическом
 просто закрой окно QEMU.
 
@@ -368,11 +373,12 @@ kos reboot
    диском:
 
 ```powershell
-D:\Tools\qemu\qemu-system-x86_64.exe -m 4096 -drive file=install-test.img,format=raw,if=virtio
+D:\Tools\qemu\qemu-system-x86_64.exe -m 8192 -drive file=install-test.img,format=raw,if=virtio
 ```
 
-Для alpha нужно не меньше ~3,5 ГБ памяти: initramfs распаковывается в память,
-и при 2 ГБ он не помещается целиком.
+Для alpha/beta нужно не меньше 8 ГБ памяти (8192 МБ): initramfs с Wi-Fi
+прошивками распаковывается в память и занимает ~3,5 ГБ; при 4 ГБ не хватает
+места (ENOSPC в rootfs, графика не стартует).
 
 Что происходит при установке:
 

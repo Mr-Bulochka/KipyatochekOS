@@ -17,7 +17,7 @@ param(
     [string]$AppendExtra = "",
     [string]$Mode = "alpha",
     [string]$Console = "ttyS0",
-    [int]$Memory = 4096,
+    [int]$Memory = 8192,
     [int]$VncDisplay = 5,
     [int]$MonPort = 4455,
     [int]$QmpPort = 0,

@@ -252,6 +252,8 @@ docs/                   эта документация
 - `build/iso-test.ps1` — проверка ISO (BIOS и UEFI);
 - `build/install-test.py` — установка на диск и загрузка с него;
 - `build/test-boot.ps1` — быстрая проверка текстовых режимов;
+- QEMU-скриптам нужно не меньше 8 ГБ RAM (по умолчанию 8192 МБ): initramfs с
+  Wi-Fi прошивками занимает в памяти ~3,5 ГБ, при 4 ГБ графика не стартует;
 - проверка вручную в гостевой системе: `kos-festive status`,
   `kos-festive on`/`off`, `kos-festive-auto --check` и `--window`,
   `kos-lang get`, `kos-lang set en`/`ru`, `kos-layout-get`,

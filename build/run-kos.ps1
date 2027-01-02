@@ -18,7 +18,7 @@ param(
     [switch]$NoAudio,
     [string]$Iso = "",
     [string]$Initrd = "",
-    [int]$Memory = 4096,
+    [int]$Memory = 8192,
     [int]$Smp = 4
 )
 

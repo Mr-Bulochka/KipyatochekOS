@@ -111,6 +111,12 @@ python build\install-test.py --iso build\out\kOS-beta.iso --stage all
 build\run-kos.ps1 -Initrd out\kOS-beta-initramfs.cpio.gz
 ```
 
+QEMU для загрузки ISO/initramfs нужен с не менее 8 ГБ RAM (8192 МБ): образ с
+Wi-Fi прошивками распаковывается в память (~3,5 ГБ), при 4 ГБ не хватает места
+(ENOSPC в rootfs, графика не стартует). Скрипты `run-kos.ps1`,
+`graphical-test.ps1`, `iso-test.ps1`, `test-boot.ps1` и `install-test.py`
+по умолчанию выделяют 8192 МБ.
+
 ## Проверка SHA256SUMS
 
 `SHA256SUMS` записывается в формате `sha256sum` (LF, `<hash>  <file>`) и

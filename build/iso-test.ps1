@@ -16,7 +16,7 @@ Remove-Item $log -ErrorAction SilentlyContinue
 Get-ChildItem (Join-Path $me 'out') -Filter "$Name-*.png" -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $qargs = @(
-    '-m', '4096', '-smp', '4', '-cpu', 'max',
+    '-m', '8192', '-smp', '4', '-cpu', 'max',
     '-cdrom', $Iso,
     '-drive', ("file=" + (Join-Path $me 'out\persist.img') + ",format=raw,if=virtio"),
     '-device', 'virtio-gpu-pci',

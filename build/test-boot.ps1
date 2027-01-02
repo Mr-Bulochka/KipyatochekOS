@@ -5,7 +5,7 @@ param(
     [int]$Seconds = 16,
     [string]$Log = "",
     [string]$Initrd = "",
-    [int]$Memory = 4096,
+    [int]$Memory = 8192,
     [switch]$NoDisk,
     [switch]$Full,
     [string]$AppendExtra = "",
