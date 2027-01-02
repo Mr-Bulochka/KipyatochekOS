@@ -12,7 +12,7 @@ k_lock	заблокировать экран	lock the screen
 k_help	эта шпаргалка	this cheat sheet
 k_fullscreen	полный экран / закрыть окно	fullscreen / close window
 k_console	выйти в консоль	exit to console
-k_workspaces	рабочие столы / перенести окно	workspaces / move window
+k_floating	плавающее окно / обычный режим	floating window / tiled mode
 k_next	следующее окно	next window
 k_focus	фокус на окно (с Shift — перенести)	focus window (Shift — move)
 k_pin	закрепить поверх окон	pin above other windows

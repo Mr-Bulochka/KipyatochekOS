@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>kOSb — браузер kOS на базе Chromium</title>
+<link rel="stylesheet" href="start.css">
+</head>
+<body>
+<main class="page">
+  <header class="brand">
+    <img class="logo" src="logo.png" width="128" height="128" alt="kOS — пиксельная кружка с паром и >_">
+    <h1>kOSb</h1>
+    <p class="tag">браузер kOS на базе Chromium</p>
+  </header>
+
+  <form class="search" id="search-form" action="https://duckduckgo.com/" method="get" autocomplete="off">
+    <input id="q" name="q" type="text" placeholder="Поиск или адрес" autofocus spellcheck="false" aria-label="Поиск или адрес">
+    <button type="submit" aria-label="Найти">→</button>
+  </form>
+
+  <div class="engines" id="engines" role="group" aria-label="Поисковик">
+    <button type="button" class="engine" data-engine="ddg">DuckDuckGo</button>
+    <button type="button" class="engine" data-engine="google">Google</button>
+    <button type="button" class="engine" data-engine="yandex">Яндекс</button>
+    <button type="button" class="engine" data-engine="brave">Brave</button>
+    <button type="button" class="engine" data-engine="wiki">Википедия</button>
+  </div>
+
+  <section class="tiles" id="tiles" aria-label="Быстрые ссылки"></section>
+  <button type="button" class="add-toggle" id="add-toggle">+ ссылка</button>
+
+  <form class="add-form" id="add-form" hidden autocomplete="off">
+    <input id="add-name" type="text" placeholder="Название" maxlength="40" aria-label="Название">
+    <input id="add-url" type="text" placeholder="https://example.com" aria-label="Адрес">
+    <button type="submit">Добавить</button>
+    <button type="button" class="secondary" id="add-cancel">Отмена</button>
+    <div class="add-error" id="add-error" role="alert"></div>
+  </form>
+
+  <footer class="foot">
+    <span>kOSb 0.4.0-alpha</span>
+    <span class="sep">·</span>
+    <span>Ctrl+H история · Ctrl+Shift+O закладки</span>
+  </footer>
+</main>
+<script src="start.js"></script>
+</body>
+</html>

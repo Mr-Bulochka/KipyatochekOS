@@ -22,6 +22,13 @@
 #   kos-shortcuts render [каталог]           собрать bottom.json и bottom.css
 #   kos-shortcuts icon <элемент>             имя пиксельной иконки
 #   kos-shortcuts name <элемент>             подпись элемента
+#   kos-shortcuts create app|command|folder|file <значение> [имя]
+#   kos-shortcuts rename <app:id> <новое имя> переименовать свой ярлык
+#   kos-shortcuts delete <app:id>            удалить свой ярлык
+#   kos-shortcuts is-custom <элемент>        1, если это пользовательский ярлык
+#
+# Пользовательские ярлыки — .desktop-файлы в /persist/kos/shortcuts
+# (без диска — /run/kos/shortcuts); они видны как app:<id>.
 # ==============================================================================
 
 APPS_DIR="${KOS_APPS_DIR:-/usr/share/kos/apps}"
@@ -50,6 +57,16 @@ else
     USER_CONF="$RUN_DIR/kos-shortcuts.conf"
 fi
 
+if [ -n "$KOS_SHORTCUTS_DIR" ]; then
+    USER_DIR="$KOS_SHORTCUTS_DIR"
+elif [ -n "$KOS_SHORTCUTS_USER" ]; then
+    USER_DIR="$(dirname "$USER_CONF")/shortcuts"
+elif grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    USER_DIR=/persist/kos/shortcuts
+else
+    USER_DIR="$RUN_DIR/shortcuts"
+fi
+
 valid_app_id() {
     case "$1" in
         ''|*[!a-zA-Z0-9_-]*) return 1 ;;
@@ -57,18 +74,45 @@ valid_app_id() {
     esac
 }
 
-app_exists() { [ -f "$APPS_DIR/$1.desktop" ]; }
+app_desktop_path() { # $1 id -> APP_DESKTOP_FILE (системный или пользовательский)
+    APP_DESKTOP_FILE=""
+    if [ -f "$APPS_DIR/$1.desktop" ]; then
+        APP_DESKTOP_FILE="$APPS_DIR/$1.desktop"
+        return 0
+    fi
+    if [ -f "$USER_DIR/$1.desktop" ]; then
+        APP_DESKTOP_FILE="$USER_DIR/$1.desktop"
+        return 0
+    fi
+    return 1
+}
+
+app_exists() { app_desktop_path "$1"; }
+
+is_custom_app_id() {
+    case "$1" in
+        ''|*[!a-zA-Z0-9_-]*) return 1 ;;
+    esac
+    [ -f "$USER_DIR/$1.desktop" ]
+}
+
+item_is_custom() { # $1 элемент -> 0, если это пользовательский ярлык
+    case "$1" in
+        app:*) is_custom_app_id "${1#app:}" ;;
+        *) return 1 ;;
+    esac
+}
 
 cr=$(printf '\r')
 app_field() { # $1 id, $2 ключ -> APP_FIELD (без внешних процессов: быстро и на хосте, и в образе)
     APP_FIELD=""
-    [ -f "$APPS_DIR/$1.desktop" ] || return 0
+    app_desktop_path "$1" || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         line=${line%"$cr"}
         case "$line" in
             "$2="*) APP_FIELD=${line#"$2="}; return 0 ;;
         esac
-    done < "$APPS_DIR/$1.desktop"
+    done < "$APP_DESKTOP_FILE"
 }
 
 state_on() { # $1 — имя флага пасхалки (solitaire, doom)
@@ -107,10 +151,10 @@ normalize_item() { # $1 -> NORM_ITEM
     raw="$1"
     case "$raw" in
         app:*)
-            id=${raw#app:}
-            valid_app_id "$id" || return 1
-            app_exists "$id" || return 1
-            NORM_ITEM="app:$id"
+            nid=${raw#app:}
+            valid_app_id "$nid" || return 1
+            app_exists "$nid" || return 1
+            NORM_ITEM="app:$nid"
             return 0
             ;;
         dir:*)
@@ -420,7 +464,7 @@ render() {
         echo '  "custom/card": {'
         printf "    \"format\": \"<span foreground='%s'>kOS</span>\\\\n<span foreground='%s'>Всё ещё кипяток.</span>\",\n" "$TEXT_BRIGHT" "$MUTED"
         echo '    "tooltip": false,'
-        printf '    "on-click": "swaymsg -- workspace 1:home"\n'
+        printf '    "on-click": "kos-sidebar home"\n'
         echo '  }'
         echo "}"
     } > "$out_dir/bottom.json.tmp.$$" 2>/dev/null; then
@@ -537,11 +581,14 @@ cmd_list() {
     filter_items "$CONF_TASKBAR"; tb=$FILTERED
     filter_items "$CONF_DESKTOP"; dt=$FILTERED
     set +f
-    for f in "$APPS_DIR"/*.desktop; do
+    for f in "$APPS_DIR"/*.desktop "$USER_DIR"/*.desktop; do
         [ -f "$f" ] || continue
         id=${f##*/}
         id=${id%.desktop}
         valid_app_id "$id" || continue
+        case "$f" in
+            "$USER_DIR"/*) [ -f "$APPS_DIR/$id.desktop" ] && continue ;;
+        esac
         app_visible "$id" || continue
         app_field "$id" Name; nm=${APP_FIELD:-$id}
         app_field "$id" Icon; ic=${APP_FIELD:-app}
@@ -551,6 +598,193 @@ cmd_list() {
         printf '%s|%s|%s|%s|%s\n' "$id" "$nm" "$ic" "$tb_f" "$dt_f"
     done
     set -f
+}
+
+trim_text() { # $1 -> stdout: строка без пробелов по краям
+    printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+valid_text_value() { # $1 — непустая строка без управляющих символов
+    case "$1" in
+        ''|*[[:cntrl:]]*) return 1 ;;
+    esac
+    [ -n "$(trim_text "$1")" ]
+}
+
+icon_or_app() { # $1 — желаемая иконка; проверяем наличие в наборе
+    case "$1" in
+        ''|*[!A-Za-z0-9_-]*) printf 'app'; return 0 ;;
+    esac
+    if [ -d "$ICONS_DIR" ] && [ ! -f "$ICONS_DIR/32/$1.xpm" ]; then
+        printf 'app'
+    else
+        printf '%s' "$1"
+    fi
+}
+
+new_custom_id() { # -> CUSTOM_ID
+    base="custom-$(date +%s 2>/dev/null || echo 0)-$$"
+    n=0
+    while [ "$n" -lt 1000 ]; do
+        if [ "$n" = "0" ]; then cand="$base"; else cand="$base-$n"; fi
+        if [ ! -e "$USER_DIR/$cand.desktop" ] && [ ! -e "$APPS_DIR/$cand.desktop" ]; then
+            CUSTOM_ID=$cand
+            return 0
+        fi
+        n=$((n + 1))
+    done
+    return 1
+}
+
+write_custom_desktop() { # $1 id $2 kind $3 name $4 exec $5 icon
+    mkdir -p "$USER_DIR" 2>/dev/null || return 1
+    tmp="$USER_DIR/.$1.desktop.tmp.$$"
+    if ! {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=$3"
+        echo "Name[ru]=$3"
+        echo "Name[en]=$3"
+        echo "Exec=$4"
+        echo "Icon=$5"
+        echo "Category=Пользовательские"
+        echo "Category[ru]=Пользовательские"
+        echo "Category[en]=Custom"
+        echo "X-KOS-Custom=true"
+        echo "X-KOS-Kind=$2"
+    } > "$tmp" 2>/dev/null; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if ! mv "$tmp" "$USER_DIR/$1.desktop" 2>/dev/null; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    chmod 644 "$USER_DIR/$1.desktop" 2>/dev/null || true
+    return 0
+}
+
+cmd_create() { # $1 app|command|folder|file, $2 значение, $3 имя (необязательно)
+    kind=$1
+    value=$2
+    name=${3:-}
+    case "$kind" in
+        app|command|folder|file) ;;
+        *)
+            echo "Тип ярлыка: app, command, folder или file" >&2
+            exit 2
+            ;;
+    esac
+    value=$(trim_text "$value")
+    valid_text_value "$value" || { echo "Не задано значение ярлыка" >&2; exit 2; }
+    if [ -n "$name" ]; then
+        name=$(trim_text "$name")
+        valid_text_value "$name" || { echo "Некорректное имя ярлыка" >&2; exit 2; }
+    fi
+    case "$kind" in
+        app)
+            valid_app_id "$value" || { echo "Недопустимый id приложения: $value" >&2; exit 2; }
+            app_visible "$value" || { echo "Приложение недоступно: $value" >&2; exit 1; }
+            app_field "$value" Exec; exec_cmd=$APP_FIELD
+            app_field "$value" Icon; icon=$(icon_or_app "$APP_FIELD")
+            app_field "$value" Name; def_name=${APP_FIELD:-$value}
+            [ -n "$exec_cmd" ] || { echo "У приложения '$value' нет Exec" >&2; exit 1; }
+            [ -n "$name" ] || name=$def_name
+            ;;
+        command)
+            exec_cmd=$value
+            icon=$(icon_or_app term)
+            if [ -z "$name" ]; then
+                first=${value%% *}
+                def_name=${first##*/}
+                [ -n "$def_name" ] || def_name="Команда"
+                name=$def_name
+            fi
+            ;;
+        folder)
+            [ -d "$value" ] || { echo "Папка не найдена: $value" >&2; exit 1; }
+            sh_quote "$value"
+            exec_cmd="/usr/bin/kos-open -- $SH_QUOTED"
+            icon=$(icon_or_app folder)
+            [ -n "$name" ] || name=$(basename "$value")
+            ;;
+        file)
+            [ -f "$value" ] || { echo "Файл не найден: $value" >&2; exit 1; }
+            sh_quote "$value"
+            exec_cmd="/usr/bin/kos-open -- $SH_QUOTED"
+            item_icon "file:$value"; icon=$ITEM_ICON
+            [ -n "$name" ] || name=$(basename "$value")
+            ;;
+    esac
+    new_custom_id || { echo "Не удалось создать файл ярлыка" >&2; exit 1; }
+    new_id=$CUSTOM_ID
+    write_custom_desktop "$new_id" "$kind" "$name" "$exec_cmd" "$icon" || {
+        echo "Не удалось сохранить ярлык в $USER_DIR" >&2
+        exit 1
+    }
+    conf_read
+    raw_add "$CONF_DESKTOP" "app:$new_id"; new_dt=$RESULT
+    conf_write "$CONF_TASKBAR" "$new_dt" || {
+        rm -f -- "$USER_DIR/$new_id.desktop"
+        echo "Не удалось сохранить настройки ярлыков" >&2
+        exit 1
+    }
+    printf 'Создан ярлык: %s (app:%s)\n' "$name" "$new_id"
+}
+
+cmd_rename() { # $1 app:<custom-id>, $2 новое имя
+    item=$1
+    new_name=$2
+    [ -n "$item" ] && [ -n "$new_name" ] || { echo "Использование: kos-shortcuts rename <app:id> <новое имя>" >&2; exit 2; }
+    new_name=$(trim_text "$new_name")
+    valid_text_value "$new_name" || { echo "Некорректное имя ярлыка" >&2; exit 2; }
+    case "$item" in
+        app:*) id=${item#app:} ;;
+        *) echo "Переименовать можно только пользовательский ярлык" >&2; exit 1 ;;
+    esac
+    is_custom_app_id "$id" || { echo "Переименовать можно только пользовательский ярлык" >&2; exit 1; }
+    app_field "$id" Exec; exec_cmd=$APP_FIELD
+    app_field "$id" Icon; icon=$APP_FIELD
+    app_field "$id" X-KOS-Kind; kind=$APP_FIELD
+    [ -n "$exec_cmd" ] || { echo "У ярлыка нет команды Exec" >&2; exit 1; }
+    [ -n "$icon" ] || icon=app
+    [ -n "$kind" ] || kind=command
+    write_custom_desktop "$id" "$kind" "$new_name" "$exec_cmd" "$icon" || {
+        echo "Не удалось сохранить ярлык в $USER_DIR" >&2
+        exit 1
+    }
+    if [ -z "$KOS_SHORTCUTS_NO_RENDER" ]; then
+        render >/dev/null 2>&1 || true
+    fi
+    printf 'Ярлык переименован: %s\n' "$new_name"
+}
+
+cmd_delete() { # $1 app:<custom-id>
+    item=$1
+    [ -n "$item" ] || { echo "Использование: kos-shortcuts delete <app:id>" >&2; exit 2; }
+    case "$item" in
+        app:*) id=${item#app:} ;;
+        *) echo "Удалить можно только пользовательский ярлык" >&2; exit 1 ;;
+    esac
+    is_custom_app_id "$id" || { echo "Удалить можно только пользовательский ярлык" >&2; exit 1; }
+    item_name "app:$id"; disp=$ITEM_NAME
+    conf_read
+    raw_remove "$CONF_DESKTOP" "app:$id"; new_dt=$RESULT
+    raw_remove "$CONF_TASKBAR" "app:$id"; new_tb=$RESULT
+    conf_write "$new_tb" "$new_dt" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
+    rm -f -- "$USER_DIR/$id.desktop"
+    if [ -z "$KOS_SHORTCUTS_NO_RENDER" ]; then
+        render >/dev/null 2>&1 || true
+    fi
+    printf 'Удалён ярлык: %s\n' "$disp"
+}
+
+cmd_is_custom() {
+    if item_is_custom "$1"; then
+        echo 1
+    else
+        echo 0
+    fi
 }
 
 cmd_get() {
@@ -571,8 +805,13 @@ kOS — ярлыки (нижний таскбар и рабочий стол)
   kos-shortcuts toggle taskbar|desktop <что>  переключить
   kos-shortcuts reset                         набор по умолчанию
   kos-shortcuts render [каталог]              пересобрать конфиги таскбара
+  kos-shortcuts create app|command|folder|file <значение> [имя]
+  kos-shortcuts rename <app:id> <новое имя>   переименовать свой ярлык
+  kos-shortcuts delete <app:id>               удалить свой ярлык
+  kos-shortcuts is-custom <элемент>           проверить пользовательский ярлык
 
 Приложения: /usr/share/kos/apps/<id>.desktop
+Пользовательские ярлыки: /persist/kos/shortcuts (или /run/kos/shortcuts)
 Список ярлыков: /persist/kos-shortcuts.conf
 EOF
 }
@@ -624,6 +863,10 @@ case "$1" in
     add|remove|toggle) cmd_change "$1" "$2" "$3" ;;
     icon) item_icon "$2"; echo "$ITEM_ICON" ;;
     name) item_name "$2"; echo "$ITEM_NAME" ;;
+    create) cmd_create "$2" "$3" "$4" ;;
+    rename) cmd_rename "$2" "$3" ;;
+    delete) cmd_delete "$2" ;;
+    is-custom) cmd_is_custom "$2" ;;
     reset)
         conf_write "$DEFAULT_TASKBAR" "$DEFAULT_DESKTOP" || { echo "Не удалось сохранить настройки ярлыков" >&2; exit 1; }
         if [ -z "$KOS_SHORTCUTS_NO_RENDER" ]; then

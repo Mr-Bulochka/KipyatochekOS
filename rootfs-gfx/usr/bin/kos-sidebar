@@ -1,20 +1,21 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — левый сайдбар: открыть/поднять окно на текущем рабочем столе
+# kOS — левый сайдбар: открыть/поднять окно на единственном столе 1:home
 # ==============================================================================
-# Не переключает рабочие столы: если окно уже открыто на другом столе —
-# переносит его на текущий, если свёрнуто в scratchpad — возвращает, иначе
-# запускает приложение (Sway сам кладёт новое окно на текущий стол).
+# Не переключает рабочие столы и не создаёт новые: все окна живут на 1:home.
+# Если окно приложения уже открыто — поднимает его, если свёрнуто в
+# scratchpad — возвращает, иначе запускает приложение.
 #
 # Использование: kos-sidebar <home|term|files|web|settings|solitaire|trash|doom>
 # ==============================================================================
 
 PATH="${KOS_PATH:-/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin}"
 export PATH
+HOME_WS="1:home"
 
 usage() {
     cat <<'EOF'
-kos-sidebar — открыть окно kOS на текущем рабочем столе
+kos-sidebar — открыть окно kOS на рабочем столе 1:home
   kos-sidebar home|term|files|web|settings|solitaire|trash|doom
 EOF
 }
@@ -39,26 +40,22 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
-current_ws() {
-    swaymsg -t get_workspaces -r 2>/dev/null | jq -r '
-        .[] | select(.focused == true) | .name
-    ' 2>/dev/null | head -n 1
-}
-
 if [ "$action" = "home" ]; then
-    cur=$(current_ws)
-    [ -n "$cur" ] || cur="1:home"
-    if [ "$cur" != "1:home" ]; then
-        swaymsg workspace "1:home" >/dev/null 2>&1
-        exit 0
-    fi
     tree=$(swaymsg -t get_tree -r 2>/dev/null) || exit 1
     id=$(printf '%s\n' "$tree" | jq -r '
         [ .. | objects |
           select(has("pid") and (.visible == true) and
-                 (.app_id == "kos-dash" or .app_id == "kos-desktop")) |
+                 (.app_id == "kos-desktop")) |
           .id ] | .[0] // empty
     ' 2>/dev/null)
+    if [ -z "$id" ]; then
+        id=$(printf '%s\n' "$tree" | jq -r '
+            [ .. | objects |
+              select(has("pid") and (.visible == true) and
+                     (.app_id == "kos-dash")) |
+              .id ] | .[0] // empty
+        ' 2>/dev/null)
+    fi
     if [ -n "$id" ]; then
         swaymsg "[con_id=$id] focus" >/dev/null 2>&1
     fi
@@ -110,12 +107,9 @@ if [ ! -x "$launch_bin" ]; then
 fi
 
 tree=$(swaymsg -t get_tree -r 2>/dev/null) || exit 1
-cur=$(current_ws)
-[ -n "$cur" ] || cur=""
 
-# Окна приложений на всех рабочих столах (включая неактивные): "con_id<TAB>workspace".
-# Свёрнутые в scratchpad сюда не попадают: они лежат под output "__i3", а
-# показанные scratchpad-окна отсекаются по visible=false + scratchpad_state.
+# Видимые окна приложений на 1:home (включая плавающие). Свёрнутые в
+# scratchpad сюда не попадают: они лежат под output "__i3".
 visible=$(printf '%s\n' "$tree" | jq -r --argjson apps "$apps" '
     [ .nodes[]? | select(.type == "output" and (.name // "") != "__i3") |
       .nodes[]? | select(.type == "workspace") |
@@ -131,31 +125,19 @@ if [ -n "$visible" ]; then
     tab=$(printf '\t')
     win_id=""
     win_ws=""
-    fallback_id=""
-    fallback_ws=""
     while IFS="$tab" read -r wid wws; do
         [ -n "$wid" ] || continue
-        if [ "$wws" = "$cur" ]; then
-            win_id=$wid
-            win_ws=$wws
-            break
-        fi
-        if [ -z "$fallback_id" ]; then
-            fallback_id=$wid
-            fallback_ws=$wws
-        fi
+        win_id=$wid
+        win_ws=$wws
+        break
     done <<EOF
 $visible
 EOF
-    if [ -z "$win_id" ]; then
-        win_id=$fallback_id
-        win_ws=$fallback_ws
-    fi
     if [ -n "$win_id" ]; then
-        if [ "$win_ws" = "$cur" ]; then
+        if [ "$win_ws" = "$HOME_WS" ]; then
             swaymsg "[con_id=$win_id] focus" >/dev/null 2>&1
         else
-            swaymsg "[con_id=$win_id] move container to workspace current; [con_id=$win_id] focus" >/dev/null 2>&1
+            swaymsg "[con_id=$win_id] move container to workspace \"$HOME_WS\"; [con_id=$win_id] focus" >/dev/null 2>&1
         fi
         exit 0
     fi
@@ -177,6 +159,6 @@ if [ -n "$hidden" ]; then
     exit 0
 fi
 
-# Запускаем на текущем рабочем столе, не переключая workspace.
+# Запускаем на единственном рабочем столе 1:home, не переключая workspace.
 setsid /bin/sh -c "$launch" >/dev/null 2>&1 &
 exit 0

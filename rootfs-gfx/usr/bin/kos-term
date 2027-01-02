@@ -61,6 +61,7 @@ case "$app_id" in
     kos-calc) title='kOS — калькулятор' ;;
     kos-settings) title='kOS — настройки' ;;
     kos-sysinfo) title='kOS — система' ;;
+    kos-shortcut-wizard) title='kOS — новый ярлык' ;;
     *) title="kOS — $app_id" ;;
 esac
 

@@ -594,11 +594,54 @@ fn read_trim(path: &str) -> String {
         .unwrap_or_default()
 }
 
+fn user_shortcuts_dir() -> String {
+    if let Ok(v) = std::env::var("KOS_SHORTCUTS_DIR") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    if let Ok(v) = std::env::var("KOS_SHORTCUTS_USER") {
+        let v = v.trim();
+        if !v.is_empty() {
+            if let Some(parent) = Path::new(v).parent() {
+                return parent.join("shortcuts").to_string_lossy().into_owned();
+            }
+        }
+    }
+    if persist_mounted() {
+        "/persist/kos/shortcuts".to_string()
+    } else {
+        "/run/kos/shortcuts".to_string()
+    }
+}
+
+fn valid_app_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_custom_id(id: &str) -> bool {
+    if !valid_app_id(id) {
+        return false;
+    }
+    Path::new(&format!("{}/{}.desktop", user_shortcuts_dir(), id)).is_file()
+}
+
+fn is_custom_key(key: &str) -> bool {
+    key.strip_prefix("app:").map(is_custom_id).unwrap_or(false)
+}
+
 fn app_desktop(id: &str) -> Option<String> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if !valid_app_id(id) {
         return None;
     }
-    fs::read_to_string(format!("/usr/share/kos/apps/{}.desktop", id)).ok()
+    if let Ok(text) = fs::read_to_string(format!("/usr/share/kos/apps/{}.desktop", id)) {
+        return Some(text);
+    }
+    fs::read_to_string(format!("{}/{}.desktop", user_shortcuts_dir(), id)).ok()
 }
 
 fn app_field(text: &str, key: &str) -> String {
@@ -793,8 +836,7 @@ fn read_desktop_keys() -> Vec<String> {
         }
     }
     if !have {
-        value = "app:term,app:files,app:web,app:store,app:security,app:settings,app:music,app:monitor,app:notes,app:calc"
-            .to_string();
+        value = "app:term,app:files,app:web,app:settings".to_string();
     }
     let mut keys = Vec::new();
     for part in value.split(',') {
@@ -992,31 +1034,86 @@ fn free_cell(layout: &Layout, taken: &[(i32, i32)], idx: usize) -> (i32, i32) {
     auto_pos_layout(idx, layout)
 }
 
+const BAND_PER_PAGE: usize = 10;
+
+fn page_count(len: usize, band_mode: bool) -> usize {
+    if band_mode {
+        ((len + BAND_PER_PAGE - 1) / BAND_PER_PAGE).max(1)
+    } else {
+        1
+    }
+}
+
+fn page_bounds(page: usize, len: usize, band_mode: bool) -> (usize, usize) {
+    if band_mode {
+        let start = (page * BAND_PER_PAGE).min(len);
+        (start, (start + BAND_PER_PAGE).min(len))
+    } else {
+        (0, len)
+    }
+}
+
+fn clamp_page(page: &mut usize, len: usize, band_mode: bool) {
+    let pc = page_count(len, band_mode);
+    if *page >= pc {
+        *page = pc.saturating_sub(1);
+    }
+}
+
 fn load_items_layout(layout: &Layout) -> Vec<Item> {
     let keys = read_desktop_keys();
     let pos = read_positions(layout.band);
-    let mut taken: Vec<(i32, i32)> = keys
+    let mut items: Vec<Item> = keys
         .iter()
-        .filter_map(|k| pos.get(k).copied())
-        .collect();
-    let mut items = Vec::new();
-    for (idx, key) in keys.iter().enumerate() {
-        let (name, icon) = item_meta(key);
-        let (x, y) = match pos.get(key).copied() {
-            Some(p) => p,
-            None => {
-                let p = free_cell(layout, &taken, idx);
-                taken.push(p);
-                p
+        .map(|key| {
+            let (name, icon) = item_meta(key);
+            Item {
+                key: key.clone(),
+                name,
+                icon,
+                x: 0,
+                y: 0,
             }
-        };
-        items.push(Item {
-            key: key.clone(),
-            name,
-            icon,
-            x,
-            y,
-        });
+        })
+        .collect();
+    if layout.band {
+        let mut page_start = 0usize;
+        while page_start < items.len() {
+            let page_end = (page_start + BAND_PER_PAGE).min(items.len());
+            let mut taken: Vec<(i32, i32)> = (page_start..page_end)
+                .filter_map(|i| pos.get(&items[i].key).copied())
+                .collect();
+            for idx in page_start..page_end {
+                let (x, y) = match pos.get(&items[idx].key).copied() {
+                    Some(p) => p,
+                    None => {
+                        let p = free_cell(layout, &taken, idx - page_start);
+                        taken.push(p);
+                        p
+                    }
+                };
+                items[idx].x = x;
+                items[idx].y = y;
+            }
+            page_start = page_end;
+        }
+    } else {
+        let mut taken: Vec<(i32, i32)> = items
+            .iter()
+            .filter_map(|it| pos.get(&it.key).copied())
+            .collect();
+        for (idx, it) in items.iter_mut().enumerate() {
+            let (x, y) = match pos.get(&it.key).copied() {
+                Some(p) => p,
+                None => {
+                    let p = free_cell(layout, &taken, idx);
+                    taken.push(p);
+                    p
+                }
+            };
+            it.x = x;
+            it.y = y;
+        }
     }
     items
 }
@@ -1119,6 +1216,9 @@ enum Action {
     PickDir(String),
     PickFile(String),
     Reset,
+    OpenShortcutWizard,
+    RenameShortcut(String),
+    DeleteCustom(String),
     OpenAppChooser,
     OpenFolderPicker,
     OpenFilePicker,
@@ -1306,25 +1406,44 @@ fn menu_hit(menu: &Menu, mx: i32, my: i32) -> Option<usize> {
 }
 
 fn open_item_menu(item: &Item, mx: i32, my: i32, font: *mut c_void, sw: i32, sh: i32) -> Menu {
-    let entries = vec![
-        Entry {
-            label: "Открыть".to_string(),
-            icon: Some(item.icon.clone()),
-            action: Action::Open(item.key.clone()),
+    let mut entries = vec![Entry {
+        label: "Открыть".to_string(),
+        icon: Some(item.icon.clone()),
+        action: Action::Open(item.key.clone()),
+        enabled: true,
+    }];
+    if is_custom_key(&item.key) {
+        entries.push(Entry {
+            label: "Переименовать...".to_string(),
+            icon: Some("file-text".to_string()),
+            action: Action::RenameShortcut(item.key.clone()),
             enabled: true,
-        },
-        Entry {
+        });
+        entries.push(Entry {
+            label: "Удалить ярлык".to_string(),
+            icon: Some("trash".to_string()),
+            action: Action::DeleteCustom(item.key.clone()),
+            enabled: true,
+        });
+    } else {
+        entries.push(Entry {
             label: "Убрать с рабочего стола".to_string(),
             icon: Some("trash".to_string()),
             action: Action::Remove(item.key.clone()),
             enabled: true,
-        },
-    ];
+        });
+    }
     make_menu(item.name.clone(), entries, mx, my, font, sw, sh)
 }
 
 fn open_empty_menu(mx: i32, my: i32, font: *mut c_void, sw: i32, sh: i32) -> Menu {
     let entries = vec![
+        Entry {
+            label: "Создать ярлык...".to_string(),
+            icon: Some("app".to_string()),
+            action: Action::OpenShortcutWizard,
+            enabled: true,
+        },
         Entry {
             label: "Добавить приложение...".to_string(),
             icon: Some("app".to_string()),
@@ -1921,8 +2040,12 @@ fn draw_shortcuts(
     hovered: Option<usize>,
     drag_idx: Option<usize>,
     overlay: Option<&Overlay>,
+    range: (usize, usize),
 ) {
     for (i, it) in items.iter().enumerate() {
+        if i < range.0 || i >= range.1 {
+            continue;
+        }
         if drag_idx == Some(i) {
             continue;
         }
@@ -1938,8 +2061,10 @@ fn draw_shortcuts(
         );
     }
     if let Some(i) = drag_idx {
-        if let Some(it) = items.get(i) {
-            draw_item(renderer, label_font, icons, t, layout, it, true, true);
+        if i >= range.0 && i < range.1 {
+            if let Some(it) = items.get(i) {
+                draw_item(renderer, label_font, icons, t, layout, it, true, true);
+            }
         }
     }
     draw_overlay(renderer, fonts, icons, t, overlay);
@@ -1962,6 +2087,8 @@ fn draw_band(
     hovered: Option<usize>,
     drag_idx: Option<usize>,
     overlay: Option<&Overlay>,
+    page: usize,
+    total_pages: usize,
 ) {
     set_color(renderer, t.bg, 255);
     unsafe {
@@ -1972,9 +2099,22 @@ fn draw_band(
     if !wallpaper_ok {
         fill(renderer, 0, 0, BAND_W, BAND_H, t.bg_deep, 255);
     }
+    let range = page_bounds(page, items.len(), true);
     draw_shortcuts(
-        renderer, fonts.f14, fonts, icons, t, &BAND_LAYOUT, items, selected, hovered, drag_idx, overlay,
+        renderer, fonts.f14, fonts, icons, t, &BAND_LAYOUT, items, selected, hovered, drag_idx, overlay, range,
     );
+    if total_pages > 1 && overlay.is_none() {
+        let txt = format!("{}/{}", page + 1, total_pages);
+        draw_text(
+            renderer,
+            fonts.f14,
+            &txt,
+            bw - 34,
+            bh - 20,
+            t.muted,
+            Some(t.bg_deep),
+        );
+    }
 }
 
 fn draw_all(
@@ -2089,6 +2229,7 @@ fn draw_all(
         hovered,
         drag_idx,
         overlay,
+        (0, items.len()),
     );
 }
 
@@ -2117,12 +2258,33 @@ fn reap_children(children: &mut Vec<std::process::Child>) {
     }
 }
 
+fn spawn_wizard(args: &[&str], children: &mut Vec<std::process::Child>) {
+    let mut cmd = Command::new("/usr/bin/kos-term");
+    cmd.args(["-e", "/usr/bin/kos-shortcut-wizard"]);
+    cmd.args(args);
+    if let Ok(c) = cmd.spawn() {
+        children.push(c);
+    }
+}
+
 fn run_action(action: Action, children: &mut Vec<std::process::Child>) {
     match action {
         Action::Open(key) => {
             if let Some(c) = launch_key(&key) {
                 children.push(c);
             }
+        }
+        Action::OpenShortcutWizard => {
+            spawn_wizard(&[], children);
+        }
+        Action::RenameShortcut(key) => {
+            spawn_wizard(&["rename", &key], children);
+        }
+        Action::DeleteCustom(key) => {
+            let _ = Command::new("/usr/bin/kos-shortcuts")
+                .env("KOS_SHORTCUTS_NO_RENDER", "1")
+                .args(["delete", &key])
+                .status();
         }
         Action::Remove(key) => {
             let _ = Command::new("/usr/bin/kos-shortcuts")
@@ -2165,13 +2327,26 @@ fn run_action(action: Action, children: &mut Vec<std::process::Child>) {
     }
 }
 
-fn hit_item(items: &[Item], layout: &Layout, mx: i32, my: i32) -> Option<usize> {
-    for (i, it) in items.iter().enumerate().rev() {
+fn hit_item_page(
+    items: &[Item],
+    layout: &Layout,
+    mx: i32,
+    my: i32,
+    page: usize,
+    band_mode: bool,
+) -> Option<usize> {
+    let (start, end) = page_bounds(page, items.len(), band_mode);
+    for i in (start..end).rev() {
+        let it = &items[i];
         if mx >= it.x && mx <= it.x + layout.cell_w && my >= it.y && my <= it.y + layout.cell_h {
             return Some(i);
         }
     }
     None
+}
+
+fn hit_item(items: &[Item], layout: &Layout, mx: i32, my: i32) -> Option<usize> {
+    hit_item_page(items, layout, mx, my, 0, false)
 }
 
 struct Drag {
@@ -2422,6 +2597,7 @@ fn main() {
 
     let mut selected: Option<usize> = None;
     let mut hovered: Option<usize> = None;
+    let mut page: usize = 0;
     let mut drag: Option<Drag> = None;
     let mut last_click: Option<(usize, u32)> = None;
     let mut overlay: Option<Overlay> = None;
@@ -2453,15 +2629,18 @@ fn main() {
         "/persist/doom",
         "/run/kos/solitaire",
         "/persist/solitaire",
+        "/persist/kos/shortcuts",
+        "/run/kos/shortcuts",
     ];
     let mut last_mtimes = mtime_of(&watch_paths);
     let mut last_watch = Instant::now();
     let mut last_info = Instant::now();
     let mut last_ip = Instant::now();
 
-    let reload_items = |items: &mut Vec<Item>, layout: &Layout, cw: i32, ch: i32| {
+    let reload_items = |items: &mut Vec<Item>, layout: &Layout, cw: i32, ch: i32, page: &mut usize| {
         *items = load_items_layout(layout);
         clamp_items_layout(items, layout, cw, ch);
+        clamp_page(page, items.len(), band_mode);
     };
 
     while running {
@@ -2519,7 +2698,7 @@ fn main() {
                                 dirty = true;
                             }
                         } else {
-                            let hit = hit_item(&items, &layout, mx, my);
+                            let hit = hit_item_page(&items, &layout, mx, my, page, band_mode);
                             if hit != hovered {
                                 hovered = hit;
                                 dirty = true;
@@ -2537,6 +2716,18 @@ fn main() {
                                     list_scroll_to(lv, ns);
                                     dirty = true;
                                 }
+                            }
+                        } else if overlay.is_none() && band_mode && dy != 0 {
+                            let pc = page_count(items.len(), true);
+                            if pc > 1 {
+                                if dy < 0 {
+                                    page = (page + 1) % pc;
+                                } else {
+                                    page = (page + pc - 1) % pc;
+                                }
+                                selected = None;
+                                hovered = None;
+                                dirty = true;
                             }
                         }
                     }
@@ -2566,7 +2757,7 @@ fn main() {
                                                 None => run_action(action, &mut children),
                                             }
                                             let (cw, ch) = work(sw, sh);
-                                            reload_items(&mut items, &layout, cw, ch);
+                                            reload_items(&mut items, &layout, cw, ch, &mut page);
                                             selected = None;
                                         } else if mx < m.x
                                             || mx > m.x + m.w
@@ -2598,7 +2789,7 @@ fn main() {
                                                     sh = BAND_H;
                                                 }
                                                 let (cw, ch) = work(sw, sh);
-                                                reload_items(&mut items, &layout, cw, ch);
+                                                reload_items(&mut items, &layout, cw, ch, &mut page);
                                             }
                                         } else if outside {
                                             overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
@@ -2608,7 +2799,7 @@ fn main() {
                                     }
                                 }
                                 dirty = true;
-                            } else if let Some(idx) = hit_item(&items, &layout, mx, my) {
+                            } else if let Some(idx) = hit_item_page(&items, &layout, mx, my, page, band_mode) {
                                 let now = SDL_GetTicks();
                                 let mut dbl = false;
                                 if let Some((li, t0)) = last_click {
@@ -2645,7 +2836,7 @@ fn main() {
                             if overlay.is_some() {
                                 overlay_close(&mut overlay, window, band_mode, &mut sw, &mut sh);
                                 dirty = true;
-                            } else if let Some(idx) = hit_item(&items, &layout, mx, my) {
+                            } else if let Some(idx) = hit_item_page(&items, &layout, mx, my, page, band_mode) {
                                 selected = Some(idx);
                                 let max_w = if band_mode { BAND_W } else { sw };
                                 let max_h = if band_mode { BAND_H } else { sh };
@@ -2701,7 +2892,7 @@ fn main() {
                                                 None => run_action(action, &mut children),
                                             }
                                             let (cw, ch) = work(sw, sh);
-                                            reload_items(&mut items, &layout, cw, ch);
+                                            reload_items(&mut items, &layout, cw, ch, &mut page);
                                             selected = None;
                                         }
                                     } else if sym == SDLK_DOWN || sym == SDLK_UP {
@@ -2754,7 +2945,7 @@ fn main() {
                                                 sh = BAND_H;
                                             }
                                             let (cw, ch) = work(sw, sh);
-                                            reload_items(&mut items, &layout, cw, ch);
+                                            reload_items(&mut items, &layout, cw, ch, &mut page);
                                         }
                                     } else {
                                         if !lv.items.is_empty() {
@@ -2776,6 +2967,19 @@ fn main() {
                                 }
                             }
                             dirty = true;
+                        } else if band_mode
+                            && (sym == SDLK_PAGEDOWN || sym == SDLK_PAGEUP)
+                            && page_count(items.len(), true) > 1
+                        {
+                            let pc = page_count(items.len(), true);
+                            if sym == SDLK_PAGEDOWN {
+                                page = (page + 1) % pc;
+                            } else {
+                                page = (page + pc - 1) % pc;
+                            }
+                            selected = None;
+                            hovered = None;
+                            dirty = true;
                         } else if sym == SDLK_ESCAPE {
                             drag = None;
                             selected = None;
@@ -2793,9 +2997,14 @@ fn main() {
                             if let Some(i) = selected {
                                 if let Some(it) = items.get(i) {
                                     let key = it.key.clone();
-                                    run_action(Action::Remove(key), &mut children);
+                                    let action = if is_custom_key(&key) {
+                                        Action::DeleteCustom(key)
+                                    } else {
+                                        Action::Remove(key)
+                                    };
+                                    run_action(action, &mut children);
                                     let (cw, ch) = work(sw, sh);
-                                    reload_items(&mut items, &layout, cw, ch);
+                                    reload_items(&mut items, &layout, cw, ch, &mut page);
                                     selected = None;
                                     hovered = None;
                                     dirty = true;
@@ -2839,8 +3048,13 @@ fn main() {
                 }
                 if drag.is_none() {
                     last_mtimes = now;
+                    let old_len = items.len();
                     let (cw, ch) = work(sw, sh);
-                    reload_items(&mut items, &layout, cw, ch);
+                    reload_items(&mut items, &layout, cw, ch, &mut page);
+                    if band_mode && items.len() > old_len {
+                        let pc = page_count(items.len(), true);
+                        page = pc.saturating_sub(1);
+                    }
                     if let Some(sel) = selected {
                         if sel >= items.len() {
                             selected = None;
@@ -2903,6 +3117,8 @@ fn main() {
                     hovered,
                     drag.as_ref().map(|d| d.idx),
                     overlay.as_ref(),
+                    page,
+                    page_count(items.len(), band_mode),
                 );
             } else {
                 draw_all(

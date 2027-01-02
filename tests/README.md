@@ -14,12 +14,10 @@ bash tests/run-tests.sh
 Код возврата `0` — все проверки прошли, иначе `1`. Тесты работают во временных
 каталогах и не трогают `/run`, `/persist` и файлы репозитория.
 
-Всего 76 тестов. Отдельно запускаются проверки сборочных скриптов Rust и
-расширения kOSb:
+Всего 77 тестов. Отдельно запускаются проверки сборочных скриптов Rust:
 
 ```sh
 python rust/test_build_scripts.py
-python kosb/test_extension.py
 ```
 
 ## Что проверяется
@@ -81,14 +79,16 @@ python kosb/test_extension.py
   - `kos-anon status/help`, `kos-security status/help`,
     `kos-firewall status/help`, `kos-lock status/help`,
     `kos-pentest`/`kos-recon`/`kos-lab` `--help` (если файлы уже есть);
-- `test_kosb.py` — браузер kOSb (6 тестов):
-  - синхронность `kosb/extension` и `rootfs-gfx/etc/kosb/extension`
-    побайтово по всем файлам;
-  - валидность `manifest.json` (MV3, разрешения, rule_resources),
-    непустые корректные JSON `rules/ads.json`, `trackers.json`,
-    `https.json`, `referrer.json`;
-  - ключевые защиты в `fingerprint.js` и приватные флаги в `kOSb.ps1`
-    и `kos-browser`, отсутствие служебных маркеров;
+- `test_kosb.py` — браузер kOSb (7 тестов):
+  - отсутствие `kosb/extension` и `rootfs-gfx/etc/kosb/extension`, следов
+    `--load-extension` и `chrome-extension://` в лаунчерах, стартовой и README;
+  - синхронность `kosb/start.*`, `logo.png` и `rootfs-gfx/usr/share/kosb/`;
+  - `logo.png` — канонический RGBA-спрайт `kos-mug-128.png` (128×128, alpha);
+  - стартовая страница без inline-SVG, градиентов, теней и скруглений;
+  - приватные флаги в `kOSb.ps1` и `kos-browser`, локальный `file://` старт;
+  - политики `kosb.json` (локальная стартовая, HTTPS-only, сторонние cookie,
+    опасные разрешения, Privacy Sandbox);
+  - отсутствие служебных маркеров;
 - `test_kernel_m11.py` — milestone 11 ядра: упоминание в `kernel/README.md`,
   наличие `kernel/src/socket.rs` и демо-исходников `tcpclient.rs`,
   `tcpdemo.rs`, `udpdemo.rs`.
@@ -98,10 +98,7 @@ python kosb/test_extension.py
 - `rust/test_build_scripts.py` — сборочные скрипты `rust/build-*.py` без
   `rustc`: наличие исходников, `musl`-сортировка пакетов, распаковка архивов
   и пути готовых бинарников (`kos-desktop`, `kos-settings-pixel`,
-  `kos-cal-pixel`, `kos-files-gui`, `kos-installer-gui` и др.);
-- `kosb/test_extension.py` — 9 проверок расширения kOSb: манифест, правила
-  `rules/*.json`, синхронность копий, флаги лаунчера, приватность,
-  обработчики интерфейса и отсутствие внешних ресурсов на страницах.
+  `kos-cal-pixel`, `kos-files-gui`, `kos-installer-gui` и др.).
 
 `run-tests.sh` вызывает `tests/run_tests.py`: он находит все `unittest`-тесты
 и запускает каждый тест-метод отдельным процессом (до 8 параллельно), поэтому

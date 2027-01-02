@@ -18,6 +18,7 @@ usage() {
 
 Команды:
   status            текущая громкость и состояние mute (по умолчанию)
+  waybar            JSON для Waybar: {"text","tooltip","class"}
   up [N]            увеличить на N% (по умолчанию 5)
   down [N]          уменьшить на N% (по умолчанию 5)
   mute [on|off|toggle]  переключить/задать mute (по умолчанию toggle)
@@ -53,6 +54,10 @@ dec_num() {
 SINK="@DEFAULT_AUDIO_SINK@"
 DEFAULT_SINK="@DEFAULT_SINK@"
 
+I_VOL_UP=$(printf '\357\200\250')    # nf-fa-volume-up
+I_VOL_DOWN=$(printf '\357\200\247')  # nf-fa-volume-down
+I_VOL_OFF=$(printf '\357\200\246')   # nf-fa-volume-off
+
 detect_backend() {
     if command -v wpctl >/dev/null 2>&1 && wpctl get-volume "$SINK" >/dev/null 2>&1; then
         printf 'wpctl\n'; return 0
@@ -84,7 +89,7 @@ read_state() {
             ;;
         amixer)
             line=$(amixer -M get Master 2>/dev/null) || return 1
-            VOL=$(printf '%s\n' "$line" | awk '{ if (match($0, /\[[0-9]+%\]/)) { s=substr($0, RSTART+1, RLENGTH-2); print s; exit } }')
+            VOL=$(printf '%s\n' "$line" | awk '{ if (match($0, /\[[0-9]+%\]/)) { s=substr($0, RSTART+1, RLENGTH-3); print s; exit } }')
             [ -n "$VOL" ] || return 1
             case "$line" in *'[off]'*) MUTED=1 ;; *) MUTED=0 ;; esac
             ;;
@@ -138,11 +143,30 @@ show_volume() { # $1 percent, $2 muted, $3 prefix
     fi
 }
 
+waybar_json() {
+    _wb_backend=$(detect_backend 2>/dev/null) || {
+        printf '{"text":"%s","tooltip":"Звук недоступен","class":"unavailable"}\n' "$I_VOL_OFF"
+        return 0
+    }
+    if read_state "$_wb_backend"; then
+        if [ "$MUTED" -eq 1 ]; then
+            printf '{"text":"%s","tooltip":"Звук выключен · %s%%","class":"muted"}\n' "$I_VOL_OFF" "$VOL"
+        elif [ "$VOL" -le 30 ]; then
+            printf '{"text":"%s","tooltip":"Громкость: %s%%","class":"low"}\n' "$I_VOL_DOWN" "$VOL"
+        else
+            printf '{"text":"%s","tooltip":"Громкость: %s%%","class":"normal"}\n' "$I_VOL_UP" "$VOL"
+        fi
+    else
+        printf '{"text":"%s","tooltip":"Звук недоступен","class":"unavailable"}\n' "$I_VOL_OFF"
+    fi
+}
+
 REQ=status
 A=0
 if [ $# -ge 1 ]; then
     case "$1" in
         -h|--help|help) usage; exit 0 ;;
+        waybar|wb) waybar_json; exit 0 ;;
         status|info) REQ=status; A=${2:-} ;;
         up|raise|+) REQ=up; A=${2:-5} ;;
         down|lower|-) REQ=down; A=${2:-5} ;;

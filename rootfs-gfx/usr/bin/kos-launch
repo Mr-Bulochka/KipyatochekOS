@@ -2,29 +2,31 @@
 # ==============================================================================
 # kOS — запуск приложения из реестра /usr/share/kos/apps/<id>.desktop
 # ==============================================================================
-# Используется таскбаром и ярлыками рабочего стола. Приложение запускается
-# окном на текущем рабочем столе; поле Workspace в .desktop — только метаданные.
-# Для старого поведения (переход на Workspace) задайте KOS_LAUNCH_WORKSPACE=1
-# или вызовите kos-launch --workspace <app>.
+# Используется таскбаром и ярлыками рабочего стола. Все окна открываются на
+# единственном рабочем столе 1:home; поле Workspace в .desktop — только
+# метаданные. Пользовательские ярлыки (мастер kos-shortcut-wizard) лежат в
+# /persist/kos/shortcuts (без диска — /run/kos/shortcuts).
 # Пасхалки (Requires=solitaire|doom) запускаются, только когда включены.
 # ==============================================================================
 
 APPS_DIR="${KOS_APPS_DIR:-/usr/share/kos/apps}"
-use_workspace=0
-case "${KOS_LAUNCH_WORKSPACE:-}" in
-    1|true|yes|on|TRUE|YES|ON) use_workspace=1 ;;
-esac
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --workspace) use_workspace=1; shift ;;
-        --no-workspace) use_workspace=0; shift ;;
-        --) shift; break ;;
-        *) break ;;
-    esac
-done
-id="$1"
+RUN_DIR="${KOS_RUN_DIR:-/run/kos}"
+if [ -n "$KOS_SHORTCUTS_DIR" ]; then
+    USER_SHORTCUTS_DIR="$KOS_SHORTCUTS_DIR"
+elif [ -n "$KOS_SHORTCUTS_USER" ]; then
+    USER_SHORTCUTS_DIR="$(dirname "$KOS_SHORTCUTS_USER")/shortcuts"
+elif grep -q ' /persist ' /proc/mounts 2>/dev/null; then
+    USER_SHORTCUTS_DIR=/persist/kos/shortcuts
+else
+    USER_SHORTCUTS_DIR="$RUN_DIR/shortcuts"
+fi
+
+if [ "${1:-}" = "--" ]; then
+    shift
+fi
+id="${1:-}"
 if [ -z "$id" ]; then
-    echo "usage: kos-launch [--workspace] <app>" >&2
+    echo "usage: kos-launch <app>" >&2
     exit 2
 fi
 case "$id" in
@@ -35,6 +37,13 @@ case "$id" in
 esac
 
 f="$APPS_DIR/$id.desktop"
+custom=0
+if [ ! -f "$f" ]; then
+    f="$USER_SHORTCUTS_DIR/$id.desktop"
+    if [ -f "$f" ]; then
+        custom=1
+    fi
+fi
 if [ ! -f "$f" ]; then
     echo "kos-launch: приложение '$id' не найдено в $APPS_DIR" >&2
     exit 1
@@ -44,7 +53,6 @@ trim() { sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
 field() { sed -n "s/^$1=//p" "$f" | head -n 1 | tr -d '\r' | trim; }
 
 exec_cmd=$(field Exec)
-ws=$(field Workspace)
 hidden=$(field Hidden)
 req=$(field Requires)
 
@@ -87,26 +95,24 @@ else
     exit 127
 fi
 
-cmd_word=$(printf '%s' "$exec_cmd" | sed 's/[[:space:]].*//')
-case "$cmd_word" in
-    /*)
-        if [ ! -x "$cmd_word" ]; then
-            echo "kos-launch: команда не найдена: $cmd_word" >&2
-            exit 127
-        fi
-        ;;
-    *[!A-Za-z0-9_./-]*|'')
-        ;;
-    *)
-        if ! command -v "$cmd_word" >/dev/null 2>&1; then
-            echo "kos-launch: команда не найдена: $cmd_word" >&2
-            exit 127
-        fi
-        ;;
-esac
-
-if [ "$use_workspace" = "1" ] && [ -n "$ws" ] && command -v swaymsg >/dev/null 2>&1 && [ -n "$SWAYSOCK" ]; then
-    swaymsg -- workspace "$ws" >/dev/null 2>&1 || true
+if [ "$custom" = "0" ]; then
+    cmd_word=$(printf '%s' "$exec_cmd" | sed 's/[[:space:]].*//')
+    case "$cmd_word" in
+        /*)
+            if [ ! -x "$cmd_word" ]; then
+                echo "kos-launch: команда не найдена: $cmd_word" >&2
+                exit 127
+            fi
+            ;;
+        *[!A-Za-z0-9_./-]*|'')
+            ;;
+        *)
+            if ! command -v "$cmd_word" >/dev/null 2>&1; then
+                echo "kos-launch: команда не найдена: $cmd_word" >&2
+                exit 127
+            fi
+            ;;
+    esac
 fi
 
 setsid "$sh_bin" -c "$exec_cmd" >/dev/null 2>&1 &

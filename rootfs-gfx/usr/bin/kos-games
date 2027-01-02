@@ -3,8 +3,7 @@
 # kOS — меню игр (плавающее окно foot)
 # ==============================================================================
 # 1 — kOS Snake (SDL2), 2 — Nethack (терминал), q — закрыть.
-# Игра открывается на седьмом рабочем столе «7:games», а меню остаётся на
-# том столе, где его открыли.
+# Игры открываются плавающими окнами на единственном столе 1:home.
 # ==============================================================================
 
 export TERM=xterm-256color
@@ -101,13 +100,13 @@ while :; do
 
     key=$(/usr/bin/kos-readkey)
     case "$key" in
-        1) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-snake >"$snake_log" 2>&1 & ;;
-        2) swaymsg workspace "7:games" >/dev/null 2>&1; setsid foot -e nethack >/dev/null 2>&1 & ;;
-        3) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-mines >/dev/null 2>&1 & ;;
-        4) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-2048 >/dev/null 2>&1 & ;;
-        5) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-term -e /usr/bin/kos-sudoku >/dev/null 2>&1 & ;;
-        6) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-solitaire >/dev/null 2>&1 & ;;
-        7) swaymsg workspace "7:games" >/dev/null 2>&1; setsid /usr/bin/kos-doom >/dev/null 2>&1 & ;;
+        1) setsid /usr/bin/kos-snake >"$snake_log" 2>&1 & ;;
+        2) setsid foot -e nethack >/dev/null 2>&1 & ;;
+        3) setsid /usr/bin/kos-term -e /usr/bin/kos-mines >/dev/null 2>&1 & ;;
+        4) setsid /usr/bin/kos-term -e /usr/bin/kos-2048 >/dev/null 2>&1 & ;;
+        5) setsid /usr/bin/kos-term -e /usr/bin/kos-sudoku >/dev/null 2>&1 & ;;
+        6) setsid /usr/bin/kos-solitaire >/dev/null 2>&1 & ;;
+        7) setsid /usr/bin/kos-doom >/dev/null 2>&1 & ;;
         ""|q) exit 0 ;;
     esac
 done

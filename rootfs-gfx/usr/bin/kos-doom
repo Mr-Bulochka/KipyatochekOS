@@ -13,5 +13,5 @@ if [ ! -f "$WAD" ]; then
 fi
 
 # SDL_APP_NAME дублирует SDL_HINT_APP_NAME: Sway видит окно как app_id=doom
-# и разворачивает его на весь экран (см. for_window в /etc/kos/sway/config).
+# и держит его плавающим 70–80% экрана (for_window с fullscreen disable).
 SDL_APP_NAME=doom exec /usr/bin/doom -iwad "$WAD" "$@"

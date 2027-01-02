@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import tarfile
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -35,7 +36,7 @@ ROOTS = [
     "sway", "swaybar", "swaynag", "wbg", "swaybg", "foot", "chromium", "mesa-dri-gallium",
     "swaylock", "swayidle",       # экран блокировки kOS (kos-screenlock) и автоблокировка
     "waybar",                      # верхняя панель в стиле omarchy
-    "font-dejavu", "font-jetbrains-mono", "xkeyboard-config", "dbus", "grim", "wl-clipboard",
+    "font-dejavu", "font-jetbrains-mono", "xkeyboard-config", "dbus", "dbus-daemon-launch-helper", "grim", "wl-clipboard",
     "font-cascadia-code-nerd",     # Cascadia Code + Nerd-иконки + кириллица
     "font-terminus",               # консольный шрифт с кириллицей (TUI, загрузка)
     "seatd", "libinput", "udev",   # udev = eudev, нужен libinput/wlroots
@@ -55,6 +56,17 @@ ROOTS = [
     "iproute2", "net-tools", "iputils", "bind-tools",
     "netcat-openbsd", "socat", "curl", "wget", "rsync", "openssh",
     "tcpdump", "traceroute", "whois", "ethtool", "bridge-utils", "wireless-tools",
+    # NetworkManager + Wi-Fi: сам демон уже приходит через dracut-modules-network,
+    # но без плагина networkmanager-wifi он не умеет управлять беспроводными
+    # картами. wpa_supplicant — бэкенд Wi-Fi для NM, wireless-regdb — регионы.
+    "networkmanager-wifi", "wpa_supplicant", "wireless-regdb",
+    # Прошивки Wi-Fi для реальных карт (полный linux-firmware ~800 МБ, поэтому
+    # берём только беспроводные семейства; amdgpu уже входит через mesa).
+    "linux-firmware-intel", "linux-firmware-mediatek",
+    "linux-firmware-ath10k", "linux-firmware-ath11k", "linux-firmware-ath12k",
+    "linux-firmware-rtw88", "linux-firmware-rtw89", "linux-firmware-rtlwifi",
+    "linux-firmware-brcm", "linux-firmware-mwlwifi", "linux-firmware-libertas",
+    "linux-firmware-rtl_nic",
 
     # --- Диски, файловые системы и права ---
     # В Alpine v3.24 util-linux разбит на подпакеты, а util-linux — пустая мета.
@@ -129,20 +141,27 @@ def fetch(url, dest, size=None):
     if os.path.exists(dest) and os.path.getsize(dest) > 0:
         if size is None or os.path.getsize(dest) == size:
             return dest
-    req = urllib.request.Request(url, headers={"User-Agent": "kOS-build/1.0"})
     tmp = dest + ".part"
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-    got = os.path.getsize(tmp)
-    if size is not None and got != size:
-        os.unlink(tmp)
-        raise IOError("size mismatch for %s: expected %d, got %d" % (url, size, got))
-    os.replace(tmp, dest)
-    return dest
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "kOS-build/1.0"})
+            with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            got = os.path.getsize(tmp)
+            if size is not None and got != size:
+                os.unlink(tmp)
+                raise IOError("size mismatch for %s: expected %d, got %d" % (url, size, got))
+            os.replace(tmp, dest)
+            return dest
+        except Exception as e:
+            last = e
+            time.sleep(2)
+    raise last
 
 
 def load_index(repo):

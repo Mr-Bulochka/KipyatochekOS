@@ -1,8 +1,9 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — kOSb (kipyatochekOS browser) внутри системы
+# kOS — kOSb (браузер kOS на базе Chromium) внутри системы
 # ==============================================================================
-# Chromium + брендинг + стартовая страница + расширение kOSb Shield & Keyboard.
+# Chromium + брендинг + локальная стартовая страница kOSb.
+# Приватность — штатными флагами Chromium и политиками.
 # Флаги выбраны под live-систему: root, Wayland, программный рендер в QEMU.
 #
 # Профиль:
@@ -47,17 +48,13 @@
 # Настройки DoH берутся по порядку:
 #   1) параметры командной строки --doh-mode/--doh-provider/--doh-template;
 #   2) /etc/kosb/doh.conf (строки mode=, provider=, template=);
-#   3) настройки расширения kOSb (chrome.storage.local в профиле, best-effort);
-#   4) значения по умолчанию: secure + Cloudflare.
+#   3) значения по умолчанию: secure + Cloudflare.
 # Если в QEMU нет доступа к 1.1.1.1 или DoH заблокирован провайдером,
 # поставьте mode=automatic или mode=off в /etc/kosb/doh.conf.
 # ==============================================================================
 
-# Стартовая страница открывается расширением при запуске браузера
-# (background.js: kosbOpenStartOnLaunch). Прямой переход
-# chrome-extension://<id>/start.html из командной строки Chromium блокирует
-# с ERR_BLOCKED_BY_CLIENT, поэтому по умолчанию открываем chrome://newtab —
-# его расширение подменяет на kOSb стартовую страницу.
+# Локальная стартовая страница kOSb (file:///usr/share/kosb/start.html)
+# открывается при запуске и как домашняя страница.
 umask 077
 
 LOG_FILE=""
@@ -97,7 +94,7 @@ log "=== kos-browser start: args: $* ==="
 
 usage() {
     cat <<'EOF'
-kOSb — kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
+kOSb — браузер kOS на базе Chromium
 
 Использование:
   kos-browser [опции] [URL|файл]
@@ -105,7 +102,7 @@ kOSb — kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
 Аргументы:
   URL                  http://, https://, file:// (или локальный файл:
                        HTML, PDF, картинка — будет открыт как file://)
-  Без аргументов       открывает стартовую страницу kOSb (новая вкладка)
+  Без аргументов       открывает локальную стартовую страницу kOSb
 
 Опции:
   -h, --help           показать эту справку
@@ -127,13 +124,7 @@ EOF
 }
 
 version() {
-    _ver=""
-    if [ -f /etc/kosb/extension/manifest.json ]; then
-        _ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-            /etc/kosb/extension/manifest.json 2>/dev/null | head -n 1)
-    fi
-    [ -n "$_ver" ] || _ver="3.1"
-    echo "kOSb $_ver (kipyatochekOS Browser, Chromium)"
+    echo "kOSb 0.4.0-alpha (браузер kOS на базе Chromium)"
 }
 
 # Проверяем цель: http/https/file:// либо существующий локальный файл.
@@ -450,26 +441,6 @@ DOH_PROVIDER="cloudflare"
 DOH_TEMPLATE=""
 DOH_BOOTSTRAP=""
 DOH_CONF="/etc/kosb/doh.conf"
-STORAGE_LOG="$PROFILE_DIR/Default/Local Extension Settings/elleenocadebamblnnbjpkknaabhpfee/000003.log"
-
-# Достаём значение ключа из JSON в логе chrome.storage.local (best-effort).
-extract_json_value() {
-    key="$1"
-    file="$2"
-    tr -cd '\11\12\15\40-\176' < "$file" 2>/dev/null \
-        | grep -o "\"$key\":\"[^\"]*\"" 2>/dev/null \
-        | tail -n 1 \
-        | sed 's/^[^:]*:"//; s/"$//'
-}
-
-if [ -f "$STORAGE_LOG" ]; then
-    VALUE=$(extract_json_value dohMode "$STORAGE_LOG")
-    [ -n "$VALUE" ] && DOH_MODE="$VALUE"
-    VALUE=$(extract_json_value dohProvider "$STORAGE_LOG")
-    [ -n "$VALUE" ] && DOH_PROVIDER="$VALUE"
-    VALUE=$(extract_json_value dohTemplate "$STORAGE_LOG")
-    [ -n "$VALUE" ] && DOH_TEMPLATE="$VALUE"
-fi
 
 if [ -f "$DOH_CONF" ]; then
     while IFS='=' read -r KEY VALUE; do
@@ -539,26 +510,30 @@ fi
 
 log "chromium=$CHROMIUM_BIN profile=$PROFILE_DIR ($PROFILE_NOTE) downloads=$DOWNLOAD_DIR wayland=${WAYLAND_DISPLAY:-<none>} runtime=${XDG_RUNTIME_DIR:-<none>} display=${DISPLAY:-<none>}"
 
+START_URL="file:///usr/share/kosb/start.html"
+if [ ! -f /usr/share/kosb/start.html ]; then
+    START_URL="chrome://newtab"
+fi
+
 URL="$CLI_URL"
 if [ -z "$URL" ] && [ -z "$APP_URL" ]; then
-    URL="chrome://newtab"
+    URL="$START_URL"
 fi
 
 window_present() {
     command -v swaymsg >/dev/null 2>&1 || return 1
-    swaymsg -t get_tree 2>/dev/null | grep -Eq '"app_id"[[:space:]]*:[[:space:]]*"chromium'
+    swaymsg -t get_tree -r 2>/dev/null | grep -Eq '"app_id"[[:space:]]*:[[:space:]]*"chromium'
 }
 
 focus_browser() {
     command -v swaymsg >/dev/null 2>&1 || return 0
-    swaymsg '[app_id="chromium"] move container to workspace current' >/dev/null 2>&1 || true
     swaymsg '[app_id="chromium"] focus' >/dev/null 2>&1 || true
     swaymsg '[class="chromium"] focus' >/dev/null 2>&1 || true
     return 0
 }
 
-# variant: full — все приватные флаги и расширение; minimal — только
-# необходимое для окна; x11 — если в окружении есть X-сервер.
+# variant: full — все приватные флаги; minimal — только необходимое для окна;
+# x11 — если в окружении есть X-сервер.
 launch_variant() {
     _variant="$1"
     set -- \
@@ -572,14 +547,13 @@ launch_variant() {
         --disable-gpu \
         --test-type \
         --force-dark-mode \
-        --lang=ru
+        --lang=ru \
+        --homepage="$START_URL"
 
     case "$_variant" in
         full)
             set -- "$@" \
                 --ozone-platform=wayland \
-                --load-extension=/etc/kosb/extension \
-                --start-maximized \
                 --disable-background-mode \
                 --no-service-autorun \
                 --disable-sync \

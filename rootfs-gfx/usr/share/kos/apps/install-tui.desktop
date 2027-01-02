@@ -7,5 +7,5 @@ Icon=install
 Category=Система
 Category[ru]=Система
 Category[en]=System
-Workspace=6:sys
+Workspace=1:home
 Hidden=true

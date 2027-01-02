@@ -1,5 +1,5 @@
 # ==============================================================================
-# kOSb — лаунчер браузера kOSb (kipyatochekOS Browser) на базе Chromium
+# kOSb — лаунчер браузера kOSb (браузер kOS на базе Chromium) для Windows
 # ==============================================================================
 # Запуск без прав администратора. Портативный Chromium должен лежать в
 # kosb\runtime\chrome-win\chrome.exe (в репозиторий он не входит).
@@ -15,8 +15,7 @@
 # Настройки DoH берутся по порядку:
 #   1) параметры командной строки;
 #   2) kosb\doh.conf (строки mode=, provider=, template=);
-#   3) настройки расширения kOSb (chrome.storage.local в профиле);
-#   4) значения по умолчанию: secure + Cloudflare.
+#   3) значения по умолчанию: secure + Cloudflare.
 #
 # Примеры:
 #   powershell -ExecutionPolicy Bypass -File .\kOSb.ps1
@@ -38,66 +37,15 @@ param(
 $root     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $chrome   = Join-Path $root 'runtime\chrome-win\chrome.exe'
 $profile  = Join-Path $root 'profile'
-$ext      = Join-Path $root 'extension'
-# Постоянный ID расширения задан полем "key" в extension/manifest.json.
-# Стартовая страница открывается как страница расширения, чтобы ей были
-# доступны настройки (chrome.storage) и закладки (chrome.bookmarks).
-$extId    = 'elleenocadebamblnnbjpkknaabhpfee'
-$startUrl = "chrome-extension://$extId/start.html"
+# Локальная стартовая страница kOSb открывается как обычный file:// URL.
+$startFile = Join-Path $root 'start.html'
+$startUrl  = ([System.Uri]$startFile).AbsoluteUri
 
 if ([string]::IsNullOrWhiteSpace($Url)) { $Url = $startUrl }
 
 # ------------------------------------------------------------------------------
-# DoH: читаем настройки расширения из профиля (best-effort) и kosb\doh.conf.
+# DoH: читаем kosb\doh.conf (параметры командной строки — выше приоритетом).
 # ------------------------------------------------------------------------------
-function Read-KosbSettingsFromProfile {
-    param([string]$ProfileDir, [string]$ExtensionId)
-    $dir = Join-Path $ProfileDir "Default\Local Extension Settings\$ExtensionId"
-    if (-not (Test-Path $dir)) { return $null }
-    $files = Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.ldb' } |
-        Sort-Object LastWriteTime -Descending
-    foreach ($file in $files) {
-        try {
-            $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
-            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
-            $searchFrom = $text.Length
-            while ($true) {
-                $keyIndex = $text.LastIndexOf('kosb:settings', $searchFrom)
-                if ($keyIndex -lt 0) { break }
-                $start = $text.IndexOf('{', $keyIndex)
-                if ($start -ge 0) {
-                    $depth = 0
-                    $inString = $false
-                    $escape = $false
-                    $end = -1
-                    for ($i = $start; $i -lt $text.Length; $i++) {
-                        $ch = $text[$i]
-                        if ($inString) {
-                            if ($escape) { $escape = $false }
-                            elseif ($ch -eq '\') { $escape = $true }
-                            elseif ($ch -eq '"') { $inString = $false }
-                        } else {
-                            if ($ch -eq '"') { $inString = $true }
-                            elseif ($ch -eq '{') { $depth++ }
-                            elseif ($ch -eq '}') {
-                                $depth--
-                                if ($depth -eq 0) { $end = $i; break }
-                            }
-                        }
-                    }
-                    if ($end -gt $start) {
-                        $json = $text.Substring($start, $end - $start + 1)
-                        try { return ($json | ConvertFrom-Json) } catch {}
-                    }
-                }
-                $searchFrom = $keyIndex - 1
-            }
-        } catch {}
-    }
-    return $null
-}
-
 function Read-KosbDohConf {
     param([string]$Path)
     $result = @{}
@@ -138,13 +86,6 @@ $dohProviders = @{
 $resolvedMode = 'secure'
 $resolvedProvider = 'cloudflare'
 $resolvedTemplate = ''
-
-$profileSettings = Read-KosbSettingsFromProfile -ProfileDir $profile -ExtensionId $extId
-if ($profileSettings) {
-    if ($profileSettings.dohMode) { $resolvedMode = [string]$profileSettings.dohMode }
-    if ($profileSettings.dohProvider) { $resolvedProvider = [string]$profileSettings.dohProvider }
-    if ($profileSettings.dohTemplate) { $resolvedTemplate = [string]$profileSettings.dohTemplate }
-}
 
 $dohConf = Read-KosbDohConf -Path (Join-Path $root 'doh.conf')
 if ($dohConf.ContainsKey('mode')) { $resolvedMode = $dohConf['mode'] }
@@ -196,17 +137,16 @@ $argsList = @(
     # --- Выключаем лишние фоновые функции и рекламные API Chromium ---
     "--disable-features=NetworkPrediction,PreconnectToSearch,PreconnectToAnyOrigin,Prerender2,SpeculationRulesPrefetch,SpeculationRulesPrerender,Translate,TranslateUI,LanguageDetection,OptimizationHints,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,PrivacySandboxSettings4,PrivacySandboxAdsAPIs,TopicsAPI,InterestGroupStorage,AttributionReporting,Fledge,BrowsingTopics,AutofillServerCommunication",
 
-    # --- Оформление и расширение kOSb ---
+    # --- Оформление и стартовая страница kOSb ---
     "--force-dark-mode",
     "--autoplay-policy=document-user-activation-required", # без автозапуска видео/звука
-    "--load-extension=`"$ext`"",
     "--homepage=`"$startUrl`"",
     "--window-size=1440,900"
 )
 
 # --- DNS через HTTPS (DoH), без падения на обычный DNS ---
-# Режим и сервер берутся из настроек расширения kOSb (раздел «Приватность»),
-# kosb\doh.conf или параметров -DohMode/-DohProvider/-DohTemplate.
+# Режим и сервер берутся из kosb\doh.conf или параметров
+# -DohMode/-DohProvider/-DohTemplate.
 if ($resolvedMode -ne 'off' -and -not [string]::IsNullOrWhiteSpace($dohTemplateUrl)) {
     $argsList += "--dns-over-https-mode=$resolvedMode"
     $argsList += "--dns-over-https-templates=$dohTemplateUrl"

@@ -1,0 +1,114 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — запуск/переключение пиксельного меню верхней панели (kos-panel-pixel).
+# ==============================================================================
+# Использование:
+#   kos-panel-launch power|net|lang|volume
+#
+# Повторный вызов для того же режима закрывает открытое меню (toggle).
+# Окно открывается плавающим (floating), фиксированного размера:
+#   power  — по центру экрана;
+#   net, lang, volume — справа под верхней панелью.
+# Позиция считается по размеру текущего выхода Sway (jq), запасной — 1280x800.
+# ==============================================================================
+
+mode="${1:-}"
+# h — высота содержимого окна (как его рисует kos-panel-pixel). Sway добавляет
+# сверху заголовок окна (23 px), поэтому в resize set уходит h + DECO.
+DECO=23
+case "$mode" in
+    power)  app=kos-power-pixel;  w=380; h=460; pos=center ;;
+    net)    app=kos-net-pixel;    w=500; h=620; pos=topright ;;
+    lang)   app=kos-lang-pixel;   w=400; h=440; pos=topright ;;
+    volume) app=kos-volume-pixel; w=380; h=360; pos=topright ;;
+    -h|--help|help)
+        echo "kos-panel-launch — открыть меню kOS: power|net|lang|volume"
+        exit 0
+        ;;
+    *)
+        echo "kos-panel-launch: неизвестный режим '$mode' (power|net|lang|volume)" >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -x /usr/bin/kos-panel-pixel ]; then
+    echo "kos-panel-launch: не найден /usr/bin/kos-panel-pixel" >&2
+    exit 1
+fi
+
+# Повторный клик по тому же модулю закрывает уже открытое меню.
+if command -v swaymsg >/dev/null 2>&1 && swaymsg -t get_tree 2>/dev/null | grep -q "\"app_id\": \"$app\""; then
+    swaymsg "[app_id=\"$app\"] kill" >/dev/null 2>&1
+    pkill -x kos-panel-pixel 2>/dev/null
+    exit 0
+fi
+
+# Процесс без окна (завис на старте) или другое открытое меню — гасим.
+pkill -x kos-panel-pixel 2>/dev/null
+sleep 0.05
+
+setsid /usr/bin/kos-panel-pixel "$mode" >/dev/null 2>&1 &
+
+i=0
+while [ "$i" -lt 30 ]; do
+    if swaymsg -t get_tree 2>/dev/null | grep -q "\"app_id\": \"$app\""; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+
+sw=1280
+sh=800
+if command -v swaymsg >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    _out=$(swaymsg -t get_outputs -r 2>/dev/null | jq -r '([.[] | select(.focused == true)][0] // .[0]) | "\(.rect.width) \(.rect.height)"' 2>/dev/null | head -n 1)
+    _ow=${_out%% *}
+    _oh=${_out#* }
+    case "$_ow" in ''|*[!0-9]*) ;; *) sw=$_ow ;; esac
+    case "$_oh" in ''|*[!0-9]*) ;; *) sh=$_oh ;; esac
+fi
+oh=$((h + DECO))
+if [ "$pos" = "center" ]; then
+    x=$(( (sw - w) / 2 ))
+    y=$(( (sh - oh) / 2 ))
+else
+    x=$(( sw - w - 12 ))
+    y=40
+fi
+[ "$x" -lt 0 ] && x=0
+[ "$y" -lt 0 ] && y=0
+
+# kos-window (демон рабочего стола) при первом появлении сам ставит новое
+# окно kos-* размером ~75%x70% и до ~0.75 с докручивает геометрию. Даём ему
+# завершить авторазмещение, чтобы наш размер и позиция не были перебиты.
+sleep 0.55
+# floating enable меняет контейнер окна, поэтому размер/позицию задаём
+# после того, как Sway применил floating (повторяем до совпадения рамки).
+swaymsg "[app_id=\"^$app$\"] floating enable" >/dev/null 2>&1
+if command -v jq >/dev/null 2>&1; then
+    i=0
+    while [ "$i" -lt 20 ]; do
+        swaymsg "[app_id=\"^$app$\"] resize set $w $oh; [app_id=\"^$app$\"] move absolute position $x $y; [app_id=\"^$app$\"] focus" >/dev/null 2>&1
+        sleep 0.1
+        _st=$(swaymsg -t get_tree -r 2>/dev/null | jq -r --arg a "$app" '.. | objects | select(.app_id? == $a) | "\(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height) \(.floating // "")"' 2>/dev/null | head -n 1)
+        _rx=${_st%% *}
+        _rest=${_st#* }
+        _ry=${_rest%% *}
+        _rest=${_rest#* }
+        _rw=${_rest%% *}
+        _rest=${_rest#* }
+        _rh=${_rest%% *}
+        _fl=${_rest#* }
+        case "$_fl" in *on*) ;; *) i=$((i + 1)); continue ;; esac
+        if [ "$_rx" = "$x" ] && [ "$_ry" = "$((y + DECO))" ] && [ "$_rw" = "$w" ] && [ "$_rh" = "$h" ]; then
+            break
+        fi
+        i=$((i + 1))
+    done
+else
+    sleep 0.3
+    swaymsg "[app_id=\"^$app$\"] resize set $w $oh; [app_id=\"^$app$\"] move absolute position $x $y; [app_id=\"^$app$\"] focus" >/dev/null 2>&1
+    sleep 0.1
+    swaymsg "[app_id=\"^$app$\"] resize set $w $oh; [app_id=\"^$app$\"] move absolute position $x $y; [app_id=\"^$app$\"] focus" >/dev/null 2>&1
+fi
+exit 0

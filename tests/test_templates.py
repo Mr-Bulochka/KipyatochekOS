@@ -18,7 +18,7 @@ HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
 USR_BIN_RE = re.compile(r"/usr/bin/[A-Za-z0-9._-]+")
 
 TOP_MODULES_LEFT = ["custom/logo", "custom/termbox"]
-TOP_MODULES_RIGHT = ["custom/ip", "custom/volume", "custom/clock", "custom/power"]
+TOP_MODULES_RIGHT = ["custom/lang", "custom/ip", "custom/volume", "custom/clock", "custom/power"]
 DOCK_MODULES = [
     "custom/dock-term",
     "custom/dock-files",
@@ -182,7 +182,7 @@ class TestWaybarTemplates(unittest.TestCase):
         card = bottom["custom/card"]
         self.assertIn("kOS", card["format"])
         self.assertIn("@T_CARD@", card["format"])
-        self.assertEqual(card["on-click"], 'swaymsg workspace "1:home"')
+        self.assertEqual(card["on-click"], "kos-sidebar home")
         self.assertEqual(load_waybar_translations().get("card"), "Всё ещё кипяток.")
 
         sidebar = load_json(common.TEMPLATES_DIR / "sidebar.json")
@@ -239,6 +239,7 @@ class TestWaybarTemplates(unittest.TestCase):
             "style.css": (
                 "#custom-logo",
                 "#custom-termbox",
+                "#custom-lang",
                 "#custom-ip",
                 "#custom-volume",
                 "#custom-clock",
@@ -315,18 +316,25 @@ class TestWaybarTemplates(unittest.TestCase):
     def test_waybar_template_commands_reference_existing_binaries(self) -> None:
         expected = {
             "kos-browser",
+            "kos-cal-toggle",
             "kos-clock",
             "kos-doom",
             "kos-doom-side",
             "kos-festive",
             "kos-files-gui",
             "kos-ip",
+            "kos-lang-menu",
+            "kos-lang-status",
+            "kos-layout-toggle",
+            "kos-net",
             "kos-power",
             "kos-salute",
             "kos-settings",
             "kos-side-solitaire",
             "kos-solitaire",
             "kos-term",
+            "kos-volume",
+            "kos-volume-menu",
         }
         referenced: set[str] = set()
         for name in ("config", "bottom.json", "sidebar.json"):

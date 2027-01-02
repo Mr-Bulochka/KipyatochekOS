@@ -45,11 +45,11 @@
   "custom/dock-power": {
     "format": "",
     "tooltip": "@T_POWER@",
-    "on-click": "foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power"
+    "on-click": "/usr/bin/kos-power"
   },
   "custom/card": {
     "format": "<span foreground='@ACCENT@'></span>  <span foreground='@TEXT@'>kOS</span>\n<span foreground='@MUTED@'>@T_CARD@</span>",
     "tooltip": false,
-    "on-click": "swaymsg workspace \"1:home\""
+    "on-click": "kos-sidebar home"
   }
 }

@@ -315,7 +315,9 @@ def make_lock():
 # --- 6. салют: 12 PNG-кадров 740x550 + sixel --------------------------------
 def make_salute():
     W, H = 740, 550
-    bg = (16, 10, 7, 255)
+    # Спрайт-оверлей: фон прозрачный (alpha=0), окно салюта само заливает
+    # фон цветом (16, 10, 7) в kos-newyear-art; на сайте/в брендбуке кадр
+    # кладётся на любую подложку без тёмного прямоугольника.
     bursts = [
         (110, 155, 76, P['y'], 16, 0),
         (630, 155, 76, P['y'], 16, 0),
@@ -326,9 +328,8 @@ def make_salute():
     ]
     N = 12
     for t in range(N):
-        im = Image.new('RGBA', (W, H), bg)
+        im = Image.new('RGBA', (W, H), (0, 0, 0, 0))
         d = ImageDraw.Draw(im)
-        d.rectangle([0, 0, W, 28], fill=(30, 19, 11, 255))
         for i, c in enumerate([P['r'], P['y'], P['g']]):
             d.ellipse([12 + i * 16, 9, 20 + i * 16, 17], fill=c)
         d.text((74, 14), 'kOS — салют', font=font(16), fill=P['O'], anchor='lm')

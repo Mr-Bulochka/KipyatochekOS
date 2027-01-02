@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = [
     "build-cal.py",
     "build-menu.py",
+    "build-panel.py",
     "build-desktop.py",
     "build-settings.py",
     "build-snake.py",
@@ -110,6 +111,7 @@ class BuildScriptsTest(unittest.TestCase):
         expected = {
             "build-cal.py": "kos-cal-pixel",
             "build-menu.py": "kos-menu-pixel",
+            "build-panel.py": "kos-panel-pixel",
             "build-desktop.py": "kos-desktop",
             "build-settings.py": "kos-settings-pixel",
             "build-snake.py": "kos-snake",

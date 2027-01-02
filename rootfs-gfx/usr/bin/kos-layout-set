@@ -1,0 +1,119 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — выбор раскладки клавиатуры по индексу, коду или направлению.
+# ==============================================================================
+# Использование:
+#   kos-layout-set 0|1|...     индекс раскладки из layout.conf (0 — первая)
+#   kos-layout-set us|ru|...   код раскладки (или подпись EN/RU)
+#   kos-layout-set next|prev   следующая / предыдущая
+#
+# Меняет раскладку во всех клавиатурах Sway (xkb_switch_layout), обновляет
+# state-файл /run/kos/layout и шлёт Waybar сигнал (как kos-layout-toggle).
+# Используется меню языка kos-panel-pixel lang.
+# ==============================================================================
+
+_kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_kos_layout_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_kos_layout_lib" ]; then
+    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _kos_layout_lib=/usr/bin/kos-layout-lib
+    fi
+fi
+if [ -z "$_kos_layout_lib" ] || [ ! -r "$_kos_layout_lib" ]; then
+    echo "kos-layout-set: не найден kos-layout-lib" >&2
+    exit 1
+fi
+. "$_kos_layout_lib"
+kl_load_conf
+
+usage() {
+    echo "kos-layout-set — выбрать раскладку клавиатуры (Sway)"
+    echo "  kos-layout-set <индекс 0..N-1 | код us/ru | next | prev>"
+}
+
+arg="${1:-}"
+case "$arg" in
+    -h|--help|help) usage; exit 0 ;;
+    '') usage >&2; exit 2 ;;
+esac
+
+if ! kl_swaymsg_bin >/dev/null 2>&1; then
+    kl_log "kos-layout-set: swaymsg не найден"
+    echo "kos-layout-set: swaymsg не найден" >&2
+    exit 1
+fi
+_q=$(kl_query_sway) || {
+    kl_log "kos-layout-set: Sway недоступен (swaymsg -t get_inputs)"
+    echo "kos-layout-set: Sway недоступен" >&2
+    exit 1
+}
+_idx=${_q%%|*}
+_rest=${_q#*|}
+_cnt=${_rest%%|*}
+_name=${_rest#*|}
+case "$_idx" in ''|*[!0-9]*) _idx=0 ;; esac
+case "$_cnt" in ''|*[!0-9]*|0) _cnt=1 ;; esac
+
+resolve_target() { # $1 arg -> печатает индекс
+    _a=$1
+    case "$_a" in
+        next) printf '%s' "$(( (_idx + 1) % _cnt ))"; return 0 ;;
+        prev) printf '%s' "$(( (_idx + _cnt - 1) % _cnt ))"; return 0 ;;
+    esac
+    case "$_a" in
+        *[!0-9]*)
+            # код раскладки (us/ru) или подпись (EN/RU)
+            _i=0
+            while [ "$_i" -lt "$_cnt" ]; do
+                _code=$(kl_csv_get "$KL_LAYOUTS" "$((_i + 1))" 2>/dev/null)
+                _lbl=$(kl_label_for_index "$_i" 2>/dev/null)
+                _low=$(printf '%s' "$_a" | tr 'A-Z' 'a-z')
+                if [ "$_low" = "$_code" ] || [ "$_a" = "$_lbl" ]; then
+                    printf '%s' "$_i"
+                    return 0
+                fi
+                _i=$((_i + 1))
+            done
+            return 1
+            ;;
+        *)
+            [ "$_a" -ge 0 ] && [ "$_a" -lt "$_cnt" ] || return 1
+            printf '%s' "$_a"
+            return 0
+            ;;
+    esac
+}
+
+_target=$(resolve_target "$arg") || {
+    echo "kos-layout-set: неизвестная раскладка '$arg' (доступно: 0..$((_cnt - 1)), $KL_LAYOUTS, next, prev)" >&2
+    exit 2
+}
+
+_cur_idx() {
+    _cq=$(kl_query_sway 2>/dev/null) || { printf ''; return 1; }
+    printf '%s' "${_cq%%|*}"
+}
+
+if [ "$(_cur_idx)" != "$_target" ]; then
+    kl_sway_cmd input type:keyboard xkb_switch_layout "$_target" >/dev/null 2>&1 || true
+    # Sway иногда игнорирует явный индекс — докручиваем через next.
+    _try=0
+    while [ "$(_cur_idx)" != "$_target" ] && [ "$_try" -lt "$_cnt" ]; do
+        kl_sway_cmd input type:keyboard xkb_switch_layout next >/dev/null 2>&1 || true
+        _try=$((_try + 1))
+    done
+fi
+
+_now=$(_cur_idx)
+if [ -n "$_now" ] && [ "$_now" != "$_target" ]; then
+    kl_log "kos-layout-set: раскладка не сменилась (нужно $_target, стало $_now)"
+    echo "kos-layout-set: не удалось выбрать раскладку $_target" >&2
+    exit 1
+fi
+
+_lbl=$(kl_sync_state 2>/dev/null) || _lbl=""
+kl_poke_waybar
+[ -n "$_lbl" ] && printf '%s\n' "$_lbl"
+exit 0

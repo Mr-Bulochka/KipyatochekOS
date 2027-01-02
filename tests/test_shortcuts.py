@@ -181,7 +181,7 @@ class TestShortcutsRender(unittest.TestCase):
 
         card = data["custom/card"]
         self.assertIs(card["tooltip"], False)
-        self.assertEqual(card["on-click"], "swaymsg -- workspace 1:home")
+        self.assertEqual(card["on-click"], "kos-sidebar home")
         self.assertIn("<span foreground='#f1e8dd'>kOS</span>", card["format"])
         self.assertIn("<span foreground='#a6927e'>Всё ещё кипяток.</span>", card["format"])
 
@@ -732,6 +732,236 @@ class TestShortcutsConfig(unittest.TestCase):
         self.assertEqual(rows["menu"][1:], ["Меню", "cup", "1", "0"])
         self.assertEqual(rows["files"][1:], ["Файлы", "files", "0", "1"])
         self.assertEqual(rows["term"][1:], ["Терминал", "term", "0", "0"])
+
+
+class TestShortcutsCustom(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kos-tests-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.ctx = ShortcutsEnv(self.tmp)
+        self.user_dir = self.ctx.run_dir / "shortcuts"
+
+    def create_ok(self, ctx: ShortcutsEnv, *args: str, env: dict[str, str] | None = None) -> tuple[str, object]:
+        res = ctx.run("create", *args, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("(app:", res.stdout)
+        app_id = res.stdout.strip().rsplit("(app:", 1)[1].rstrip(")")
+        self.assertTrue(app_id.startswith("custom-"), res.stdout)
+        self.assertNotEqual(app_id, "settings", res.stdout)
+        return app_id, res
+
+    def read_desktop(self, ctx: ShortcutsEnv, app_id: str, user_dir: Path | None = None) -> dict[str, str]:
+        directory = user_dir if user_dir is not None else ctx.run_dir / "shortcuts"
+        path = directory / f"{app_id}.desktop"
+        self.assertTrue(path.is_file(), f"нет файла ярлыка {path}")
+        fields: dict[str, str] = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                fields[key] = value
+        return fields
+
+    def test_create_command_reports_real_id_and_saves_desktop(self) -> None:
+        res = self.ctx.run("create", "command", "/usr/bin/kos-term -e top", "Мой top")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Создан ярлык: Мой top (app:", res.stdout)
+        self.assertNotIn("app:settings", res.stdout)
+        app_id = res.stdout.strip().rsplit("(app:", 1)[1].rstrip(")")
+        self.assertTrue(app_id.startswith("custom-"), res.stdout)
+
+        fields = self.read_desktop(self.ctx, app_id)
+        self.assertEqual(fields["Type"], "Application")
+        self.assertEqual(fields["Name"], "Мой top")
+        self.assertEqual(fields["Name[ru]"], "Мой top")
+        self.assertEqual(fields["Name[en]"], "Мой top")
+        self.assertEqual(fields["Exec"], "/usr/bin/kos-term -e top")
+        self.assertEqual(fields["Icon"], "term")
+        self.assertEqual(fields["X-KOS-Custom"], "true")
+        self.assertEqual(fields["X-KOS-Kind"], "command")
+
+        self.assertEqual(
+            self.ctx.conf_values(),
+            {
+                "taskbar": common.DEFAULT_TASKBAR,
+                "desktop": common.DEFAULT_DESKTOP + f",app:{app_id}",
+            },
+        )
+        self.assertIn(f"{app_id}|Мой top|term|0|1", self.ctx.run("list").stdout.splitlines())
+        self.assertEqual(self.ctx.run("name", f"app:{app_id}").stdout.strip(), "Мой top")
+        self.assertEqual(self.ctx.run("icon", f"app:{app_id}").stdout.strip(), "term")
+        self.assertEqual(self.ctx.run("is-custom", f"app:{app_id}").stdout.strip(), "1")
+
+        app_id2, _ = self.create_ok(self.ctx, "command", "/usr/bin/kos-term -e htop")
+        self.assertNotEqual(app_id, app_id2)
+        self.assertEqual(self.ctx.run("name", f"app:{app_id2}").stdout.strip(), "kos-term")
+        self.assertIn(f"app:{app_id}", self.ctx.conf_values()["desktop"])
+        self.assertIn(f"app:{app_id2}", self.ctx.conf_values()["desktop"])
+
+    def test_create_app_folder_and_file_shortcuts(self) -> None:
+        fixture_tmp = self.tmp / "fixture"
+        fixture_tmp.mkdir()
+        apps = make_fixture_apps(fixture_tmp)
+        ctx = ShortcutsEnv(fixture_tmp, apps_dir=apps)
+        docs = fixture_tmp / "Docs Folder"
+        docs.mkdir()
+        note = fixture_tmp / "note.txt"
+        write_bytes(note, "note")
+
+        app_id, res = self.create_ok(ctx, "app", "alpha", "Альфа")
+        self.assertIn("Создан ярлык: Альфа", res.stdout)
+        fields = self.read_desktop(ctx, app_id)
+        self.assertEqual(fields["Exec"], "/usr/bin/alpha")
+        self.assertEqual(fields["Icon"], "term")
+        self.assertEqual(fields["X-KOS-Kind"], "app")
+        self.assertEqual(fields["Name"], "Альфа")
+        self.assertIn(f"{app_id}|Альфа|term|0|1", ctx.run("list").stdout.splitlines())
+
+        app_default_id, _ = self.create_ok(ctx, "app", "alpha")
+        self.assertEqual(self.read_desktop(ctx, app_default_id)["Name"], "Alpha App")
+
+        folder_id, _ = self.create_ok(ctx, "folder", docs.as_posix(), "Документы")
+        fields = self.read_desktop(ctx, folder_id)
+        self.assertEqual(fields["Exec"], f"/usr/bin/kos-open -- {sh_quote(docs.as_posix())}")
+        self.assertEqual(fields["Icon"], "folder")
+        self.assertEqual(fields["X-KOS-Kind"], "folder")
+        self.assertEqual(fields["Name"], "Документы")
+        self.assertIn(f"{folder_id}|Документы|folder|0|1", ctx.run("list").stdout.splitlines())
+
+        folder_default_id, _ = self.create_ok(ctx, "folder", docs.as_posix())
+        self.assertEqual(self.read_desktop(ctx, folder_default_id)["Name"], "Docs Folder")
+
+        file_id, _ = self.create_ok(ctx, "file", note.as_posix(), "Заметка")
+        fields = self.read_desktop(ctx, file_id)
+        self.assertEqual(fields["Exec"], f"/usr/bin/kos-open -- {sh_quote(note.as_posix())}")
+        self.assertEqual(fields["Icon"], "file-text")
+        self.assertEqual(fields["X-KOS-Kind"], "file")
+        self.assertEqual(fields["Name"], "Заметка")
+        self.assertIn(f"{file_id}|Заметка|file-text|0|1", ctx.run("list").stdout.splitlines())
+
+    def test_create_rejects_bad_values_and_unavailable_apps(self) -> None:
+        docs = self.tmp / "docs"
+        docs.mkdir()
+        cases = [
+            (("create", "bogus", "x", "X"), 2, "Тип ярлыка"),
+            (("create", "command", "  ", "X"), 2, "Не задано значение"),
+            (("create", "command", "echo hi", "   "), 2, "Некорректное имя"),
+            (("create", "folder", (self.tmp / "nope").as_posix(), "X"), 1, "Папка не найдена"),
+            (("create", "file", (self.tmp / "nope.txt").as_posix(), "X"), 1, "Файл не найден"),
+            (("create", "app", "bad!id", "X"), 2, "Недопустимый id"),
+            (("create", "app", "nope", "X"), 1, "Приложение недоступно"),
+        ]
+        for args, code, message in cases:
+            with self.subTest(args=args):
+                res = self.ctx.run(*args)
+                self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+                self.assertIn(message, res.stderr)
+        self.assertFalse(self.user_dir.exists() and list(self.user_dir.glob("*.desktop")))
+        self.assertFalse(self.ctx.conf.exists())
+
+    def test_rename_and_delete_custom_shortcut(self) -> None:
+        app_id, _ = self.create_ok(self.ctx, "command", "/usr/bin/kos-term -e top", "Старое имя")
+        res = self.ctx.run("rename", f"app:{app_id}", "Новое имя")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Ярлык переименован: Новое имя", res.stdout)
+        fields = self.read_desktop(self.ctx, app_id)
+        self.assertEqual(fields["Name"], "Новое имя")
+        self.assertEqual(fields["Name[ru]"], "Новое имя")
+        self.assertEqual(fields["Name[en]"], "Новое имя")
+        self.assertEqual(fields["Exec"], "/usr/bin/kos-term -e top")
+        self.assertEqual(fields["X-KOS-Custom"], "true")
+        self.assertEqual(self.ctx.run("name", f"app:{app_id}").stdout.strip(), "Новое имя")
+        self.assertIn(f"{app_id}|Новое имя|term|0|1", self.ctx.run("list").stdout.splitlines())
+        self.assertEqual(self.ctx.run("is-custom", f"app:{app_id}").stdout.strip(), "1")
+
+        res = self.ctx.run("delete", f"app:{app_id}")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Удалён ярлык: Новое имя", res.stdout)
+        self.assertFalse((self.user_dir / f"{app_id}.desktop").exists())
+        self.assertNotIn(f"app:{app_id}", self.ctx.conf_values()["desktop"])
+        self.assertNotIn(f"app:{app_id}", self.ctx.conf_values()["taskbar"])
+        self.assertEqual(self.ctx.run("is-custom", f"app:{app_id}").stdout.strip(), "0")
+        self.assertNotIn(app_id, self.ctx.run("list").stdout)
+        self.assertEqual(self.ctx.run("delete", f"app:{app_id}").returncode, 1)
+
+        builtin = self.ctx.run("rename", "app:term", "Нельзя")
+        self.assertEqual(builtin.returncode, 1)
+        self.assertIn("только пользовательский", builtin.stderr)
+        self.assertFalse((self.user_dir / "term.desktop").exists())
+        builtin = self.ctx.run("delete", "app:term")
+        self.assertEqual(builtin.returncode, 1)
+        self.assertIn("только пользовательский", builtin.stderr)
+        self.assertTrue((common.APPS_DIR / "term.desktop").is_file())
+
+    def test_custom_shortcuts_dir_override(self) -> None:
+        custom_dir = self.tmp / "my-shortcuts"
+        env = dict(self.ctx.env)
+        env["KOS_SHORTCUTS_DIR"] = custom_dir.as_posix()
+        app_id, _ = self.create_ok(self.ctx, "command", "echo hi", "Привет", env=env)
+        self.assertTrue((custom_dir / f"{app_id}.desktop").is_file())
+        self.assertFalse((self.user_dir / f"{app_id}.desktop").exists())
+        self.assertIn(f"{app_id}|Привет|term|0|1", self.ctx.run("list", env=env).stdout.splitlines())
+        self.assertEqual(self.ctx.run("name", f"app:{app_id}", env=env).stdout.strip(), "Привет")
+        self.assertEqual(self.ctx.run("is-custom", f"app:{app_id}", env=env).stdout.strip(), "1")
+        res = self.ctx.run("delete", f"app:{app_id}", env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse((custom_dir / f"{app_id}.desktop").exists())
+
+    def run_wizard(self, ctx: ShortcutsEnv, args: list[str], stdin_text: str):
+        import subprocess
+
+        env = dict(ctx.env)
+        env["KOS_SHORTCUTS_BIN"] = common.SHORTCUTS.relative_to(common.ROOT).as_posix()
+        env["KOS_SHORTCUTS_NO_RENDER"] = "1"
+        wizard = common.SHORTCUTS.parent / "kos-shortcut-wizard"
+        return subprocess.run(
+            [common.sh_executable(), wizard.relative_to(common.ROOT).as_posix(), *args],
+            cwd=str(common.ROOT),
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+
+    def test_wizard_creates_command_and_app_and_renames(self) -> None:
+        fixture_tmp = self.tmp / "wizard-fixture"
+        fixture_tmp.mkdir()
+        apps = make_fixture_apps(fixture_tmp)
+        ctx = ShortcutsEnv(fixture_tmp, apps_dir=apps)
+        user_dir = ctx.run_dir / "shortcuts"
+
+        res = self.run_wizard(ctx, [], "2\n/usr/bin/kos-term -e top\nМой top\n\n")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Создан ярлык: Мой top (app:", res.stdout)
+        files = list(user_dir.glob("custom-*.desktop"))
+        self.assertEqual(len(files), 1, res.stdout)
+        app_id = files[0].stem
+        fields = self.read_desktop(ctx, app_id, user_dir)
+        self.assertEqual(fields["X-KOS-Kind"], "command")
+        self.assertEqual(fields["Exec"], "/usr/bin/kos-term -e top")
+        self.assertEqual(fields["Name"], "Мой top")
+        self.assertIn(f"app:{app_id}", ctx.run("get", "desktop").stdout)
+
+        res = self.run_wizard(ctx, [], "1\nalpha\nАльфа\n\n")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Создан ярлык: Альфа (app:", res.stdout)
+        files = sorted(user_dir.glob("custom-*.desktop"))
+        self.assertEqual(len(files), 2, res.stdout)
+        app_shortcut_id = next(p.stem for p in files if p.stem != app_id)
+        fields = self.read_desktop(ctx, app_shortcut_id, user_dir)
+        self.assertEqual(fields["X-KOS-Kind"], "app")
+        self.assertEqual(fields["Exec"], "/usr/bin/alpha")
+        self.assertEqual(fields["Icon"], "term")
+        self.assertEqual(fields["Name"], "Альфа")
+
+        res = self.run_wizard(ctx, ["rename", f"app:{app_id}"], "Новое имя\n\n")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Ярлык переименован: Новое имя", res.stdout)
+        self.assertEqual(self.read_desktop(ctx, app_id, user_dir)["Name"], "Новое имя")
+        self.assertEqual(ctx.run("name", f"app:{app_id}").stdout.strip(), "Новое имя")
 
 
 if __name__ == "__main__":

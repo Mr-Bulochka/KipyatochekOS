@@ -41,8 +41,18 @@ export ENV=/etc/kos/shrc
 cd /root 2>/dev/null || cd /
 
 # dbus нужен части приложений; без него Chromium тоже работает.
+# В initramfs не выполняются .pre-install скрипты apk, поэтому системного
+# пользователя messagebus (от него работает dbus-daemon --system) создаём сами.
+if ! grep -q '^messagebus:' /etc/group 2>/dev/null; then
+    printf 'messagebus:x:100:\n' >> /etc/group 2>/dev/null || true
+fi
+if ! grep -q '^messagebus:' /etc/passwd 2>/dev/null; then
+    printf 'messagebus:x:100:100:messagebus:/run/dbus:/sbin/nologin\n' >> /etc/passwd 2>/dev/null || true
+fi
 if command -v dbus-daemon >/dev/null 2>&1 && [ ! -S /run/dbus/system_bus_socket ]; then
     mkdir -p /run/dbus
+    chown messagebus:messagebus /run/dbus 2>/dev/null || true
+    chmod 755 /run/dbus 2>/dev/null || true
     dbus-daemon --system --fork 2>/dev/null
 fi
 
@@ -57,6 +67,70 @@ if command -v dbus-daemon >/dev/null 2>&1; then
     fi
     if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+fi
+
+# NetworkManager: проводная сеть и Wi-Fi. Стартует после системного D-Bus —
+# через него NM общается с wpa_supplicant и клиентами (nmcli). Демона polkit
+# в live-образе нет, поэтому авторизация только для root (auth-polkit=root-only),
+# а DNS NM пишет в /etc/resolv.conf сам (rc-manager=file).
+if command -v NetworkManager >/dev/null 2>&1 || [ -x /usr/sbin/NetworkManager ]; then
+    mkdir -p /run/NetworkManager /run/wpa_supplicant /var/lib/NetworkManager \
+        /etc/NetworkManager/conf.d /etc/NetworkManager/system-connections 2>/dev/null
+    chmod 700 /run/NetworkManager /run/wpa_supplicant 2>/dev/null || true
+    if [ -d /etc/NetworkManager/conf.d ]; then
+        cat > /etc/NetworkManager/conf.d/99-kos.conf <<'EOF'
+[main]
+auth-polkit=root-only
+dhcp=internal
+rc-manager=file
+
+[ifupdown]
+managed=true
+
+[device]
+wifi.backend=wpa_supplicant
+wifi.scan-rand-mac-address=no
+EOF
+    fi
+    # init поднимает eth0 через udhcpc до старта сессии. NM управляет
+    # интерфейсами сам — гасим udhcpc, чтобы два DHCP-клиента не спорили.
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -x udhcpc 2>/dev/null || true
+    fi
+    # Сбрасываем адрес/маршруты от udhcpc, чтобы NM поднял eth0 своим
+    # внутренним DHCP-клиентом (а не «assumed» внешним подключением).
+    if [ -e /sys/class/net/eth0 ] && command -v ip >/dev/null 2>&1; then
+        ip addr flush dev eth0 2>/dev/null || true
+        ip route flush dev eth0 2>/dev/null || true
+    fi
+    # NetworkManager пишет журнал в syslog, а в live-образе нет syslogd.
+    # Поднимаем лёгкий busybox syslogd, который складывает всё в
+    # /run/kos/networkmanager.log (плюс туда же идёт stderr самого NM).
+    if ! pidof syslogd >/dev/null 2>&1 && command -v syslogd >/dev/null 2>&1; then
+        : > /run/kos/networkmanager.log 2>/dev/null || true
+        syslogd -n -O /run/kos/networkmanager.log >/dev/null 2>&1 &
+        sleep 0.1
+    fi
+    # wpa_supplicant запускаем заранее, не полагаясь только на D-Bus-активацию
+    # из NM: так Wi-Fi готов сразу после старта сессии.
+    if [ -x /sbin/wpa_supplicant ] && ! pidof wpa_supplicant >/dev/null 2>&1; then
+        /sbin/wpa_supplicant -u -s -O /run/wpa_supplicant >/dev/null 2>&1 &
+        sleep 0.4
+    fi
+    if ! pidof NetworkManager >/dev/null 2>&1; then
+        NetworkManager --no-daemon --log-level=INFO \
+            >>/run/kos/networkmanager.log 2>&1 &
+        # Ждём, пока NM поднимется на D-Bus (не дольше ~3 с), чтобы панель
+        # и меню Wi-Fi сразу видели рабочее состояние.
+        _nm_i=0
+        while [ "$_nm_i" -lt 30 ]; do
+            if command -v nmcli >/dev/null 2>&1 && nmcli -t general status >/dev/null 2>&1; then
+                break
+            fi
+            sleep 0.1
+            _nm_i=$((_nm_i + 1))
+        done
     fi
 fi
 

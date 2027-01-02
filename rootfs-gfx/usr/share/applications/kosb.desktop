@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=kOSb
-Comment=kipyatochekOS Browser (Chromium + kOSb Shield & Keyboard)
+Comment=Браузер kOSb на базе Chromium
 Exec=/usr/bin/kos-browser %U
 Icon=kosb
 Terminal=false

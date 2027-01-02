@@ -1,54 +1,49 @@
 #!/bin/sh
 # ==============================================================================
-# kOS — меню питания (Super+Shift+P и кнопка питания в панели)
+# kOS — меню питания (Super+Shift+P, кнопка питания в панели и доке)
 # ==============================================================================
-# 1 — заблокировать экран, 2 — выйти в консоль, 3 — перезагрузить,
-# 4 — выключить, q — отмена. Действия подтверждаются через swaynag.
+# Открывает пиксельное SDL2-меню kos-panel-pixel power (app_id=kos-power-pixel):
+#   1 — заблокировать экран (kos-screenlock lock)
+#   2 — выйти из Sway (swaymsg exit)
+#   3 — перезагрузить (kos reboot)
+#   4 — выключить (kos poweroff)
+# Действия подтверждаются внутри меню (Enter/клик «Да»), Esc/q — отмена.
+# Мышь и клавиатура работают; вызовы пишутся в /run/kos/kos-power.log.
+#
+# Скрипт можно запускать как из панели/дока, так и из foot
+# (bindsym $mod+Shift+p -> foot -e /usr/bin/kos-power): он сразу запускает
+# меню в фоне и выходит, поэтому терминал не остаётся висеть.
 # ==============================================================================
 
-export TERM=xterm-256color
-printf '\033[?25l'
-cleanup() { printf '\033[0m\033[?25h\033[?7h'; }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-. /usr/bin/kos-icons
-KOS_I18N_DOMAIN=power
-. /usr/bin/kos-theme-env
-
-item() {
-    printf '  %s%s%s  %s%s%s %s%s%s\n' \
-        "$ACC2" "$1" "$RST" "$BONE" "$2" "$RST" "$MUTE" "$3" "$RST"
-}
-
-while :; do
-    . /usr/bin/kos-theme-env
-    ACC=$(printf '\033[1;38;2;%sm' "$KOS_ACCENT2_RGB")
-    ACC2=$(printf '\033[38;2;%sm' "$KOS_ACCENT_RGB")
-    BONE=$(printf '\033[38;2;%sm' "$KOS_TEXT_RGB")
-    MUTE=$(printf '\033[38;2;%sm' "$KOS_MUTED_RGB")
-    DIM=$(printf '\033[38;2;%sm' "$KOS_DIM_RGB")
-    RST=$(printf '\033[0m\033[48;2;%sm' "$KOS_PANEL_ALT_RGB")
-    printf '\033[48;2;%sm\033[2J\033[H' "$KOS_PANEL_ALT_RGB"
-    printf '  %s%s%s %s%s%s\n\n' "$ACC2" "$I_POWER" "$RST" "$ACC" "$(t title)" "$RST"
-    item "$I_LOCK"   "$(t lock)" "1"
-    item "$I_TERM"   "$(t console)" "2"
-    item "$I_REFRESH" "$(t reboot)" "3"
-    item "$I_POWER"  "$(t poweroff)" "4"
-    item "$I_CLOSE"  "$(t cancel)" "q"
-    printf '\n'
-    if [ ! -f /persist/kos-lock.conf ] && [ ! -f /run/kos/kos-lock.conf ]; then
-        printf '  %s%s%s\n  %s%s%s\n' "$DIM" "$(t nopass)" "$RST" "$ACC2" "$(t nopass_hint)" "$RST"
-    fi
-    printf '\033[?25h'
-    key=$(/usr/bin/kos-readkey)
-    printf '\033[?25l'
-    case "$key" in
-        1) setsid /usr/bin/kos-screenlock lock >/dev/null 2>&1 & exit 0 ;;
-        2) setsid swaynag -t warning -m "$(t exit_prompt)" -B "$(t exit_yes)" 'swaymsg exit' >/dev/null 2>&1 & exit 0 ;;
-        3) setsid swaynag -t warning -m "$(t reboot_prompt)" -B "$(t reboot_yes)" 'kos reboot' >/dev/null 2>&1 & exit 0 ;;
-        4) setsid swaynag -t warning -m "$(t poweroff_prompt)" -B "$(t poweroff_yes)" 'kos poweroff' >/dev/null 2>&1 & exit 0 ;;
-        ""|q|Q|0) exit 0 ;;
-    esac
-done
+case "${1:-}" in
+    -h|--help|help)
+        echo "kos-power — меню питания kOS (SDL2)"
+        echo "  kos-power           открыть/закрыть меню питания"
+        echo "  kos-power lock|exit|reboot|poweroff"
+        echo "                      выполнить действие без меню"
+        echo "Клавиши в меню: 1 блокировка, 2 выход, 3 перезагрузка, 4 выключение, Esc выход."
+        echo "Мышь: клик по кнопке действия, затем подтверждение «Да» или «Отмена»."
+        exit 0
+        ;;
+    lock)
+        exec /usr/bin/kos-screenlock lock
+        ;;
+    exit)
+        exec swaymsg exit
+        ;;
+    reboot)
+        sync
+        exec /usr/bin/kos reboot
+        ;;
+    poweroff)
+        sync
+        exec /usr/bin/kos poweroff
+        ;;
+    '')
+        exec /usr/bin/kos-panel-launch power
+        ;;
+    *)
+        echo "kos-power: неизвестное действие '$1' (см. --help)" >&2
+        exit 2
+        ;;
+esac

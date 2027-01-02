@@ -1,23 +1,22 @@
-"""Проверки браузера kOSb: синхронность копий, правила, приватность и гигиена."""
+"""Проверки браузера kOSb: честный Chromium без расширения, стартовая страница и приватность."""
 
 from __future__ import annotations
 
 import json
 import re
+import struct
 import unittest
 from pathlib import Path
 
 import common
 
 KOSB_DIR = common.ROOT / "kosb"
-EXT_DIR = KOSB_DIR / "extension"
-RULES_DIR = EXT_DIR / "rules"
-ROOTFS_KOSB = common.ROOT / "rootfs-gfx" / "etc" / "kosb"
-ROOTFS_EXT = ROOTFS_KOSB / "extension"
+START_DIR = common.ROOT / "rootfs-gfx" / "usr" / "share" / "kosb"
+BRAND_LOGO = common.ROOT / "rootfs-gfx" / "usr" / "share" / "kos" / "brand" / "kos-mug-128.png"
+POLICY = common.ROOT / "rootfs-gfx" / "etc" / "chromium" / "policies" / "managed" / "kosb.json"
 LAUNCHER_PS1 = KOSB_DIR / "kOSb.ps1"
 LAUNCHER_SH = common.ROOT / "rootfs-gfx" / "usr" / "bin" / "kos-browser"
-
-RULE_FILES = ("ads.json", "trackers.json", "https.json", "referrer.json")
+START_FILES = ("start.html", "start.css", "start.js", "logo.png")
 REQUIRED_FLAGS = (
     "--disable-sync",
     "--disable-background-networking",
@@ -27,29 +26,19 @@ REQUIRED_FLAGS = (
     "--dns-over-https-mode",
     "--disable-features",
 )
-FINGERPRINT_MARKERS = (
-    "toDataURL",
-    "getImageData",
-    "readPixels",
-    "OfflineAudioContext",
-    "hardwareConcurrency",
-    "deviceMemory",
-    "webdriver",
-    "doNotTrack",
-    "maxTouchPoints",
-    "plugins",
-    "getBattery",
-    "enumerateDevices",
+OLD_MARKERS = (
+    "chrome-extension://",
+    "--load-extension",
+    "Shield & Keyboard",
+    "Shield &amp; Keyboard",
+    "Helium",
+    "helium",
 )
 TOOL_MARKER_RE = re.compile(
     r"(?i)\b(?:chatgpt|openai|anthropic|claude|copilot|deepseek|gemini|windsurf|"
     r"devin|qwen|llama|mistral|llm|co-authored-by|generated\s+by)\b|"
     + chr(0x1F916)
 )
-
-
-def load_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def files_under(root: Path) -> set[str]:
@@ -60,97 +49,70 @@ def files_under(root: Path) -> set[str]:
     }
 
 
+def png_size(path: Path) -> tuple[int, int, int, int]:
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError(f"{path}: не PNG")
+    length, chunk = struct.unpack(">I4s", data[8:16])
+    if chunk != b"IHDR" or length < 13:
+        raise AssertionError(f"{path}: нет IHDR")
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", data[16:26])
+    return width, height, bit_depth, color_type
+
+
 class TestKosb(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.manifest = load_json(EXT_DIR / "manifest.json")
-        cls.rules = {
-            name: load_json(RULES_DIR / name) for name in RULE_FILES
-        }
-
-    def test_extension_copies_are_in_sync(self) -> None:
-        self.assertTrue(EXT_DIR.is_dir())
-        self.assertTrue(ROOTFS_EXT.is_dir())
-        src_files = files_under(EXT_DIR)
-        dst_files = files_under(ROOTFS_EXT)
-        self.assertEqual(
-            sorted(src_files - dst_files),
-            [],
-            "В rootfs-gfx/etc/kosb/extension не хватает файлов",
+    def test_extension_is_removed(self) -> None:
+        self.assertFalse((KOSB_DIR / "extension").exists(), "kosb/extension ещё существует")
+        self.assertFalse(
+            (common.ROOT / "rootfs-gfx" / "etc" / "kosb" / "extension").exists(),
+            "rootfs-gfx/etc/kosb/extension ещё существует",
         )
-        self.assertEqual(
-            sorted(dst_files - src_files),
-            [],
-            "В rootfs-gfx/etc/kosb/extension есть лишние файлы",
-        )
-        for rel in sorted(src_files):
-            with self.subTest(file=rel):
-                self.assertEqual(
-                    (EXT_DIR / rel).read_bytes(),
-                    (ROOTFS_EXT / rel).read_bytes(),
-                    f"копии {rel} различаются",
-                )
+        self.assertFalse((KOSB_DIR / "test_extension.py").exists())
+        checked = [LAUNCHER_PS1, LAUNCHER_SH, KOSB_DIR / "README.md"]
+        checked.extend(START_DIR / name for name in START_FILES if name != "logo.png")
+        checked.append(POLICY)
+        issues: list[str] = []
+        for path in checked:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                for marker in OLD_MARKERS:
+                    if marker in line:
+                        issues.append(
+                            f"{path.relative_to(common.ROOT).as_posix()}:{lineno}: {marker}"
+                        )
+        self.assertEqual([], issues, "Остались следы старого расширения:\n" + "\n".join(issues))
 
-    def test_manifest_is_valid_mv3(self) -> None:
-        m = self.manifest
-        self.assertEqual(m.get("manifest_version"), 3)
-        self.assertTrue(m.get("name"))
-        self.assertTrue(m.get("version"))
-        permissions = set(m.get("permissions", []))
-        for perm in (
-            "storage",
-            "declarativeNetRequest",
-            "privacy",
-            "contentSettings",
-            "scripting",
-            "browsingData",
-        ):
-            self.assertIn(perm, permissions)
-        self.assertIn("<all_urls>", m.get("host_permissions", []))
-        self.assertEqual(m.get("background", {}).get("service_worker"), "background.js")
-        self.assertEqual(m.get("chrome_url_overrides", {}).get("newtab"), "start.html")
-        self.assertEqual(m.get("side_panel", {}).get("default_path"), "sidepanel.html")
-        content_scripts = m.get("content_scripts", [])
-        self.assertTrue(content_scripts)
-        self.assertEqual(content_scripts[0].get("matches"), ["<all_urls>"])
-        self.assertIn("content.js", content_scripts[0].get("js", []))
-        rule_resources = m.get("declarative_net_request", {}).get("rule_resources", [])
-        self.assertEqual(
-            [r.get("id") for r in rule_resources],
-            ["ads", "trackers", "https", "referrer"],
-        )
-        for res in rule_resources:
-            path = EXT_DIR / res["path"]
-            self.assertTrue(path.is_file(), res["path"])
-            self.assertTrue(res.get("enabled"))
+    def test_start_page_copies_are_in_sync(self) -> None:
+        self.assertTrue(START_DIR.is_dir())
+        for name in START_FILES:
+            with self.subTest(file=name):
+                src = KOSB_DIR / name
+                dst = START_DIR / name
+                self.assertTrue(src.is_file(), f"нет kosb/{name}")
+                self.assertTrue(dst.is_file(), f"нет rootfs-gfx/usr/share/kosb/{name}")
+                self.assertEqual(src.read_bytes(), dst.read_bytes(), f"{name} различаются")
 
-    def test_rule_files_are_valid_json_and_nonempty(self) -> None:
-        for filename in RULE_FILES:
-            with self.subTest(file=filename):
-                path = RULES_DIR / filename
-                self.assertTrue(path.is_file(), filename)
-                rules = self.rules[filename]
-                self.assertIsInstance(rules, list)
-                self.assertGreater(len(rules), 0, filename)
-                for rule in rules:
-                    self.assertIsInstance(rule.get("id"), int)
-                    self.assertGreater(rule["id"], 0)
-                    self.assertIn(
-                        rule.get("action", {}).get("type"),
-                        {"block", "redirect", "modifyHeaders", "allow"},
-                    )
-                    condition = rule.get("condition", {})
-                    self.assertTrue(condition.get("resourceTypes"))
-                    criteria = set(condition) - {"resourceTypes", "excludedResourceTypes"}
-                    self.assertTrue(criteria, f"{filename}:{rule['id']}")
+    def test_logo_is_canonical_transparent_pixel_sprite(self) -> None:
+        self.assertTrue(BRAND_LOGO.is_file())
+        self.assertEqual((KOSB_DIR / "logo.png").read_bytes(), BRAND_LOGO.read_bytes())
+        width, height, bit_depth, color_type = png_size(KOSB_DIR / "logo.png")
+        self.assertEqual((width, height), (128, 128))
+        self.assertEqual(bit_depth, 8)
+        self.assertEqual(color_type, 6, "logo.png должен быть RGBA с alpha-каналом")
 
-    def test_fingerprint_contains_key_protections(self) -> None:
-        text = (EXT_DIR / "fingerprint.js").read_text(encoding="utf-8")
-        for marker in FINGERPRINT_MARKERS:
-            with self.subTest(marker=marker):
-                self.assertIn(marker, text)
+    def test_start_page_is_clean_pixel_page_with_png_logo(self) -> None:
+        html = (START_DIR / "start.html").read_text(encoding="utf-8")
+        css = (START_DIR / "start.css").read_text(encoding="utf-8")
+        self.assertIn('<img class="logo" src="logo.png"', html)
+        self.assertNotIn("<svg", html.lower())
+        self.assertNotIn("chrome-extension", html.lower())
+        for marker in ("gradient", "box-shadow", "backdrop-filter", "border-radius"):
+            self.assertNotIn(marker, css.lower(), f"В start.css не должно быть {marker}")
+        self.assertIn("браузер kOS на базе Chromium", html)
 
-    def test_launchers_enable_privacy_flags(self) -> None:
+    def test_launchers_enable_privacy_flags_and_local_start(self) -> None:
         for path in (LAUNCHER_PS1, LAUNCHER_SH):
             with self.subTest(file=path.name):
                 self.assertTrue(path.is_file(), path)
@@ -158,14 +120,36 @@ class TestKosb(unittest.TestCase):
                 for flag in REQUIRED_FLAGS:
                     with self.subTest(flag=flag):
                         self.assertIn(flag, text)
+                self.assertNotIn("--load-extension", text)
+                self.assertNotIn("chrome-extension://", text)
+        sh_text = LAUNCHER_SH.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("file:///usr/share/kosb/start.html", sh_text)
+        self.assertIn("--homepage=", sh_text)
+        ps_text = LAUNCHER_PS1.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("start.html", ps_text)
+        self.assertIn("--homepage=", ps_text)
 
-    def test_no_tool_markers_in_extension_and_launchers(self) -> None:
-        paths = [LAUNCHER_PS1, LAUNCHER_SH]
-        paths.extend(
-            path
-            for path in EXT_DIR.rglob("*")
-            if path.is_file() and path.suffix.lower() in {".js", ".html", ".css", ".json"}
-        )
+    def test_chromium_policies_use_local_start_and_builtin_privacy(self) -> None:
+        policy = json.loads(POLICY.read_text(encoding="utf-8"))
+        start = "file:///usr/share/kosb/start.html"
+        self.assertEqual(policy.get("HomepageLocation"), start)
+        self.assertEqual(policy.get("NewTabPageLocation"), start)
+        self.assertEqual(policy.get("RestoreOnStartup"), 4)
+        self.assertEqual(policy.get("RestoreOnStartupURLs"), [start])
+        self.assertEqual(policy.get("HttpsOnlyMode"), "force_enabled")
+        self.assertTrue(policy.get("HttpsUpgradesEnabled"))
+        self.assertTrue(policy.get("BlockThirdPartyCookies"))
+        self.assertEqual(policy.get("WebRtcIPHandling"), "disable_non_proxied_udp")
+        self.assertEqual(policy.get("DefaultGeolocationSetting"), 2)
+        self.assertEqual(policy.get("DefaultNotificationsSetting"), 2)
+        self.assertEqual(policy.get("DefaultMediaStreamSetting"), 2)
+        self.assertFalse(policy.get("PrivacySandboxAdTopicsEnabled"))
+        self.assertFalse(policy.get("PrivacySandboxSiteEnabledAdsEnabled"))
+        self.assertFalse(policy.get("PrivacySandboxAdMeasurementEnabled"))
+
+    def test_no_tool_markers_in_kosb_files(self) -> None:
+        paths = [LAUNCHER_PS1, LAUNCHER_SH, KOSB_DIR / "README.md"]
+        paths.extend(START_DIR / name for name in START_FILES if name != "logo.png")
         issues: list[str] = []
         for path in paths:
             if not path.is_file():

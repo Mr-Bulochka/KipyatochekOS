@@ -91,7 +91,9 @@ def write_mark():
     edge = "CCCCCCC"
 
     def tile(inner):
-        return ["C" + row + "C" for row in inner]
+        # 7x7 cells per tile: ceramic border top/bottom + letters with 1-cell
+        # left/right margins (same grid as kos-logo.txt and kos-mark.svg).
+        return [edge] + ["C" + row + "C" for row in inner] + [edge]
 
     tiles = [tile(k), tile(o), tile(s)]
     colors = {"C": (234, 220, 203), "D": (42, 29, 19), "O": (217, 139, 95)}

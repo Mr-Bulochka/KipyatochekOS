@@ -2,17 +2,23 @@
 # ==============================================================================
 # kOS — плавные анимированные обои для Wayland/Sway (kos-wallpaperd).
 # ==============================================================================
-# Рисует фон на layer-shell слое bottom (под окнами, поверх wbg-подложки),
-# поэтому Sway-конфиг менять не нужно: wbg остаётся запасным статичным
-# кадром, а kos-daynight запускает этот демон и пишет /run/kos/wallpaper.state.
+# Рисует прозрачный/динамический слой на layer-shell bottom (под окнами,
+# поверх wbg-подложки), поэтому Sway-конфиг менять не нужно: wbg остаётся
+# базовой подложкой или пользовательскими обоями, а kos-daynight запускает
+# этот демон и пишет /run/kos/wallpaper.state.
 #
 # Что анимируется:
-#   • небо/палитра — точный линейный crossfade anim/day.png -> anim/night.png
-#     по той же кривой night_amount, что и тема kos-daynight;
-#   • солнце медленно опускается к горизонту и в той же точке плавно
-#     превращается в луну (и обратно утром) — спрайт считается на лету;
-#   • волны очень медленно переливаются: 16 фаз бликов на гребнях,
-#     бесшовный цикл 60 секунд, кроссфейд соседних фаз.
+#   • небо/палитра — непрерывная интерполяция по night_amount (как в теме
+#     kos-daynight), без статичных картинок day/night;
+#   • солнце/луна — один диск: плавная дуга по суткам (вниз 10:00→22:00,
+#     вверх 22:00→10:00) и морфинг солнце ↔ луна в одной точке;
+#   • волны — 58 процедурных контурных линий с медленным дрейфом, дыханием
+#     и короткими бегущими бликами (без растровых ассетов);
+#   • newyear — прозрачные оверлеи (спрайт ёлки/подписи + процедурный снег)
+#     поверх того же динамического неба;
+#   • при пользовательских обоях (wbg/swaybg с чужим файлом) фон слоя
+#     прозрачный, ночью добавляется мягкое тонирование, а волны/светило
+#     остаются поверх.
 #
 # Рантайм-зависимости уже есть в образе: python3 (stdlib), libwayland-client,
 # libcairo. Pillow в образе нет — она нужна только генератору на сборке.
@@ -47,7 +53,7 @@ kos-wallpaperd — плавные обои kOS (волны, солнце -> лу
   kos-wallpaperd --stop                остановить демон
 
 Демон читает /run/kos/wallpaper.state (его пишет kos-daynight) и рисует
-обои на layer-shell слое bottom; wbg остаётся запасным статичным фоном.
+слой на layer-shell bottom поверх базовой подложки или пользовательских обоев.
 EOF
         exit 0
         ;;
@@ -128,16 +134,20 @@ STATE_FILE = os.path.join(RUN_DIR, "wallpaper.state")
 PIDFILE = os.path.join(RUN_DIR, "kos-wallpaperd.pid")
 ACC_STATE_FILE = os.environ.get("KOS_ACCESSIBILITY_STATE", os.path.join(RUN_DIR, "accessibility.state"))
 
-FRAME_INTERVAL = 0.5     # 2 кадра в секунду — блики и солнце движутся плавно
+FRAME_INTERVAL = 0.16    # ~6 кадров в секунду — плавно и умеренный CPU в QEMU
 BG_EPS = 0.0005          # перерисовывать фон при изменении night больше этого
 PATCH = 20               # половина логического патча светила (40x40)
-MAX_SHIFT = 20
+WAVE_TOP = 0.69
+SUN_X = 0.451
+HILL_X = 0.443
+BASE_WALL = "base.png"
 
 CAIRO_FORMAT_ARGB32 = 0
 CAIRO_OPERATOR_SOURCE = 1
 CAIRO_OPERATOR_OVER = 2
 CAIRO_FILTER_NEAREST = 3
 CAIRO_EXTEND_NONE = 0
+CAIRO_EXTEND_REPEAT = 1
 
 WL_SHM_FORMAT_ARGB8888 = 0
 LAYER_BOTTOM = 1
@@ -203,6 +213,15 @@ def hex_rgb(value, fallback=(255, 255, 255)):
         return fallback
 
 
+def state_rgb(st, key, fallback):
+    value = st.get(key)
+    if isinstance(value, (tuple, list)) and len(value) >= 3:
+        return (float(value[0]), float(value[1]), float(value[2]))
+    if isinstance(value, str) and value.strip():
+        return hex_rgb(value, fallback)
+    return (float(fallback[0]), float(fallback[1]), float(fallback[2]))
+
+
 def bayer(x, y):
     return (BAYER[y & 3][x & 3] + 0.5) / 16.0
 
@@ -214,105 +233,176 @@ def hash2(x, y, seed=0):
     return (v & 0xFFFF) / 65535.0
 
 
+# ------------------------------------------------------------------------------
+# Кривые суток и палитра (те же формулы, что в kos-daynight / build/kos_theme.py).
+# ------------------------------------------------------------------------------
+DAY_START = 7.0
+EVENING_START = 16.0
+NIGHT_START = 22.0
+DAWN_START = 4.5
+SUN_RISE_START = 5.0
+SUN_RISE_END = 6.5
+SUN_SET_START = 18.5
+SUN_SET_END = 21.0
+LUM_Y_MID = 0.49
+LUM_Y_AMP = 0.15
+
+
+def smoothstep(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def night_amount(hour):
+    h = hour % 24.0
+    if DAY_START <= h < EVENING_START:
+        return 0.0
+    if EVENING_START <= h < NIGHT_START:
+        return smoothstep((h - EVENING_START) / (NIGHT_START - EVENING_START))
+    if h >= NIGHT_START or h < DAWN_START:
+        return 1.0
+    return 1.0 - smoothstep((h - DAWN_START) / (DAY_START - DAWN_START))
+
+
+def luminary_y(hour):
+    """Одна бесконечно гладкая дуга за сутки: вниз 10:00→22:00, вверх 22:00→10:00."""
+    h = hour % 24.0
+    return LUM_Y_MID + LUM_Y_AMP * math.cos(2.0 * math.pi * (h - 22.0) / 24.0)
+
+
+def sun_alpha(hour):
+    h = hour % 24.0
+    if h < SUN_RISE_START or h >= SUN_SET_END:
+        return 0.0
+    if h < SUN_RISE_END:
+        return smoothstep((h - SUN_RISE_START) / (SUN_RISE_END - SUN_RISE_START))
+    if h <= SUN_SET_START:
+        return 1.0
+    return 1.0 - smoothstep((h - SUN_SET_START) / (SUN_SET_END - SUN_SET_START))
+
+
+def moon_alpha(hour):
+    h = hour % 24.0
+    if SUN_RISE_END <= h < SUN_SET_START:
+        return 0.0
+    if h >= SUN_SET_START:
+        if h < SUN_SET_END:
+            return smoothstep((h - SUN_SET_START) / (SUN_SET_END - SUN_SET_START))
+        return 1.0
+    if h < SUN_RISE_START:
+        return 1.0
+    return 1.0 - smoothstep((h - SUN_RISE_START) / (SUN_RISE_END - SUN_RISE_START))
+
+
+def sun_color_rgb(hour, conf):
+    morning = hex_rgb(conf.get("sun_morning"), (232, 181, 106))
+    evening = hex_rgb(conf.get("sun_evening"), (224, 122, 69))
+    h = hour % 24.0
+    if h <= 5.0 or h >= 21.0:
+        return evening
+    if h < 7.0:
+        return rgb_mix(evening, morning, smoothstep((h - 5.0) / 2.0))
+    if h <= 16.0:
+        return morning
+    return rgb_mix(morning, evening, smoothstep((h - 16.0) / 5.0))
+
+
+def palette_at(hour, conf=None):
+    conf = conf or read_theme_conf()
+    n = night_amount(hour)
+    day = {k: hex_rgb(conf.get("day_" + k), d) for k, d in (
+        ("bg", (13, 9, 6)), ("panel", (26, 17, 11)), ("border", (58, 40, 25)),
+        ("accent", (224, 169, 122)), ("text", (234, 220, 203)), ("muted", (166, 146, 126)))}
+    night = {k: hex_rgb(conf.get("night_" + k), d) for k, d in (
+        ("bg", (10, 16, 24)), ("panel", (18, 28, 42)), ("border", (38, 58, 82)),
+        ("accent", (232, 201, 168)), ("text", (219, 231, 245)), ("muted", (143, 163, 189)))}
+    bg = rgb_mix(day["bg"], night["bg"], n)
+    border = rgb_mix(day["border"], night["border"], n)
+    day_wave_far = rgb_mix(day["bg"], day["border"], 0.45)
+    day_wave_near = day["border"]
+    day_wave_hi = rgb_mix(day["border"], day["accent"], 0.25)
+    night_wave_far = rgb_mix(night["bg"], night["border"], 0.45)
+    night_wave_near = night["border"]
+    night_wave_hi = rgb_mix(night["border"], night["text"], 0.25)
+    return {
+        "night": n,
+        "bg": bg,
+        "bg_deep": tuple(v * 0.62 for v in bg),
+        "border": border,
+        "wave_far": rgb_mix(day_wave_far, night_wave_far, n),
+        "wave_near": rgb_mix(day_wave_near, night_wave_near, n),
+        "wave_hi": rgb_mix(day_wave_hi, night_wave_hi, n),
+        "sun": sun_color_rgb(hour, conf),
+        "moon": hex_rgb(conf.get("moon"), (219, 231, 245)),
+    }
+
+
+def to_hex(rgb):
+    return "#%02x%02x%02x" % (clamp8(rgb[0]), clamp8(rgb[1]), clamp8(rgb[2]))
+
+
 def build_luminary_patch(sun_a, moon_a, sun_rgb, moon_rgb, bg_rgb, sun_r, moon_r):
-    """Патч 40x40 логических пикселей: солнце и луна с кроссфейдом.
+    """Патч 40x40 логических пикселей: плавная трансформация солнце -> луна.
 
     Возвращает premultiplied ARGB32 (порядок байт B, G, R, A — как у Cairo).
+    Диск один: радиус, цвет, ореол и кратеры непрерывно меняются вместе с
+    долей луны, поэтому в сумерках нет двух наложенных друг на друга дисков.
     """
     side = PATCH * 2
     buf = bytearray(side * side * 4)
     sun_a = max(0.0, min(1.0, sun_a))
     moon_a = max(0.0, min(1.0, moon_a))
-    if sun_a <= 0.0 and moon_a <= 0.0:
+    total = min(1.0, sun_a + moon_a)
+    if total <= 0.002:
         return buf
-
-    sun_light = rgb_lighten(sun_rgb, 0.35)
-    sun_shade = rgb_mix(sun_rgb, bg_rgb, 0.35)
+    w_moon = moon_a / (sun_a + moon_a)
+    base_rgb = rgb_mix(sun_rgb, moon_rgb, w_moon)
+    radius = sun_r + (moon_r - sun_r) * w_moon
     sun_halo = rgb_mix(bg_rgb, sun_rgb, 0.24)
-    moon_light = rgb_lighten(moon_rgb, 0.40)
-    moon_shade = rgb_mix(moon_rgb, bg_rgb, 0.42)
     moon_halo = rgb_mix(bg_rgb, moon_rgb, 0.18)
-
-    sun_outer = sun_r + 8
-    moon_outer = moon_r + 8
+    halo_rgb = rgb_mix(sun_halo, moon_halo, w_moon)
+    light_rgb = rgb_lighten(base_rgb, 0.35 + 0.05 * w_moon)
+    shade_rgb = rgb_mix(base_rgb, bg_rgb, 0.35 + 0.07 * w_moon)
+    outer = radius + 8
     for py in range(side):
         dy = py - PATCH
         row = py * side * 4
         for px in range(side):
             dx = px - PATCH
             d = math.hypot(dx, dy)
-            sa = 0.0
-            scol = None
-            ma = 0.0
-            mcol = None
-
-            if sun_a > 0.0:
-                if d <= sun_r + 0.35:
-                    lit = (-dx * 0.55 - dy * 0.75) / max(1.0, sun_r)
-                    if d > sun_r - 0.9:
-                        col = sun_shade
-                    elif lit > 0.35:
-                        col = sun_light
-                    elif lit < -0.45:
-                        col = sun_shade
-                    else:
-                        col = sun_rgb
-                    sa = sun_a
-                    scol = col
-                elif d <= sun_outer:
-                    if d <= sun_r + 2:
-                        dens = 0.55
-                    elif d <= sun_r + 5:
-                        dens = 0.32
-                    else:
-                        dens = 0.16
-                    if bayer(px, py) < dens:
-                        sa = 0.75 * sun_a
-                        scol = sun_halo
-
-            if moon_a > 0.0:
-                if d <= moon_r + 0.35:
-                    lit = (-dx * 0.55 - dy * 0.75) / max(1.0, moon_r)
-                    if d > moon_r - 0.9:
-                        col = moon_shade
-                    elif lit > 0.35:
-                        col = moon_light
-                    elif lit < -0.45:
-                        col = moon_shade
-                    else:
-                        col = moon_rgb
-                    if hash2(px, py, 21) > 0.86 and d < moon_r - 2.5:
-                        col = rgb_mix(col, moon_shade, 0.7)
-                    ma = moon_a
-                    mcol = col
-                elif d <= moon_outer:
-                    if d <= moon_r + 2:
-                        dens = 0.55
-                    elif d <= moon_r + 5:
-                        dens = 0.32
-                    else:
-                        dens = 0.16
-                    if bayer(px, py) < dens:
-                        ma = 0.75 * moon_a
-                        mcol = moon_halo
-
-            a = sa + ma
-            if a <= 0.0:
+            a = 0.0
+            col = None
+            if d <= radius + 0.35:
+                lit = (-dx * 0.55 - dy * 0.75) / max(1.0, radius)
+                if d > radius - 0.9:
+                    col = shade_rgb
+                elif lit > 0.35:
+                    col = light_rgb
+                elif lit < -0.45:
+                    col = shade_rgb
+                else:
+                    col = base_rgb
+                if w_moon > 0.02 and hash2(px, py, 21) > 0.86 and d < radius - 2.5:
+                    col = rgb_mix(col, shade_rgb, 0.7 * w_moon)
+                a = total
+            elif d <= outer:
+                if d <= radius + 2:
+                    dens = 0.55
+                elif d <= radius + 5:
+                    dens = 0.32
+                else:
+                    dens = 0.16
+                if bayer(px, py) < dens:
+                    a = 0.75 * total
+                    col = halo_rgb
+            if a <= 0.0 or col is None:
                 continue
-            if sa > 0.0 and ma > 0.0:
-                r = (scol[0] * sa + mcol[0] * ma) / a
-                g = (scol[1] * sa + mcol[1] * ma) / a
-                b = (scol[2] * sa + mcol[2] * ma) / a
-            elif sa > 0.0:
-                r, g, b = scol
-            else:
-                r, g, b = mcol
             if a > 1.0:
                 a = 1.0
             off = row + px * 4
-            buf[off] = clamp8(b * a)
-            buf[off + 1] = clamp8(g * a)
-            buf[off + 2] = clamp8(r * a)
+            buf[off] = clamp8(col[2] * a)
+            buf[off + 1] = clamp8(col[1] * a)
+            buf[off + 2] = clamp8(col[0] * a)
             buf[off + 3] = clamp8(255.0 * a)
     return buf
 
@@ -330,7 +420,11 @@ def default_state():
         "sun": "#e8b56a",
         "moon": "#dbe7f5",
         "bg": "#0d0906",
-        "wave_hi": "#eadccb",
+        "bg_deep": "#080503",
+        "wave_far": "#2c1e13",
+        "wave_near": "#3a2819",
+        "wave_hi": "#634831",
+        "festive": False,
         "anim": True,
         "image": os.path.join(WALL_DIR, "wallpaper.png"),
     }
@@ -368,6 +462,7 @@ def read_state():
             st["epoch"] = float(int(time.time()))
         st["flow"] = str(st.get("flow", "1")).strip().lower() in ("1", "true", "yes", "on")
     st["anim"] = str(st.get("anim", "1")).strip().lower() in ("1", "true", "yes", "on")
+    st["festive"] = str(st.get("festive", "0")).strip().lower() in ("1", "true", "yes", "on")
     return st
 
 
@@ -415,6 +510,14 @@ class StateWatcher:
 # ------------------------------------------------------------------------------
 # Cairo (libcairo уже в образе: рисует swaybg/gtk).
 # ------------------------------------------------------------------------------
+class CairoMatrix(Structure):
+    _fields_ = [
+        ("xx", c_double), ("yx", c_double),
+        ("xy", c_double), ("yy", c_double),
+        ("x0", c_double), ("y0", c_double),
+    ]
+
+
 class Cairo:
     def __init__(self):
         lib = CDLL("libcairo.so.2")
@@ -452,6 +555,18 @@ class Cairo:
             "cairo_pattern_destroy": ([c_void_p], None),
             "cairo_set_source": ([c_void_p, c_void_p], None),
             "cairo_mask": ([c_void_p, c_void_p], None),
+            "cairo_pattern_create_linear": ([c_double, c_double, c_double, c_double], c_void_p),
+            "cairo_pattern_create_radial": ([c_double, c_double, c_double, c_double, c_double, c_double], c_void_p),
+            "cairo_pattern_add_color_stop_rgba": ([c_void_p, c_double, c_double, c_double, c_double, c_double], None),
+            "cairo_pattern_set_matrix": ([c_void_p, c_void_p], None),
+            "cairo_move_to": ([c_void_p, c_double, c_double], None),
+            "cairo_line_to": ([c_void_p, c_double, c_double], None),
+            "cairo_new_path": ([c_void_p], None),
+            "cairo_close_path": ([c_void_p], None),
+            "cairo_stroke": ([c_void_p], None),
+            "cairo_set_line_width": ([c_void_p, c_double], None),
+            "cairo_set_line_cap": ([c_void_p, c_int], None),
+            "cairo_set_line_join": ([c_void_p, c_int], None),
         }
         for name, (args, res) in sigs.items():
             fn = getattr(lib, name)
@@ -485,30 +600,27 @@ class Scene:
         self.W = 1920
         self.H = 1080
         self.block = 6
-        self.sun_x = 0.451
+        self.sun_x = SUN_X
         self.sun_r = 7.0
         self.moon_r = 6.0
         self.curves = {}
         self.curve_step = 5.0
-        self.shim_y = 722
-        self.shim_h = 358
-        self.shim_scale = 2
-        self.shim_period = 60.0
-        self.bg_day_path = ""
-        self.bg_night_path = ""
-        self.anim_ok = False
-        self.day_surf = None
-        self.night_surf = None
-        self.shimmer = []
-        self.bg_n = None
+        self.shim_y = int(self.H * 0.67)
+        self.shim_h = self.H - self.shim_y
+        self.anim_ok = True
+        self.tree_surf = None
+        self.tree_tried = False
+        self.bg_key = None
         self.lum_key = None
         self.lum_surf = None
         self.lum_cbuf = None
         self.lum_keep = None
-        self.static_path = None
-        self.static_stamp = None
-        self.static_surf = None
-        self.wave_rgb = (0.75, 0.70, 0.65)
+        self.mode_cache = None
+        self.mode_ts = -999.0
+        self.mode = "dynamic"
+        self.conf_key = None
+        self.conf_data = None
+        self.scale = 1.0
 
         self.load_assets()
         self.master_buf = (c_char * (self.W * self.H * 4))()
@@ -523,62 +635,85 @@ class Scene:
         try:
             with open(meta_path, encoding="utf-8") as f:
                 meta = json.load(f)
-        except (OSError, ValueError) as exc:
-            log("ассеты анимации недоступны (%s) — статичный кадр" % exc)
-            return
-        try:
             self.W = int(meta.get("width", 1920))
             self.H = int(meta.get("height", 1080))
             self.block = int(meta.get("block", 6))
-            self.sun_x = float(meta.get("sun_x", 0.451))
+            self.sun_x = float(meta.get("sun_x", SUN_X))
             self.sun_r = float(meta.get("sun_r", 7))
             self.moon_r = float(meta.get("moon_r", 6))
             self.curves = meta.get("curves") or {}
             self.curve_step = float(meta.get("curve_step", 5))
-            self.shim_y = int(meta.get("shimmer_y", 722))
-            self.shim_h = int(meta.get("shimmer_h", self.H - self.shim_y))
-            self.shim_scale = int(meta.get("shimmer_scale", 2))
-            self.shim_period = float(meta.get("shimmer_period", 60.0))
-            self.bg_day_path = os.path.join(ANIM_DIR, meta.get("bg_day", "day.png"))
-            self.bg_night_path = os.path.join(ANIM_DIR, meta.get("bg_night", "night.png"))
-            need = ("night", "lum_y", "sun_a", "moon_a")
-            if not all(k in self.curves and self.curves[k] for k in need):
-                raise ValueError("в anim.json нет кривых светила")
-            self.day_surf = self.c.load_png(self.bg_day_path)
-            self.night_surf = self.c.load_png(self.bg_night_path)
-            if not self.day_surf or not self.night_surf:
-                raise ValueError("не читаются day.png/night.png")
-            n = int(meta.get("shimmer_frames", 0))
-            for k in range(n):
-                surf = self.c.load_png(os.path.join(ANIM_DIR, "shimmer-%02d.png" % k))
-                if surf:
-                    self.shimmer.append(surf)
-            self.anim_ok = True
-        except Exception as exc:  # noqa: BLE001
-            log("ассеты анимации не загружены (%s) — статичный кадр" % exc)
-            self.anim_ok = False
+            self.shim_y = int(meta.get("shimmer_y", int(self.H * 0.67)))
+            self.shim_h = self.H - self.shim_y
+        except (OSError, ValueError) as exc:
+            log("anim.json недоступен (%s) — встроенные параметры 1920x1080" % exc)
+        self.anim_ok = True
+        self.scale = self.W / 1920.0
+
+    def resize(self, width, height):
+        """Рендерим сразу в разрешении выхода: без дорогого масштабирования в commit."""
+        if width <= 0 or height <= 0:
+            return
+        if width == self.W and height == self.H:
+            return
+        self.c.lib.cairo_surface_destroy(self.master_surf)
+        self.c.lib.cairo_surface_destroy(self.bg_surf)
+        self.W = int(width)
+        self.H = int(height)
+        self.scale = self.W / 1920.0
+        self.block = max(2, int(round(6 * self.W / 1920.0)))
+        self.shim_y = int(self.H * 0.67)
+        self.shim_h = self.H - self.shim_y
+        self.master_buf = (c_char * (self.W * self.H * 4))()
+        self.master_addr = addressof(self.master_buf)
+        self.master_surf = self.c.image_surface_for_data(self.master_addr, self.W, self.H)
+        self.bg_buf = (c_char * (self.W * self.H * 4))()
+        self.bg_addr = addressof(self.bg_buf)
+        self.bg_surf = self.c.image_surface_for_data(self.bg_addr, self.W, self.H)
+        self.bg_key = None
+        self.lum_key = None
 
     def close(self):
         if self.lum_surf:
             self.c.lib.cairo_surface_destroy(self.lum_surf)
             self.lum_surf = None
-        if self.static_surf:
-            self.c.lib.cairo_surface_destroy(self.static_surf)
-            self.static_surf = None
-        for surf in self.shimmer:
-            self.c.lib.cairo_surface_destroy(surf)
-        self.shimmer = []
-        if self.day_surf:
-            self.c.lib.cairo_surface_destroy(self.day_surf)
-            self.day_surf = None
-        if self.night_surf:
-            self.c.lib.cairo_surface_destroy(self.night_surf)
-            self.night_surf = None
+        if self.tree_surf:
+            self.c.lib.cairo_surface_destroy(self.tree_surf)
+            self.tree_surf = None
         self.c.lib.cairo_surface_destroy(self.master_surf)
         self.c.lib.cairo_surface_destroy(self.bg_surf)
 
+    def theme_conf(self):
+        paths = [
+            os.environ.get("KOS_THEME_DEFAULT", "/etc/kos/theme.conf"),
+            "/persist/kos-theme.conf",
+            "/run/kos/theme-runtime.conf",
+        ]
+        stamps = []
+        for path in paths:
+            try:
+                info = os.stat(path)
+                stamps.append((path, info.st_mtime_ns, info.st_size))
+            except OSError:
+                stamps.append((path, None, None))
+        key = tuple(stamps)
+        if key != self.conf_key:
+            self.conf_key = key
+            self.conf_data = read_theme_conf()
+        return self.conf_data
+
     def curve(self, name, hour):
-        arr = self.curves[name]
+        if name == "night":
+            return night_amount(hour)
+        if name == "lum_y":
+            return luminary_y(hour)
+        if name == "sun_a":
+            return sun_alpha(hour)
+        if name == "moon_a":
+            return moon_alpha(hour)
+        arr = self.curves.get(name) or []
+        if not arr:
+            return 0.0
         n = len(arr)
         pos = (hour % 24.0) * 60.0 / self.curve_step
         i0 = int(pos) % n
@@ -586,59 +721,212 @@ class Scene:
         f = pos - int(pos)
         return arr[i0] * (1.0 - f) + arr[i1] * f
 
-    def update_bg(self, night):
-        if self.bg_n is not None and abs(night - self.bg_n) < BG_EPS:
-            return
+    def _managed_wallpaper(self, path):
+        if not path:
+            return True
+        p = os.path.normpath(path)
+        if p == os.path.join(WALL_DIR, BASE_WALL):
+            return True
+        if p == "/etc/kos/wallpaper.png":
+            return True
+        if p.startswith(WALL_DIR + "/wallpaper-") and p.endswith(".png"):
+            return True
+        if p.startswith(WALL_DIR + "/kos-newyear-") and p.endswith(".png"):
+            return True
+        if p.startswith("/run/kos/kos-newyear-wallpaper-") and p.endswith(".png"):
+            return True
+        return False
+
+    def detect_wallpaper_mode(self, now):
+        """dynamic — под wbg наша базовая подложка, рисуем небо сами;
+        custom — под wbg любая пользовательская картинка, слой прозрачный."""
+        if self.mode_cache is not None and now - self.mode_ts < 0.4:
+            return self.mode_cache
+        found = []
+        try:
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                try:
+                    with open("/proc/%s/comm" % name, "rb") as f:
+                        comm = f.read(64).decode("utf-8", "replace").strip()
+                except OSError:
+                    continue
+                if comm not in ("wbg", "swaybg"):
+                    continue
+                try:
+                    with open("/proc/%s/cmdline" % name, "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                parts = [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+                if len(parts) < 2:
+                    continue
+                path = None
+                for idx, arg in enumerate(parts):
+                    if arg in ("-s", "-i") and idx + 1 < len(parts):
+                        path = parts[idx + 1]
+                        break
+                if path is None:
+                    for arg in reversed(parts[1:]):
+                        if arg.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".qoi", ".ppm")):
+                            path = arg
+                            break
+                if path:
+                    found.append(path)
+        except OSError:
+            pass
+        mode = "dynamic"
+        for path in found:
+            if not self._managed_wallpaper(path):
+                mode = "custom"
+                break
+        self.mode_cache = mode
+        self.mode_ts = now
+        return mode
+
+    def update_bg(self, mode, night, bg_rgb, bg_deep_rgb, force=False):
+        key = (mode, round(night, 3), tuple(round(v, 2) for v in bg_rgb),
+               tuple(round(v, 2) for v in bg_deep_rgb))
+        if not force and key == self.bg_key:
+            return False
         c = self.c.lib
         cr = c.cairo_create(self.bg_surf)
         c.cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE)
-        c.cairo_set_source_surface(cr, self.day_surf, 0.0, 0.0)
-        c.cairo_paint(cr)
-        if night > 0.0005:
+        if mode == "dynamic":
+            pat = c.cairo_pattern_create_linear(0.0, 0.0, 0.0, float(self.H))
+            r, g, b = (bg_rgb[0] / 255.0, bg_rgb[1] / 255.0, bg_rgb[2] / 255.0)
+            c.cairo_pattern_add_color_stop_rgba(pat, 0.0, r, g, b, 1.0)
+            r, g, b = (bg_deep_rgb[0] / 255.0, bg_deep_rgb[1] / 255.0, bg_deep_rgb[2] / 255.0)
+            c.cairo_pattern_add_color_stop_rgba(pat, 1.0, r, g, b, 1.0)
+            c.cairo_set_source(cr, pat)
+            c.cairo_paint(cr)
+            c.cairo_pattern_destroy(pat)
+            vp = c.cairo_pattern_create_radial(
+                self.W * 0.5, self.H * 0.42, min(self.W, self.H) * 0.18,
+                self.W * 0.5, self.H * 0.42, max(self.W, self.H) * 0.78)
+            c.cairo_pattern_add_color_stop_rgba(vp, 0.0, 0.0, 0.0, 0.0, 0.0)
+            c.cairo_pattern_add_color_stop_rgba(vp, 0.55, 0.0, 0.0, 0.0, 0.0)
+            c.cairo_pattern_add_color_stop_rgba(vp, 1.0, 0.0, 0.0, 0.0, 0.20)
             c.cairo_set_operator(cr, CAIRO_OPERATOR_OVER)
-            c.cairo_set_source_surface(cr, self.night_surf, 0.0, 0.0)
-            c.cairo_paint_with_alpha(cr, night)
+            c.cairo_set_source(cr, vp)
+            c.cairo_paint(cr)
+            c.cairo_pattern_destroy(vp)
+        else:
+            c.cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0)
+            c.cairo_paint(cr)
+            if night > 0.0005:
+                r, g, b = (bg_rgb[0] / 255.0, bg_rgb[1] / 255.0, bg_rgb[2] / 255.0)
+                c.cairo_set_operator(cr, CAIRO_OPERATOR_OVER)
+                c.cairo_set_source_rgba(cr, r, g, b, min(0.42, 0.34 * night))
+                c.cairo_paint(cr)
         c.cairo_destroy(cr)
         c.cairo_surface_flush(self.bg_surf)
-        self.bg_n = night
+        self.bg_key = key
+        return True
 
-    def draw_shimmer(self, cr, now):
-        frames = self.shimmer
-        if not frames:
-            return
+    def draw_waves(self, cr, now, hour, st, still=False):
+        """Процедурные контурные волны: медленно дышат, идут и переливаются."""
         c = self.c.lib
-        n = len(frames)
-        pos = (now / self.shim_period) * n
-        i0 = int(pos) % n
-        i1 = (i0 + 1) % n
-        f = pos - int(pos)
-        r, g, b = self.wave_rgb
-        c.cairo_save(cr)
-        c.cairo_rectangle(cr, 0.0, float(self.shim_y), float(self.W), float(self.shim_h))
-        c.cairo_clip(cr)
-        c.cairo_translate(cr, 0.0, float(self.shim_y))
-        c.cairo_scale(cr, float(self.shim_scale), float(self.shim_scale))
-        for surf, weight in ((frames[i0], 1.0 - f), (frames[i1], f)):
-            if weight <= 0.002:
-                continue
-            pat = c.cairo_pattern_create_for_surface(surf)
-            c.cairo_pattern_set_filter(pat, CAIRO_FILTER_NEAREST)
-            c.cairo_pattern_set_extend(pat, CAIRO_EXTEND_NONE)
-            c.cairo_set_source_rgba(cr, r, g, b, weight)
-            c.cairo_mask(cr, pat)
-            c.cairo_pattern_destroy(pat)
-        c.cairo_restore(cr)
+        pal = palette_at(hour, self.theme_conf())
+        wave_far = state_rgb(st, "wave_far", pal["wave_far"])
+        wave_near = state_rgb(st, "wave_near", pal["wave_near"])
+        wave_hi = state_rgb(st, "wave_hi", pal["wave_hi"])
+        if self.mode == "custom":
+            wave_far = rgb_mix(wave_hi, (255, 255, 255), 0.35)
+            wave_near = rgb_mix(wave_hi, (255, 255, 255), 0.60)
+            wave_hi = (255, 255, 255)
+        W = float(self.W)
+        H = float(self.H)
+        scale = max(0.6, W / 1920.0)
+        t = 0.0 if still else (now % 100000.0)
+        lines = 58
+        steps = 40
+        step_x = W / float(steps)
+        hi_col = rgb_lighten(wave_hi, 0.45)
+        for i in range(lines):
+            tt = i / float(lines - 1)
+            base = H * (WAVE_TOP + (1.0 - WAVE_TOP) * (tt ** 1.05) + 0.006 * math.sin(tt * 19.0))
+            amp1 = H * (0.010 + 0.038 * tt)
+            f1 = 1.05 + 0.55 * math.sin(i * 0.73)
+            p1 = i * 0.62 + 1.6 * math.sin(i * 0.31)
+            amp2 = H * (0.004 + 0.014 * tt)
+            f2 = 3.1 + 1.4 * math.sin(i * 0.41)
+            p2 = i * 0.95 + 2.2 * math.cos(i * 0.23)
+            hill_amp = H * (0.010 + 0.022 * tt)
+            dirn = 1.0 if math.cos(i * 0.29) >= 0.0 else -1.0
+            drift1 = dirn * (0.10 + 0.05 * math.sin(i * 0.51)) * t
+            drift2 = -dirn * (0.16 + 0.08 * math.cos(i * 0.43)) * t
+            breathe = 1.0 + 0.16 * math.sin(t * 0.24 + i * 0.47)
+            pts = []
+            c.cairo_new_path(cr)
+            for k in range(steps + 1):
+                xn = k / float(steps)
+                y = (base
+                     + amp1 * breathe * math.sin(2.0 * math.pi * f1 * xn + p1 + drift1)
+                     + amp2 * breathe * math.sin(2.0 * math.pi * f2 * xn + p2 + drift2)
+                     - hill_amp * math.exp(-(((xn - HILL_X) / 0.15) ** 2)))
+                pts.append((xn * W, y))
+                if k == 0:
+                    c.cairo_move_to(cr, xn * W, y)
+                else:
+                    c.cairo_line_to(cr, xn * W, y)
+            base_col = rgb_mix(wave_far, wave_near, tt)
+            base_alpha = 0.48 + 0.38 * tt
+            accent = (i % 9 == 3)
+            if self.mode == "custom":
+                base_alpha = 0.30 + 0.24 * tt
+            if accent:
+                base_col = rgb_mix(base_col, wave_hi, 0.45)
+                base_alpha = min(0.92, base_alpha + 0.12)
+            c.cairo_set_source_rgba(cr, base_col[0] / 255.0, base_col[1] / 255.0,
+                                    base_col[2] / 255.0, base_alpha)
+            c.cairo_set_line_width(cr, (2.4 if accent else (1.8 if i % 5 == 0 else 1.25)) * scale)
+            c.cairo_stroke(cr)
+            # Подвижные блики: короткие яркие отрезки на гребнях (без градиентов).
+            n_glints = 2 if accent else (1 if i % 2 == 0 else 0)
+            for g in range(n_glints):
+                glen = W * (0.034 + 0.020 * (0.5 + 0.5 * math.sin(i * 0.83 + g * 2.1)))
+                speed = 24.0 + 18.0 * (0.5 + 0.5 * math.sin(i * 0.71 + g * 1.3))
+                off = (i * 137.0 + g * 0.47 * W + 0.11 * W * math.sin(i * 0.37 + g)) % max(1.0, W - glen)
+                gx = (off + dirn * speed * t) % max(1.0, W - glen)
+                gx1 = min(W, gx + glen)
+                x0 = gx
+                x1 = gx1
+                i0 = min(steps - 1, max(0, int(x0 / step_x)))
+                f0 = x0 / step_x - i0
+                y0 = pts[i0][1] * (1.0 - f0) + pts[i0 + 1][1] * f0
+                j1 = min(steps - 1, max(0, int(x1 / step_x)))
+                f1 = x1 / step_x - j1
+                y1 = pts[j1][1] * (1.0 - f1) + pts[j1 + 1][1] * f1
+                k_end = min(steps, int(x1 / step_x))
+                c.cairo_new_path(cr)
+                c.cairo_move_to(cr, x0, y0)
+                for k in range(i0 + 1, k_end + 1):
+                    if pts[k][0] <= x1 + 1e-6:
+                        c.cairo_line_to(cr, pts[k][0], pts[k][1])
+                c.cairo_line_to(cr, x1, y1)
+                glint_col = (255, 255, 255) if self.mode == "custom" else hi_col
+                c.cairo_set_source_rgba(cr, glint_col[0] / 255.0, glint_col[1] / 255.0,
+                                        glint_col[2] / 255.0, 0.62 if accent else 0.30)
+                c.cairo_set_line_width(cr, (2.2 if accent else 1.5) * scale)
+                c.cairo_stroke(cr)
 
     def draw_luminary(self, cr, hour, st):
-        sun_a = self.curve("sun_a", hour)
-        moon_a = self.curve("moon_a", hour)
+        sun_a = sun_alpha(hour)
+        moon_a = moon_alpha(hour)
         if sun_a <= 0.002 and moon_a <= 0.002:
             return
-        y = self.curve("lum_y", hour)
-        sun_rgb = hex_rgb(st.get("sun"), (232, 181, 106))
-        moon_rgb = hex_rgb(st.get("moon"), (219, 231, 245))
-        bg_rgb = hex_rgb(st.get("bg"), (13, 9, 6))
-        key = (int(round(hour * 720.0)) % (24 * 720), sun_rgb, moon_rgb, bg_rgb)
+        y = luminary_y(hour)
+        pal = palette_at(hour, self.theme_conf())
+        sun_rgb = state_rgb(st, "sun", pal["sun"])
+        moon_rgb = state_rgb(st, "moon", pal["moon"])
+        bg_rgb = state_rgb(st, "bg", pal["bg"])
+        cy = int(round(y * self.H))
+        sun_q = int(round(sun_a * 500.0))
+        moon_q = int(round(moon_a * 500.0))
+        key = (cy, sun_q, moon_q, tuple(int(round(v)) for v in sun_rgb),
+               tuple(int(round(v)) for v in moon_rgb), tuple(int(round(v)) for v in bg_rgb))
         if key != self.lum_key:
             buf = build_luminary_patch(sun_a, moon_a, sun_rgb, moon_rgb, bg_rgb,
                                        self.sun_r, self.moon_r)
@@ -655,7 +943,6 @@ class Scene:
         c = self.c.lib
         block = float(self.block)
         cx = int((self.W // self.block) * self.sun_x) * self.block
-        cy = int(round(y * self.H))
         tx = cx - PATCH * self.block
         ty = cy - PATCH * self.block
         c.cairo_save(cr)
@@ -670,35 +957,67 @@ class Scene:
         c.cairo_pattern_destroy(pat)
         c.cairo_restore(cr)
 
+    def draw_newyear_overlay(self, cr, now, st, still=False):
+        if not st.get("festive"):
+            return
+        c = self.c.lib
+        if not self.tree_tried:
+            self.tree_tried = True
+            self.tree_surf = self.c.load_png("/usr/share/kos/festive/dash-newyear.png")
+            if not self.tree_surf:
+                log("новогодний спрайт dash-newyear.png не найден")
+        W = float(self.W)
+        H = float(self.H)
+        t = 0.0 if still else (now % 100000.0)
+        # Снег — процедурные частицы, отдельный прозрачный слой поверх неба.
+        for k in range(56):
+            hx = hash2(k, 11, 3)
+            hy = hash2(k, 17, 5)
+            hs = hash2(k, 23, 7)
+            hp = hash2(k, 31, 11)
+            speed = 14.0 + 24.0 * hs
+            y = (hy * H + speed * t) % H
+            x = (hx * W + 18.0 * math.sin(t * (0.18 + 0.12 * hp) + k * 1.3)) % W
+            size = 2.0 if hs > 0.72 else 1.3
+            alpha = 0.30 + 0.35 * hp
+            c.cairo_set_source_rgba(cr, 0.86, 0.93, 1.0, alpha)
+            c.cairo_rectangle(cr, x, y, size, size)
+            c.cairo_fill(cr)
+        # Ёлка и подпись — прозрачный PNG-спрайт, не впечатанный в фон.
+        if self.tree_surf:
+            left = W * (204.0 / 1280.0)
+            top = H * (324.0 / 800.0)
+            sw = W * (360.0 / 1280.0)
+            sh = H * (200.0 / 800.0)
+            c.cairo_save(cr)
+            c.cairo_translate(cr, left, top)
+            c.cairo_scale(cr, sw / 360.0, sh / 200.0)
+            pat = c.cairo_pattern_create_for_surface(self.tree_surf)
+            c.cairo_pattern_set_filter(pat, CAIRO_FILTER_NEAREST)
+            c.cairo_pattern_set_extend(pat, CAIRO_EXTEND_NONE)
+            c.cairo_set_source(cr, pat)
+            c.cairo_rectangle(cr, 0.0, 0.0, 360.0, 200.0)
+            c.cairo_fill(cr)
+            c.cairo_pattern_destroy(pat)
+            c.cairo_restore(cr)
+
     def render_static(self, st, now, force=False):
         path = st.get("image") or os.path.join(WALL_DIR, "wallpaper.png")
         if not os.path.isfile(path):
             path = os.path.join(WALL_DIR, "wallpaper.png")
-        stamp = None
-        try:
-            info = os.stat(path)
-            stamp = (info.st_mtime_ns, info.st_size)
-        except OSError:
-            pass
-        if force or path != self.static_path or stamp != self.static_stamp:
-            surf = self.c.load_png(path)
-            if surf:
-                if self.static_surf:
-                    self.c.lib.cairo_surface_destroy(self.static_surf)
-                self.static_surf = surf
-                self.static_path = path
-                self.static_stamp = stamp
+        surf = self.c.load_png(path)
         c = self.c.lib
         cr = c.cairo_create(self.master_surf)
         c.cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE)
-        if self.static_surf:
-            sw = c.cairo_image_surface_get_width(self.static_surf)
-            sh = c.cairo_image_surface_get_height(self.static_surf)
+        if surf:
+            sw = c.cairo_image_surface_get_width(surf)
+            sh = c.cairo_image_surface_get_height(surf)
             c.cairo_save(cr)
             c.cairo_scale(cr, self.W / float(max(1, sw)), self.H / float(max(1, sh)))
-            c.cairo_set_source_surface(cr, self.static_surf, 0.0, 0.0)
+            c.cairo_set_source_surface(cr, surf, 0.0, 0.0)
             c.cairo_paint(cr)
             c.cairo_restore(cr)
+            c.cairo_surface_destroy(surf)
         else:
             c.cairo_set_source_rgba(cr, 0.05, 0.035, 0.024, 1.0)
             c.cairo_paint(cr)
@@ -706,23 +1025,23 @@ class Scene:
         c.cairo_surface_flush(self.master_surf)
         return state_hour(st, now), False
 
-    def render(self, st, now, force=False, still=False):
-        anim = bool(st.get("anim")) and self.anim_ok
-        if not anim:
-            return self.render_static(st, now, force=force)
+    def render(self, st, now, force=False, still=False, mode=None):
+        if mode is None:
+            mode = self.detect_wallpaper_mode(now)
+        self.mode = mode
         hour = state_hour(st, now)
-        night = max(0.0, min(1.0, self.curve("night", hour)))
-        self.update_bg(night)
-        wave = hex_rgb(st.get("wave_hi"), (234, 220, 203))
-        wave = rgb_lighten(wave, 0.30)
-        self.wave_rgb = (wave[0] / 255.0, wave[1] / 255.0, wave[2] / 255.0)
+        night = night_amount(hour)
+        pal = palette_at(hour, self.theme_conf())
+        bg_rgb = state_rgb(st, "bg", pal["bg"])
+        bg_deep_rgb = state_rgb(st, "bg_deep", pal["bg_deep"])
+        self.update_bg(mode, night, bg_rgb, bg_deep_rgb, force=force)
         ctypes.memmove(self.master_addr, self.bg_addr, self.W * self.H * 4)
         c = self.c.lib
         c.cairo_surface_mark_dirty(self.master_surf)
         cr = c.cairo_create(self.master_surf)
-        if not still:
-            self.draw_shimmer(cr, now)
+        self.draw_waves(cr, now, hour, st, still=still)
         self.draw_luminary(cr, hour, st)
+        self.draw_newyear_overlay(cr, now, st, still=still)
         c.cairo_destroy(cr)
         c.cairo_surface_flush(self.master_surf)
         return hour, not still
@@ -1097,6 +1416,10 @@ class OutputSurface:
         if (width, height) != (self.width, self.height):
             self.width = width
             self.height = height
+            try:
+                self.app.scene.resize(width, height)
+            except Exception as exc:  # noqa: BLE001
+                log("resize: %s" % exc)
             self.rebuild_buffers()
         self.configured = True
         self.app.need_render = True
@@ -1290,7 +1613,7 @@ class WaylandApp:
             if cur_motion != motion_ok:
                 motion_ok = cur_motion
                 state_changed = True
-            has_anim = bool(st.get("anim")) and self.scene.anim_ok
+            has_anim = self.scene.anim_ok
             live = has_anim and motion_ok
             now_mono = time.monotonic()
             timeout_ms = 250
@@ -1336,7 +1659,7 @@ class WaylandApp:
             if not do_render:
                 continue
             self.need_render = False
-            self.scene.render(st, time.time(), still=(has_anim and not motion_ok))
+            self.scene.render(st, time.time(), still=(not motion_ok))
             committed = False
             for osurf in list(self.surfaces.values()):
                 if self.commit(osurf):
@@ -1400,16 +1723,17 @@ def remove_pidfile():
 
 def read_theme_conf():
     conf = {
-        "day_bg": "#0d0906", "day_border": "#3a2819", "day_accent": "#e0a97a",
-        "night_bg": "#0a1018", "night_border": "#263a52", "night_text": "#dbe7f5",
+        "day_bg": "#0d0906", "day_panel": "#1a110b", "day_border": "#3a2819",
+        "day_accent": "#e0a97a", "day_text": "#eadccb", "day_muted": "#a6927e",
+        "night_bg": "#0a1018", "night_panel": "#121c2a", "night_border": "#263a52",
+        "night_accent": "#e8c9a8", "night_text": "#dbe7f5", "night_muted": "#8fa3bd",
         "sun_morning": "#e8b56a", "sun_evening": "#e07a45", "moon": "#dbe7f5",
     }
-    paths = [os.environ.get("KOS_THEME_DEFAULT", "/etc/kos/theme.conf")]
-    try:
-        if os.path.exists("/persist/kos-theme.conf"):
-            paths.append("/persist/kos-theme.conf")
-    except OSError:
-        pass
+    paths = [
+        os.environ.get("KOS_THEME_DEFAULT", "/etc/kos/theme.conf"),
+        "/persist/kos-theme.conf",
+        "/run/kos/theme-runtime.conf",
+    ]
     for path in paths:
         try:
             with open(path, encoding="utf-8") as f:
@@ -1428,33 +1752,16 @@ def read_theme_conf():
 
 def theme_state_at(scene, hour):
     conf = read_theme_conf()
-    h = float(hour) % 24.0
-    night = scene.curve("night", h) if scene.anim_ok else 0.0
-    day_bg = hex_rgb(conf["day_bg"], (13, 9, 6))
-    night_bg = hex_rgb(conf["night_bg"], (10, 16, 24))
-    bg = rgb_mix(day_bg, night_bg, night)
-    day_wh = rgb_mix(hex_rgb(conf["day_border"], (58, 40, 25)),
-                     hex_rgb(conf["day_accent"], (224, 169, 122)), 0.25)
-    night_wh = rgb_mix(hex_rgb(conf["night_border"], (38, 58, 82)),
-                       hex_rgb(conf["night_text"], (219, 231, 245)), 0.25)
-    wave = rgb_mix(day_wh, night_wh, night)
-    morning = hex_rgb(conf["sun_morning"], (232, 181, 106))
-    evening = hex_rgb(conf["sun_evening"], (224, 122, 69))
-    if h <= 5.0 or h >= 21.0:
-        sun = evening
-    elif h < 7.0:
-        sun = rgb_mix(evening, morning, _smoothstep((h - 5.0) / 2.0))
-    elif h <= 16.0:
-        sun = morning
-    else:
-        sun = rgb_mix(morning, evening, _smoothstep((h - 16.0) / 5.0))
-    to_hex = lambda c: "#%02x%02x%02x" % (clamp8(c[0]), clamp8(c[1]), clamp8(c[2]))
+    pal = palette_at(hour, conf)
     return {
-        "bg": to_hex(bg),
-        "wave_hi": to_hex(wave),
-        "sun": to_hex(sun),
-        "moon": conf["moon"],
-        "night": int(round(night * 1000)),
+        "bg": to_hex(pal["bg"]),
+        "bg_deep": to_hex(pal["bg_deep"]),
+        "wave_far": to_hex(pal["wave_far"]),
+        "wave_near": to_hex(pal["wave_near"]),
+        "wave_hi": to_hex(pal["wave_hi"]),
+        "sun": to_hex(pal["sun"]),
+        "moon": to_hex(pal["moon"]),
+        "night": int(round(pal["night"] * 1000)),
     }
 
 
@@ -1463,7 +1770,28 @@ def _smoothstep(t):
     return t * t * (3.0 - 2.0 * t)
 
 
-def dump_png(scene, path, hour=None):
+def festive_enabled():
+    for path in ("/run/kos/wallpaper.state", "/persist/kos-festive.conf", "/run/kos/kos-festive.conf"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for raw in f:
+                    line = raw.strip()
+                    if path.endswith("wallpaper.state"):
+                        if line.startswith("festive="):
+                            return line.split("=", 1)[1].strip().lower() in ("1", "true", "yes", "on")
+                    elif line == "enabled=1":
+                        return True
+        except OSError:
+            pass
+    try:
+        with open("/etc/kos/festive.conf", encoding="utf-8") as f:
+            return any(raw.strip() == "enabled=1" for raw in f)
+    except OSError:
+        pass
+    return os.path.exists("/run/kos/festive") or os.path.exists("/persist/kos-festive")
+
+
+def dump_png(scene, path, hour=None, mode=None, festive=None, phase=None):
     st = read_state()
     now = time.time()
     if hour is not None:
@@ -1473,13 +1801,21 @@ def dump_png(scene, path, hour=None):
         st["epoch"] = now
         st["anim"] = True
         st.update(theme_state_at(scene, hour))
-    scene.render(st, now, force=True)
+    if festive is None:
+        festive = bool(st.get("festive")) or festive_enabled()
+    st["festive"] = bool(festive)
+    if phase is not None:
+        now = 1700000000.0 + float(phase)
+        if hour is None:
+            st["flow"] = False
+            st["epoch"] = now
+    scene.render(st, now, force=True, mode=mode)
     rc = scene.c.lib.cairo_surface_write_to_png(scene.master_surf, os.fsencode(path))
     if rc != 0:
         log("не удалось записать %s (cairo status %d)" % (path, rc))
         return 1
     h = state_hour(st, now)
-    log("кадр сохранён: %s (час %.2f)" % (path, h))
+    log("кадр сохранён: %s (час %.2f, режим %s, festive=%s)" % (path, h, mode or scene.mode, st["festive"]))
     return 0
 
 
@@ -1499,17 +1835,15 @@ def selftest():
         wl = None
         ok = False
     scene = Scene(cairo)
-    if scene.anim_ok:
-        log("ассеты анимации: ok (%dx%d, бликов %d)" % (scene.W, scene.H, len(scene.shimmer)))
-    else:
-        log("ассеты анимации: НЕТ (%s)" % os.path.join(ANIM_DIR, "anim.json"))
-        ok = False
+    log("процедурные волны и светило: ok (%dx%d, block %d, festive=%s)" % (
+        scene.W, scene.H, scene.block, festive_enabled()))
+    if not os.path.isfile(os.path.join(WALL_DIR, BASE_WALL)):
+        log("нет базовой подложки %s — останется /etc/kos/wallpaper.png" % os.path.join(WALL_DIR, BASE_WALL))
     st = read_state()
     now = time.time()
     h = state_hour(st, now)
-    log("состояние: mode=%s flow=%s час=%.2f night=%.2f anim=%s" % (
-        st.get("mode"), st.get("flow"), h, scene.curve("night", h) if scene.anim_ok else -1,
-        st.get("anim")))
+    log("состояние: mode=%s flow=%s час=%.2f night=%.2f festive=%s" % (
+        st.get("mode"), st.get("flow"), h, night_amount(h), st.get("festive")))
     scene.close()
     if wl is not None:
         pass
@@ -1534,13 +1868,34 @@ def main():
             except (IndexError, ValueError):
                 log("--hour ждёт число 0..23")
                 return 2
+        mode = None
+        if "--mode" in argv:
+            try:
+                mode = argv[argv.index("--mode") + 1]
+            except IndexError:
+                log("--mode ждёт auto|dynamic|custom")
+                return 2
+            if mode not in ("dynamic", "custom"):
+                mode = None
+        festive = None
+        if "--festive" in argv:
+            festive = True
+        if "--no-festive" in argv:
+            festive = False
+        phase = None
+        if "--phase" in argv:
+            try:
+                phase = float(argv[argv.index("--phase") + 1])
+            except (IndexError, ValueError):
+                log("--phase ждёт число секунд")
+                return 2
         try:
             cairo = Cairo()
         except Exception as exc:  # noqa: BLE001
             log("нет libcairo: %s" % exc)
             return 1
         scene = Scene(cairo)
-        rc = dump_png(scene, path, hour=hour)
+        rc = dump_png(scene, path, hour=hour, mode=mode, festive=festive, phase=phase)
         scene.close()
         return rc
     once = "--once" in argv

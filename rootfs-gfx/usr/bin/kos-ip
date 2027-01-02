@@ -1,7 +1,117 @@
 #!/bin/sh
-# kOS — IPv4-адрес для Waybar (первый не-loopback).
-ip=$(ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ {print $2; exit}')
-[ -z "$ip" ] && ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 !~ /^(addr:)?127\./ {print $2; exit}')
-ip=${ip#addr:}
-[ -z "$ip" ] && ip="offline"
-printf '%s\n' "${ip%%/*}"
+# ==============================================================================
+# kOS — индикатор сети для Waybar и IPv4-адрес для скриптов.
+# ==============================================================================
+# Использование:
+#   kos-ip            IPv4-адрес первого не-loopback интерфейса (или offline)
+#   kos-ip --waybar   JSON для Waybar: {"text","tooltip","class"}
+#
+# Значок отражает реальное состояние, а не просто наличие IP:
+#   connected     — есть активное подключение (Wi-Fi или проводное)
+#   connecting    — идёт подключение
+#   disconnected  — Wi-Fi включён, но активного подключения нет
+#   off           — Wi-Fi выключен или NetworkManager не запущен
+#
+# Если NetworkManager недоступен, остаётся запасная проверка по IP
+# (как раньше): есть адрес — «connected», нет — «off».
+# ==============================================================================
+
+I_WIFI=$(printf '\357\207\253')   # nf-fa-wifi
+I_GLOBE=$(printf '\357\202\254')  # nf-fa-globe (проводная сеть)
+I_OFF=$(printf '\357\201\236')    # nf-fa-ban
+
+usage() {
+    echo "kos-ip — индикатор сети kOS"
+    echo "  kos-ip            IPv4-адрес (или offline)"
+    echo "  kos-ip --waybar   JSON для Waybar (text/tooltip/class)"
+}
+
+json_escape() {
+    printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+first_ip() { # $1 — предпочтительное устройство (может быть пустым)
+    _dev=$1
+    if [ -n "$_dev" ] && [ -d "/sys/class/net/$_dev" ]; then
+        _ip=$(ip -4 -o addr show dev "$_dev" 2>/dev/null | awk '$4 !~ /^127\./ {print $4; exit}')
+        [ -n "$_ip" ] && { printf '%s' "${_ip%%/*}"; return 0; }
+    fi
+    _ip=$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" && $4 !~ /^127\./ {print $4; exit}')
+    [ -z "$_ip" ] && _ip=$(ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ {print $2; exit}')
+    [ -z "$_ip" ] && _ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 !~ /^(addr:)?127\./ {print $2; exit}')
+    _ip=${_ip#addr:}
+    [ -n "$_ip" ] && printf '%s' "${_ip%%/*}"
+}
+
+waybar_json() {
+    _icon=$I_OFF
+    _class=off
+    _tip="NetworkManager не запущен"
+    _nm_ok=0
+
+    if command -v nmcli >/dev/null 2>&1 && _gen=$(nmcli -t general status 2>/dev/null) && [ -n "$_gen" ]; then
+        _nm_ok=1
+        _state=${_gen%%:*}
+        _radio=$(nmcli radio wifi 2>/dev/null | head -n 1)
+        _devs=$(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null)
+
+        _wifi=$(printf '%s\n' "$_devs" | awk -F: '$2 == "wifi" && $3 ~ /^connected/ {print; exit}')
+        _eth=$(printf '%s\n' "$_devs" | awk -F: '($2 == "ethernet" || $2 == "802-3-ethernet") && $3 ~ /^connected/ {print; exit}')
+        _connecting=$(printf '%s\n' "$_devs" | awk -F: '$2 != "loopback" && $3 == "connecting" {print; exit}')
+
+        if [ -n "$_wifi" ]; then
+            _dev=$(printf '%s' "$_wifi" | cut -d: -f1)
+            _conn=$(printf '%s' "$_wifi" | cut -d: -f4-)
+            _ip=$(first_ip "$_dev")
+            _sig=$(nmcli -t -f IN-USE,SIGNAL device wifi list 2>/dev/null | awk -F: '$1 == "*" {print $2; exit}')
+            _icon=$I_WIFI
+            _class=connected
+            _tip="Wi-Fi: ${_conn:-подключено}"
+            [ -n "$_sig" ] && _tip="$_tip · сигнал ${_sig}%"
+            [ -n "$_ip" ] && _tip="$_tip · IP $_ip"
+        elif [ -n "$_eth" ]; then
+            _dev=$(printf '%s' "$_eth" | cut -d: -f1)
+            _conn=$(printf '%s' "$_eth" | cut -d: -f4-)
+            _ip=$(first_ip "$_dev")
+            _icon=$I_GLOBE
+            _class=connected
+            _tip="Проводная сеть: ${_conn:-подключено}"
+            [ -n "$_ip" ] && _tip="$_tip · IP $_ip"
+        elif [ "$_radio" = "disabled" ]; then
+            _icon=$I_OFF
+            _class=off
+            _tip="Wi-Fi выключен"
+        elif [ "$_state" = "connecting" ] || [ -n "$_connecting" ]; then
+            _icon=$I_WIFI
+            _class=connecting
+            _tip="Подключение…"
+        else
+            _icon=$I_WIFI
+            _class=disconnected
+            _tip="Нет подключения"
+            if [ "$_radio" = "enabled" ]; then
+                _tip="Wi-Fi включён · нет подключения"
+            fi
+        fi
+    else
+        _ip=$(first_ip "")
+        if [ -n "$_ip" ]; then
+            _icon=$I_GLOBE
+            _class=connected
+            _tip="Сеть: IP $_ip"
+        fi
+    fi
+
+    printf '{"text":"%s","tooltip":"%s","class":"%s"}\n' \
+        "$(json_escape "$_icon")" "$(json_escape "$_tip")" "$(json_escape "$_class")"
+}
+
+case "${1:-}" in
+    --waybar|-w) waybar_json ;;
+    -h|--help|help) usage ;;
+    *)
+        ip=$(first_ip "")
+        [ -z "$ip" ] && ip="offline"
+        printf '%s\n' "$ip"
+        ;;
+esac

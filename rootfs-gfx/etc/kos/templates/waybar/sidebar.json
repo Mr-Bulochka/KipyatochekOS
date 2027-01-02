@@ -27,7 +27,7 @@
   "custom/side-home": {
     "format": "   @T_HOME@",
     "tooltip": false,
-    "on-click": "kos-sidebar home || swaymsg workspace \"1:home\""
+    "on-click": "kos-sidebar home"
   },
   "custom/side-term": {
     "format": "   @T_TERM@",

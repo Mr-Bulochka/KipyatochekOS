@@ -76,7 +76,7 @@ rootfs-gfx/             графический слой
                         shrc и kos-brand)
   etc/kos/shrc          приветствие интерактивного shell с ASCII-чашкой
   etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
-  etc/kosb/             стартовая страница и расширение kOSb
+  usr/share/kosb/       стартовая страница kOSb (file://, PNG-спрайт)
   etc/apk/repositories, etc/apk/keys/kos@kipyatochek.rsa.pub  локальный
                         APK-репозиторий kOS и его публичный ключ
   usr/share/kos/repo/x86_64/  .apk и подписанный APKINDEX.tar.gz (kos-tools,
@@ -145,7 +145,7 @@ rust/                   исходники на Rust (kos-fetch, kos-snake, kos-
                         и др.)
 games/                  исходники игр (solitaire, doom)
 kernel/                 экспериментальное ядро на Rust (milestone 11)
-kosb/                   браузер kOSb (Chromium + расширение)
+kosb/                   браузер kOSb (лаунчер и стартовая страница для Chromium)
 build/                  сборка образов, генераторы, запуск и тесты в QEMU
 tests/                  автотесты скриптов, шаблонов, ярлыков и гигиены
 docs/                   эта документация

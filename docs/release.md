@@ -241,10 +241,10 @@ python build\mkrelease.py check docs\release.md
 
 ## Проверка бета-релиза
 
-- Прогнать лёгкие автотесты: `sh tests/run-tests.sh` (76 тестов: скрипты,
+- Прогнать лёгкие автотесты: `sh tests/run-tests.sh` (скрипты,
   шаблоны Waybar, генератор обоев с пиксельным светилом, реестр приложений,
   `kos-shortcuts`, kOSb и гигиена репозитория), а также
-  `python rust/test_build_scripts.py` и `python kosb/test_extension.py`.
+  `python rust/test_build_scripts.py`.
 - Собрать образ и ISO: `powershell -ExecutionPolicy Bypass -File build\build-beta.ps1`
   (для новогоднего издания — с `-Newyear`).
 - Загрузить ISO в QEMU (BIOS и UEFI):

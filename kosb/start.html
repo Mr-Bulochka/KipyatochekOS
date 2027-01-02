@@ -4,84 +4,47 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>kOSb — kipyatochekOS Browser</title>
+<title>kOSb — браузер kOS на базе Chromium</title>
 <link rel="stylesheet" href="start.css">
 </head>
 <body>
-  <div class="logo" role="img" aria-label="kOSb — пиксельная кружка с паром и >_">
-    <svg viewBox="0 0 32 24" width="192" height="144" shape-rendering="crispEdges" aria-hidden="true">
-      <!-- пар -->
-      <g fill="#e0a97a">
-        <rect x="8" y="1" width="1" height="1"/><rect x="10" y="1" width="1" height="1"/>
-        <rect x="9" y="2" width="1" height="1"/><rect x="11" y="2" width="1" height="1"/>
-        <rect x="8" y="3" width="1" height="1"/><rect x="10" y="3" width="1" height="1"/>
-        <rect x="16" y="1" width="1" height="1"/><rect x="18" y="1" width="1" height="1"/>
-        <rect x="17" y="2" width="1" height="1"/><rect x="19" y="2" width="1" height="1"/>
-        <rect x="16" y="3" width="1" height="1"/><rect x="18" y="3" width="1" height="1"/>
-      </g>
-      <!-- ручка кружки -->
-      <path d="M22 8h5v8h-5z M23 10h3v4h-3z" fill="#eadccb" fill-rule="evenodd"/>
-      <!-- корпус кружки -->
-      <rect x="4" y="6" width="18" height="12" fill="#eadccb"/>
-      <!-- >_ на кружке -->
-      <g fill="#1a110b">
-        <rect x="7" y="9" width="2" height="1"/>
-        <rect x="8" y="10" width="2" height="1"/>
-        <rect x="9" y="11" width="2" height="1"/>
-        <rect x="8" y="12" width="2" height="1"/>
-        <rect x="7" y="13" width="2" height="1"/>
-        <rect x="12" y="13" width="5" height="2"/>
-      </g>
-      <!-- линия-подставка -->
-      <rect x="3" y="20" width="21" height="2" fill="#e0a97a"/>
-    </svg>
-  </div>
-  <div class="tag">kipyatochekOS browser · Chromium-based</div>
+<main class="page">
+  <header class="brand">
+    <img class="logo" src="logo.png" width="128" height="128" alt="kOS — пиксельная кружка с паром и >_">
+    <h1>kOSb</h1>
+    <p class="tag">браузер kOS на базе Chromium</p>
+  </header>
 
-  <div class="search-wrap">
-    <form class="search" id="search-form" action="https://duckduckgo.com/" method="get" autocomplete="off">
-      <input id="q" name="q" type="text" placeholder="Поиск, адрес или история  →  Enter" autofocus spellcheck="false" aria-label="Поиск или адрес" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false">
-      <button type="submit">GO</button>
-    </form>
-    <div class="suggest" id="suggest" role="listbox" aria-label="Подсказки" hidden></div>
-    <div class="engines" id="engines" role="group" aria-label="Поисковик">
-      <button type="button" class="engine" data-engine="ddg">DuckDuckGo</button>
-      <button type="button" class="engine" data-engine="google">Google</button>
-      <button type="button" class="engine" data-engine="yandex">Яндекс</button>
-      <button type="button" class="engine" data-engine="brave">Brave</button>
-      <button type="button" class="engine" data-engine="wiki">Википедия</button>
-    </div>
+  <form class="search" id="search-form" action="https://duckduckgo.com/" method="get" autocomplete="off">
+    <input id="q" name="q" type="text" placeholder="Поиск или адрес" autofocus spellcheck="false" aria-label="Поиск или адрес">
+    <button type="submit" aria-label="Найти">→</button>
+  </form>
+
+  <div class="engines" id="engines" role="group" aria-label="Поисковик">
+    <button type="button" class="engine" data-engine="ddg">DuckDuckGo</button>
+    <button type="button" class="engine" data-engine="google">Google</button>
+    <button type="button" class="engine" data-engine="yandex">Яндекс</button>
+    <button type="button" class="engine" data-engine="brave">Brave</button>
+    <button type="button" class="engine" data-engine="wiki">Википедия</button>
   </div>
 
-  <div class="tiles" id="tiles"></div>
+  <section class="tiles" id="tiles" aria-label="Быстрые ссылки"></section>
+  <button type="button" class="add-toggle" id="add-toggle">+ ссылка</button>
 
   <form class="add-form" id="add-form" hidden autocomplete="off">
-    <input id="add-name" type="text" placeholder="Название" maxlength="40" aria-label="Название закладки">
-    <input id="add-url" type="text" placeholder="https://example.com" aria-label="Адрес закладки">
+    <input id="add-name" type="text" placeholder="Название" maxlength="40" aria-label="Название">
+    <input id="add-url" type="text" placeholder="https://example.com" aria-label="Адрес">
     <button type="submit">Добавить</button>
     <button type="button" class="secondary" id="add-cancel">Отмена</button>
     <div class="add-error" id="add-error" role="alert"></div>
   </form>
 
-  <div class="keys">
-    <kbd>/</kbd> поиск · <kbd>j</kbd>/<kbd>k</kbd> скролл · <kbd>f</kbd>/<kbd>F</kbd> ссылки · <kbd>T</kbd> вкладки · <kbd>V</kbd> верт. вкладки · <kbd>\</kbd> сплит · <kbd>R</kbd> читалка · <kbd>D</kbd> тёмная тема · <kbd>,</kbd> настройки · <kbd>?</kbd> справка
-  </div>
-
-  <div class="links">
-    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/history.html">История</a>
-    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/bookmarks.html">Закладки</a>
-    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/tabs.html">Вкладки</a>
-    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/split.html">Сплит-вью</a>
-    <a href="chrome-extension://elleenocadebamblnnbjpkknaabhpfee/settings.html">Настройки</a>
-  </div>
-
-  <div class="status">
-    <b>kOS</b> — kOSb 0.4.0-alpha<br>
-    <span class="quote">«Всё ещё кипяток.»</span>
-    <div class="privacy-line" id="privacy-line"></div>
-  </div>
-
-<script src="shared.js"></script>
+  <footer class="foot">
+    <span>kOSb 0.4.0-alpha</span>
+    <span class="sep">·</span>
+    <span>Ctrl+H история · Ctrl+Shift+O закладки</span>
+  </footer>
+</main>
 <script src="start.js"></script>
 </body>
 </html>

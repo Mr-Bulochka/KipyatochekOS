@@ -206,7 +206,14 @@ def main():
             with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=0, compresslevel=6) as gz:
                 for entry in ordered:
                     # setuid/setgid срезаем: в alpha не нужны и опасны.
-                    entry.mode &= ~0o6000
+                    # Исключение — dbus-daemon-launch-helper: без setuid root
+                    # системный D-Bus не активирует wpa_supplicant и сервисы NM.
+                    # В apk он root:messagebus 4750, а mkcpio пишет uid/gid 0:0,
+                    # поэтому добавляем o+rx, чтобы его мог запустить messagebus.
+                    if entry.name == "usr/libexec/dbus-daemon-launch-helper":
+                        entry.mode = (entry.mode | 0o4000 | 0o005) & 0o4777
+                    else:
+                        entry.mode &= ~0o6000
                     write_entry(gz, entry, ino=ino)
                     ino += 1
                 write_entry(gz, Entry("TRAILER!!!", 0, "file"), ino=ino)

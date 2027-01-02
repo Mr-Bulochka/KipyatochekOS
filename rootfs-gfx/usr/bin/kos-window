@@ -17,9 +17,9 @@
 #   kos-window restore-next | restore <id> | minimize [id] | maximize [id]
 #   kos-window close [id] | status | list | reload | ping
 #
-# Демон также убирает виджеты рабочего стола 1:home (kos-desktop, kos-dash,
-# kos-fetch, kos-sys, новогодние спрайты) на скрытый стол 9:home-widgets,
-# пока на 1:home открыто обычное окно приложения, и возвращает их, когда окон нет.
+# Демон также при первом появлении окна приложения делает его плавающим:
+# 75% ширины и 70% высоты экрана, по центру с каскадом (следующие окна
+# смещаются вниз-вправо). Виджеты и диалоги 1:home остаются на месте.
 #
 # Python-код лежит в heredoc, чтобы sh -n (тесты) проверял оболочку.
 # ==============================================================================
@@ -64,16 +64,21 @@ TRAY_STEP_Y = 32
 TRAY_COLS = 8
 POLL_INTERVAL = 0.05
 
-HOME_WS = "1:home"
-HIDDEN_WIDGET_WS = "9:home-widgets"
-HOME_WIDGET_APP_IDS = (
+# Окна приложений, которым kos-window сам задаёт размер/позицию (70–75%
+# экрана, центр, каскад). Виджеты и диалоги 1:home раскладывает
+# kos-arrange-once, поэтому их не трогаем.
+AUTO_PLACE_SKIP = {
     "kos-desktop", "kos-dash", "kos-fetch", "kos-sys",
-    "kos-newyear-welcome", "kos-newyear-dash",
-)
-HOME_IGNORED_APP_IDS = (
-    "kos-menu", "kos-keys", "kos-power", "kos-games",
-    "kos-cal", "kos-cal-pixel", "kos-newyear-salute",
-)
+    "kos-newyear-welcome", "kos-newyear-salute", "kos-newyear-dash",
+    "kos-menu", "kos-games", "kos-keys", "kos-power",
+    "kos-cal", "kos-cal-pixel", "kos-welcome", "kos-snake",
+    "kos-settings-pixel", "kos-shortcut-wizard",
+}
+AUTO_PLACE_W_RATIO = 0.75
+AUTO_PLACE_H_RATIO = 0.70
+CASCADE_X = 28
+CASCADE_Y = 12
+CASCADE_SLOTS = 4
 
 FALLBACK_COLORS = {
     "BG_DEEP": "#080503",
@@ -1449,6 +1454,9 @@ class Daemon:
         self.minimize_hints = {}
         self.maximized = {}
         self.pending_restore = {}
+        self.pending_place = {}
+        self.placed_views = set()
+        self.place_seq = 0
         self.compensated = set()
         self.pending_actions = []
         self.pending_close = []
@@ -1618,6 +1626,10 @@ class Daemon:
         for vid in list(self.pending_restore.keys()):
             if vid not in self.all_view_ids:
                 self.pending_restore.pop(vid, None)
+        for vid in list(self.pending_place.keys()):
+            if vid not in self.all_view_ids:
+                self.pending_place.pop(vid, None)
+        self.placed_views &= self.all_view_ids
         for vid in list(self.compensated):
             if vid not in self.all_view_ids:
                 self.compensated.discard(vid)
@@ -1679,51 +1691,64 @@ class Daemon:
             log("compensate kos-welcome id=%d th=%d -> 1084x%d @%d,%d" % (
                 vid, th, new_h, base_x, new_y))
 
-    def _sync_home_widgets(self, analysis):
+    def _auto_place_rect(self, analysis, v, shift_x, shift_y):
+        out = v.get("out") or self._output_info(analysis, v.get("output", ""))
+        orc = out.get("rect") or (0, 0, 1280, 800)
+        ow, oh = int(orc[2]), int(orc[3])
+        if ow < 100 or oh < 100:
+            orc = (0, 0, 1280, 800)
+            ow, oh = 1280, 800
+        w = int(round(ow * AUTO_PLACE_W_RATIO))
+        h = int(round(oh * AUTO_PLACE_H_RATIO))
+        w = max(420, min(w, ow - 32))
+        h = max(280, min(h, oh - 32))
+        base_x = orc[0] + (ow - w) // 2
+        base_y = orc[1] + (oh - h) // 2
+        # Не заезжаем под нижний док и за правый край экрана.
+        dock_margin = 76 if oh >= 700 else 16
+        max_x = orc[0] + ow - w - 16
+        max_y = orc[1] + oh - h - dock_margin
+        if max_x < orc[0] + 8:
+            max_x = orc[0] + 8
+        if max_y < orc[1] + 8:
+            max_y = orc[1] + 8
+        x = max(orc[0] + 8, min(base_x + shift_x, max_x))
+        y = max(orc[1] + 8, min(base_y + shift_y, max_y))
+        return (x, y, w, h)
+
+    def _place_new_windows(self, analysis):
         if self.sway is None:
             return
         views = analysis.get("views") or {}
-        home_app = False
-        welcome_open = False
-        widgets = []
-        for v in views.values():
+        active = []
+        for vid, v in views.items():
+            if not v.get("visible") or int(v.get("fullscreen") or 0) != 0:
+                continue
             app_id = v.get("app_id") or ""
-            ws_name = ((v.get("ws") or {}).get("name") or "")
-            if ws_name == HOME_WS:
-                if app_id == "kos-welcome":
-                    welcome_open = True
-                if app_id not in HOME_WIDGET_APP_IDS and app_id not in HOME_IGNORED_APP_IDS:
-                    home_app = True
-            if app_id in HOME_WIDGET_APP_IDS and v.get("id") is not None:
-                widgets.append((v["id"], app_id, ws_name))
-        if not widgets:
+            if not app_id or app_id in AUTO_PLACE_SKIP:
+                continue
+            active.append((vid, v))
+        if not active:
+            self.place_seq = 0
             return
-        cmds = []
-        restored = False
-        for vid, app_id, ws_name in widgets:
-            hide = home_app and not (app_id == "kos-newyear-welcome" and welcome_open)
-            if hide and ws_name == HOME_WS:
-                cmds.append('[con_id=%d] move container to workspace "%s"' % (vid, HIDDEN_WIDGET_WS))
-            elif not hide and ws_name == HIDDEN_WIDGET_WS:
-                cmds.append('[con_id=%d] move container to workspace "%s"' % (vid, HOME_WS))
-                restored = True
-        if cmds:
-            self.sway.command("; ".join(cmds))
-            log("home widgets: %s" % ("; ".join(cmds)))
-            if restored:
-                self._schedule_arrange()
-
-    def _schedule_arrange(self):
-        try:
-            env = os.environ.copy()
-            env["KOS_ARRANGE_KEEP_CURSOR"] = "1"
-            subprocess.Popen(["/usr/bin/kos-arrange-once"],
-                             stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL,
-                             env=env, start_new_session=True)
-        except Exception as exc:
-            log("home arrange failed: %r" % (exc,))
+        for vid, v in sorted(active):
+            if vid in self.placed_views or vid in self.pending_place:
+                continue
+            slot = self.place_seq % CASCADE_SLOTS
+            self.place_seq += 1
+            x, y, w, h = self._auto_place_rect(analysis, v, slot * CASCADE_X, slot * CASCADE_Y)
+            self.placed_views.add(vid)
+            self.pending_place[vid] = {
+                "rect": (x, y, w, h),
+                "deadline": time.monotonic() + 0.25,
+                "attempts": 0,
+            }
+            self.sway.command(
+                "[con_id=%d] floating enable; [con_id=%d] resize set %d %d; "
+                "[con_id=%d] move absolute position %d %d" % (
+                    vid, vid, w, h, vid, x, y))
+            log("place id=%d app=%s rect=%d,%d %dx%d slot=%d" % (
+                vid, v.get("app_id"), x, y, w, h, slot))
 
     def reconcile(self, analysis=None):
         if analysis is None:
@@ -1731,7 +1756,7 @@ class Daemon:
         self._ensure_output_rects(analysis)
         self._update_minimized(analysis)
         self._maybe_compensate(analysis)
-        self._sync_home_widgets(analysis)
+        self._place_new_windows(analysis)
 
         if self.wl is None or not self.wl.valid:
             return
@@ -1915,6 +1940,7 @@ class Daemon:
         }
         self.maximized.pop(vid, None)
         self.pending_restore.pop(vid, None)
+        self.pending_place.pop(vid, None)
         self.sway.command("[con_id=%d] move to scratchpad" % vid)
         log("minimize id=%d app=%s floating=%s" % (vid, v.get("app_id"), was_floating))
         self.reconcile_requested = True
@@ -1935,6 +1961,7 @@ class Daemon:
             self.sway.command(cmd)
             self.minimized.pop(vid, None)
             self.minimize_hints.pop(vid, None)
+            self.pending_place.pop(vid, None)
             log("restore hidden id=%d floating=%s" % (vid, was_floating))
             self.reconcile_requested = True
             return True, "ok"
@@ -1945,20 +1972,7 @@ class Daemon:
             return False, "window not found"
         self.minimized.pop(vid, None)
         self.minimize_hints.pop(vid, None)
-        cur_ws = ""
-        try:
-            ws_list = self.sway.request(self.sway.GET_WORKSPACES)
-            for ws in ws_list or []:
-                if ws.get("focused"):
-                    cur_ws = ws.get("name") or ""
-                    break
-        except Exception:
-            pass
-        v_ws = (v.get("ws") or {}).get("name", "")
-        if cur_ws and v_ws and v_ws != cur_ws:
-            self.sway.command("[con_id=%d] move container to workspace current; [con_id=%d] focus" % (vid, vid))
-        else:
-            self.sway.command("[con_id=%d] focus" % vid)
+        self.sway.command("[con_id=%d] focus" % vid)
         self.reconcile_requested = True
         return True, "ok"
 
@@ -2001,6 +2015,7 @@ class Daemon:
             v = analysis["views"].get(vid)
         if v is None:
             return False, "window not found"
+        self.pending_place.pop(vid, None)
         if vid in self.maximized:
             saved = self.maximized.pop(vid)
             cmds = []
@@ -2064,6 +2079,8 @@ class Daemon:
         if v is None:
             return False, "window not found"
         pid = v.get("pid")
+        self.pending_place.pop(vid, None)
+        self.pending_restore.pop(vid, None)
         self.sway.command("[con_id=%d] kill" % vid)
         if isinstance(pid, int) and pid > 1:
             now = time.monotonic()
@@ -2127,6 +2144,37 @@ class Daemon:
                 "[con_id=%d] resize set %d %d; [con_id=%d] move absolute position %d %d" % (
                     vid, int(r[2]), int(r[3]), vid, int(r[0]), int(r[1])))
             log("restore geometry fix id=%d attempt=%d outer=%s want=%s" % (
+                vid, info["attempts"], outer, r))
+            self.reconcile_requested = True
+
+    def process_pending_place(self, now):
+        if not self.pending_place or self.sway is None:
+            return
+        for vid, info in list(self.pending_place.items()):
+            if now < info.get("deadline", 0):
+                continue
+            if info.get("attempts", 0) >= 3:
+                self.pending_place.pop(vid, None)
+                continue
+            analysis = self.refresh_tree()
+            v = analysis["views"].get(vid)
+            if v is None:
+                self.pending_place.pop(vid, None)
+                continue
+            r = info["rect"]
+            outer = v.get("outer") or (0, 0, 0, 0)
+            if (v.get("floating") and
+                    abs(outer[0] - r[0]) <= 3 and abs(outer[1] - r[1]) <= 3 and
+                    abs(outer[2] - r[2]) <= 3 and abs(outer[3] - r[3]) <= 3):
+                self.pending_place.pop(vid, None)
+                continue
+            info["attempts"] = info.get("attempts", 0) + 1
+            info["deadline"] = now + 0.25
+            self.sway.command(
+                "[con_id=%d] floating enable; [con_id=%d] resize set %d %d; "
+                "[con_id=%d] move absolute position %d %d" % (
+                    vid, vid, int(r[2]), int(r[3]), vid, int(r[0]), int(r[1])))
+            log("place geometry fix id=%d attempt=%d outer=%s want=%s" % (
                 vid, info["attempts"], outer, r))
             self.reconcile_requested = True
 
@@ -2375,6 +2423,7 @@ class Daemon:
                 self.next_poll = time.monotonic() + POLL_INTERVAL
                 now = time.monotonic()
             self.process_actions()
+            self.process_pending_place(time.monotonic())
             self.process_pending_restore(time.monotonic())
             self.process_pending_close(now)
             self.reload_theme_if_needed(now)

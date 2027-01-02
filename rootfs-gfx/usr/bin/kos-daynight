@@ -485,7 +485,13 @@ compute_palette() {
     compute_sun_color
     MOON=$moon
 
-    # Цвет бликов волн — как в build/kos_theme.py (wave_hi).
+    # Цвета волн — как в build/kos_theme.py (wave_far/wave_near/wave_hi).
+    mix_hex "$day_bg" "$day_border" 450; DAY_WAVE_FAR=$MIX_HEX
+    DAY_WAVE_NEAR=$day_border
+    mix_hex "$night_bg" "$night_border" 450; NIGHT_WAVE_FAR=$MIX_HEX
+    NIGHT_WAVE_NEAR=$night_border
+    mix_hex "$DAY_WAVE_FAR" "$NIGHT_WAVE_FAR" "$NIGHT"; WAVE_FAR=$MIX_HEX
+    mix_hex "$DAY_WAVE_NEAR" "$NIGHT_WAVE_NEAR" "$NIGHT"; WAVE_NEAR=$MIX_HEX
     mix_hex "$day_border" "$day_accent" 250; DAY_WAVE_HI=$MIX_HEX
     mix_hex "$night_border" "$night_text" 250; NIGHT_WAVE_HI=$MIX_HEX
     mix_hex "$DAY_WAVE_HI" "$NIGHT_WAVE_HI" "$NIGHT"; WAVE_HI=$MIX_HEX
@@ -513,31 +519,23 @@ compute_palette() {
 compute_all() {
     compute_time
     compute_night
-    # Палитра UI квантуется шагом 2%: за 6-часовой закат это ~50 шагов
-    # (в среднем раз в 7 минут, каждый шаг — 1–2 уровня RGB). Перезагрузка
-    # Waybar/Sway дополнительно отсекается по SIG из реальных hex-цветов.
-    # Обои при этом плавные: kos-wallpaperd берёт непрерывную кривую night
-    # из /etc/kos/wallpapers/anim/anim.json и обновляется 2 раза в секунду.
-    NIGHT_Q=$(( (NIGHT + 10) / 20 * 20 ))
-    [ "$NIGHT_Q" -gt 1000 ] && NIGHT_Q=1000
-    NIGHT=$NIGHT_Q
+    # Палитра UI не квантуется: каждый шаг — реальное изменение RGB на 1
+    # уровень, Waybar перечитывает CSS на месте, Sway меняет цвета runtime.
+    # Обои/волны/светило kos-wallpaperd считает непрерывно по тем же кривым.
     compute_palette
 
-    WALLPAPER="$WALLPAPER_DIR/wallpaper-$(printf '%02d' "$WALL_HOUR").png"
-    [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
-    # Праздничный режим (kos-festive on): новогодние обои по дню/ночи;
-    # если готов спрайт dash, впечатанный в обои под текущее разрешение — берём его.
+    # Праздничный режим — не подмена обоев, а отдельные прозрачные оверлеи
+    # (ёлка/снег) поверх динамического слоя; базовая подложка wbg одна и та же.
+    FESTIVE=0
     if [ -x /usr/bin/kos-festive ] && /usr/bin/kos-festive is-on >/dev/null 2>&1; then
-        if [ "$NIGHT" -ge 500 ]; then
-            _fy_wall="$WALLPAPER_DIR/kos-newyear-night.png"
-            _fy_comp="/run/kos/kos-newyear-wallpaper-night.png"
-        else
-            _fy_wall="$WALLPAPER_DIR/kos-newyear-day.png"
-            _fy_comp="/run/kos/kos-newyear-wallpaper-day.png"
-        fi
-        [ -f "$_fy_comp" ] && _fy_wall="$_fy_comp"
-        [ -f "$_fy_wall" ] && WALLPAPER="$_fy_wall"
+        FESTIVE=1
     fi
+    WALLPAPER="$WALLPAPER_DIR/base.png"
+    [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
+    # Статичный кадр для экрана блокировки, превью и kos-desktop (не для wbg:
+    # на рабочем столе динамический слой рисует kos-wallpaperd поверх base.png).
+    WALLPAPER_THEME="$WALLPAPER_DIR/wallpaper-$(printf '%02d' "$WALL_HOUR").png"
+    [ -f "$WALLPAPER_THEME" ] || WALLPAPER_THEME="/etc/kos/wallpaper.png"
 
     # Подпись UI-палитры: только реальные цвета интерфейса и режим (без
     # NIGHT, часа, светил и бликов волн). Цвета солнца/луны/волн нужны
@@ -797,7 +795,7 @@ write_theme_env() {
     sh_quote "$mode"; q_mode=$SHQ
     sh_quote "$PHASE"; q_phase=$SHQ
     sh_quote "$timezone"; q_tz=$SHQ
-    sh_quote "$WALLPAPER"; q_wall=$SHQ
+    sh_quote "${WALLPAPER_THEME:-$WALLPAPER}"; q_wall=$SHQ
     if ! {
         echo "# kOS — текущая тема. Сгенерировано kos-daynight; не редактировать."
         echo "# Настройки: $note_user (по умолчанию $note_default)"
@@ -1028,41 +1026,15 @@ render_foot_one() { # $1 имя конфига (foot/dash/panel/bar/menu)
         return 1
     fi
     foot_alpha "$src"
-    if [ "$name" = "foot" ]; then
-        # Пользовательский терминал: два слота foot — день и ночь.
-        # SIGUSR1 включает [colors-dark] (день), SIGUSR2 — [colors-light] (ночь).
-        if [ "$PHASE" = "night" ]; then
-            if awk -v ins="initial-color-theme=light" '
-                { print }
-                /^\[main\]/ && !done { print ins; done=1 }
-            ' "$tmp" > "$tmp.2"; then
-                if ! mv "$tmp.2" "$tmp"; then
-                    rm -f "$tmp.2" "$tmp"
-                    return 1
-                fi
-            else
-                rm -f "$tmp.2" "$tmp"
-                return 1
-            fi
-        fi
-        if ! {
-            foot_colors_section colors-dark "$day_bg" "$day_text" "$day_accent" "$DAY_DIM" "$DAY_TEXT_BRIGHT" D "$FOOT_ALPHA"
-            echo ""
-            foot_colors_section colors-light "$night_bg" "$night_text" "$night_accent" "$NIGHT_DIM" "$NIGHT_TEXT_BRIGHT" N "$FOOT_ALPHA"
-        } >> "$tmp"; then
-            rm -f "$tmp"
-            return 1
-        fi
-    else
-        # Виджеты: обе секции одинаковые — текущая плавная палитра.
-        if ! {
-            foot_colors_section colors-dark "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
-            echo ""
-            foot_colors_section colors-light "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
-        } >> "$tmp"; then
-            rm -f "$tmp"
-            return 1
-        fi
+    # Все foot-окна (включая терминал) получают текущую непрерывную палитру:
+    # оба слота одинаковые, поэтому переключение темы foot не даёт скачка.
+    if ! {
+        foot_colors_section colors-dark "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
+        echo ""
+        foot_colors_section colors-light "$BG" "$TEXT" "$ACCENT" "$DIM" "$TEXT_BRIGHT" C "$FOOT_ALPHA"
+    } >> "$tmp"; then
+        rm -f "$tmp"
+        return 1
     fi
     if ! mv "$tmp" "$dst"; then
         rm -f "$tmp"
@@ -1078,6 +1050,15 @@ render_foot() {
     for name in foot dash panel bar menu; do
         render_foot_one "$name" || rc=1
     done
+    # kos-accessibility.apply_foot при каждом применении берёт снимок
+    # .kos-a11y-base и перезаписывает им /run/kos/foot/*.ini (шрифт/контраст).
+    # Обновляем снимок текущими цветами, иначе accessibility откатывала бы
+    # палитру к дневной при каждом шаге плавного заката.
+    if mkdir -p "$FOOT_DIR/.kos-a11y-base" 2>/dev/null; then
+        for name in foot dash panel bar menu; do
+            [ -f "$FOOT_DIR/$name.ini" ] && cp -f "$FOOT_DIR/$name.ini" "$FOOT_DIR/.kos-a11y-base/$name.ini" 2>/dev/null || :
+        done
+    fi
     return $rc
 }
 
@@ -1099,10 +1080,7 @@ write_wallpaper_state() {
     fi
     w_epoch=$(date -u '+%s' 2>/dev/null)
     [ -n "$w_epoch" ] || w_epoch=0
-    case "$WALLPAPER" in
-        "$WALLPAPER_DIR"/wallpaper-*.png) w_anim=1 ;;
-        *) w_anim=0 ;;
-    esac
+    w_anim=1
     if ! {
         echo "# kOS — состояние обоев для kos-wallpaperd. Генерируется kos-daynight."
         echo "mode=$mode"
@@ -1113,7 +1091,11 @@ write_wallpaper_state() {
         echo "sun=$SUN_HEX"
         echo "moon=$MOON"
         echo "bg=$BG"
+        echo "bg_deep=$BG_DEEP"
+        echo "wave_far=$WAVE_FAR"
+        echo "wave_near=$WAVE_NEAR"
         echo "wave_hi=$WAVE_HI"
+        echo "festive=$FESTIVE"
         echo "anim=$w_anim"
         echo "image=$WALLPAPER"
     } > "$tmp"; then
@@ -1145,11 +1127,58 @@ ensure_wallpaper_daemon() {
     return 0
 }
 
+wbg_scan() {
+    # Смотрим, какие картинки сейчас показывает wbg/swaybg. Пользовательскую
+    # (не нашу базовую/старую) подложку не трогаем — прозрачный слой
+    # kos-wallpaperd остаётся поверх неё.
+    WBG_CUSTOM=0
+    WBG_BASE=0
+    WBG_MANAGED_PIDS=""
+    for _wp in /proc/[0-9]*; do
+        [ -r "$_wp/comm" ] || continue
+        _wc=$(cat "$_wp/comm" 2>/dev/null) || continue
+        case "$_wc" in wbg|swaybg) ;; *) continue ;; esac
+        _wpid=${_wp#/proc/}
+        _wcmd=$(tr '\0' '\n' < "$_wp/cmdline" 2>/dev/null)
+        _wpath=""
+        _wprev=""
+        while IFS= read -r _warg; do
+            case "$_wprev" in -s|-i) _wpath=$_warg ;; esac
+            _wprev=$_warg
+        done <<EOF
+$_wcmd
+EOF
+        [ -n "$_wpath" ] || continue
+        case "$_wpath" in
+            "$WALLPAPER_DIR/base.png")
+                WBG_BASE=1
+                ;;
+            /etc/kos/wallpaper.png|"$WALLPAPER_DIR"/wallpaper-*.png|"$WALLPAPER_DIR"/kos-newyear-*.png|/run/kos/kos-newyear-wallpaper-*.png)
+                WBG_MANAGED_PIDS="$WBG_MANAGED_PIDS $_wpid"
+                ;;
+            *)
+                WBG_CUSTOM=1
+                ;;
+        esac
+    done
+}
+
 set_wallpaper() {
     [ -n "$KOS_THEME_NO_WALLPAPER" ] && return 0
     [ -f "$WALLPAPER" ] || WALLPAPER="/etc/kos/wallpaper.png"
-    pids=$(pidof wbg 2>/dev/null)
-    [ -n "$pids" ] && kill $pids 2>/dev/null
+    wbg_scan
+    # Пользователь сам поставил обои (wbg -s /path/...) — не перебиваем.
+    [ "$WBG_CUSTOM" = "1" ] && return 0
+    # Наша базовая подложка уже стоит и старых wbg нет — ничего не делаем.
+    if [ "$WBG_BASE" = "1" ] && [ -z "$WBG_MANAGED_PIDS" ]; then
+        return 0
+    fi
+    for _kp in $WBG_MANAGED_PIDS; do
+        kill "$_kp" 2>/dev/null
+    done
+    if [ "$WBG_BASE" = "1" ]; then
+        return 0
+    fi
     if command -v wbg >/dev/null 2>&1; then
         setsid wbg -s "$WALLPAPER" >/dev/null 2>&1 &
     elif command -v swaybg >/dev/null 2>&1; then
@@ -1455,9 +1484,8 @@ reload_foot() {
     [ -n "$KOS_THEME_NO_RELOAD" ] && return 0
     pids=$(pidof foot 2>/dev/null)
     [ -z "$pids" ] && return 0
-    # У foot два фиксированных слота (день/ночь), плавно их не смешать.
-    # Переключаем на границах phase (22:00 / 07:00), когда палитра UI уже
-    # полностью ночная/дневная — так скачок терминала не заметен.
+    # Оба слота foot уже содержат текущую непрерывную палитру; сигнал
+    # заставляет foot перечитать конфиг и применить её без скачка.
     if [ "$PHASE" = "night" ]; then
         kill -USR2 $pids 2>/dev/null
     else

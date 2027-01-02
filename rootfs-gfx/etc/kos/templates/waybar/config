@@ -4,12 +4,12 @@
   "height": 32,
   "spacing": 0,
   "modules-left": ["custom/logo", "custom/termbox"],
-  "modules-right": ["custom/ip", "custom/volume", "custom/clock", "custom/power"],
+  "modules-right": ["custom/lang", "custom/ip", "custom/volume", "custom/clock", "custom/power"],
 
   "custom/logo": {
     "format": "<span foreground='@TEXT_BRIGHT@' weight='bold'>kOS</span>",
     "tooltip": false,
-    "on-click": "swaymsg workspace \"1:home\""
+    "on-click": "kos-sidebar home"
   },
 
   "custom/termbox": {
@@ -18,30 +18,49 @@
     "on-click": "kos-sidebar term || /usr/bin/kos-term"
   },
 
+  "custom/lang": {
+    "exec": "/usr/bin/kos-lang-status",
+    "interval": 2,
+    "signal": 8,
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "on-click": "/usr/bin/kos-lang-menu",
+    "on-click-right": "/usr/bin/kos-layout-toggle"
+  },
+
   "custom/ip": {
-    "exec": "/usr/bin/kos-ip",
-    "interval": 10,
-    "format": "\uF1EB",
-    "tooltip": true
+    "exec": "/usr/bin/kos-ip --waybar",
+    "interval": 3,
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "on-click": "/usr/bin/kos-net",
+    "on-click-right": "/usr/bin/kos-net"
   },
 
   "custom/volume": {
-    "format": "\uF028",
-    "tooltip": "@T_VOLUME@",
-    "on-click": "amixer set Master toggle"
+    "exec": "/usr/bin/kos-volume waybar",
+    "interval": 3,
+    "return-type": "json",
+    "format": "{}",
+    "tooltip": true,
+    "on-click": "/usr/bin/kos-volume-menu",
+    "on-click-right": "/usr/bin/kos-volume mute"
   },
 
   "custom/clock": {
-    "exec": "/usr/bin/kos-clock",
+    "exec": "/usr/bin/kos-clock --no-layout",
     "interval": 1,
     "signal": 8,
     "format": "{}",
-    "tooltip": false
+    "tooltip": false,
+    "on-click": "/usr/bin/kos-cal-toggle"
   },
 
   "custom/power": {
     "format": "<span foreground='@ACCENT@'>●</span>",
     "tooltip": "@T_POWER@",
-    "on-click": "foot -c /run/kos/foot/menu.ini -a kos-power -e /usr/bin/kos-power"
+    "on-click": "/usr/bin/kos-power"
   }
 }

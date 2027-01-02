@@ -1,0 +1,39 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — индикатор раскладки/языка для Waybar (модуль custom/lang).
+# ==============================================================================
+# Выводит JSON: {"text":"RU","tooltip":"Раскладка: RU · Язык: Русский","class":"lang"}.
+# Клик по модулю открывает меню выбора раскладки и языка интерфейса
+# (kos-lang-menu -> kos-panel-pixel lang).
+# ==============================================================================
+
+_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+_lib="${KOS_LAYOUT_LIB:-}"
+if [ -z "$_lib" ]; then
+    if [ -n "$_self_dir" ] && [ -r "$_self_dir/kos-layout-lib" ]; then
+        _lib="$_self_dir/kos-layout-lib"
+    elif [ -r /usr/bin/kos-layout-lib ]; then
+        _lib=/usr/bin/kos-layout-lib
+    fi
+fi
+label=""
+if [ -n "$_lib" ] && [ -r "$_lib" ]; then
+    . "$_lib"
+    kl_load_conf
+    label=$(kl_current_label 2>/dev/null) || label=""
+fi
+[ -n "$label" ] || label="EN"
+
+lang="ru"
+if [ -x /usr/bin/kos-lang ]; then
+    _l=$(/usr/bin/kos-lang get 2>/dev/null | head -n 1 | tr -d '\r\n')
+    case "$_l" in en|ru) lang=$_l ;; esac
+fi
+
+if [ "$lang" = "en" ]; then
+    tip="Layout: $label · Interface: English"
+else
+    tip="Раскладка: $label · Язык: Русский"
+fi
+
+printf '{"text":"%s","tooltip":"%s","class":"lang"}\n' "$label" "$tip"

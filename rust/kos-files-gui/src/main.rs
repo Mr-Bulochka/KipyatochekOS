@@ -5,9 +5,11 @@
 // fallback /etc/kos/theme.conf), шрифт CaskaydiaCove NF с fallback.
 //
 // Слева — места (Дом, /persist, /disk, /run/kos, /etc/kos, /usr/share/kos,
-// корень, Корзина), справа — список файлов и папок (папки сверху, затем по
-// имени; скрытые — по переключателю). Двойной клик по папке — вход, по файлу —
-// открытие через /usr/bin/kos-open.
+// корень, Корзина), но показываются только реально существующие каталоги;
+// справа — список файлов и папок (папки сверху, затем по имени; скрытые — по
+// переключателю). Двойной клик по папке — вход, по файлу — открытие через
+// /usr/bin/kos-open. На панели — только иконки, подписи во всплывающих
+// подсказках при наведении.
 //
 // Клавиатура: стрелки, Enter, Backspace (вверх), F2 — переименовать, F5 —
 // обновить, Delete — в корзину (с подтверждением), Ctrl+Shift+N — новая
@@ -324,6 +326,23 @@ fn join_path(base: &str, name: &str) -> String {
     normalize_path(&format!("{}/{}", normalize_path(base), name))
 }
 
+fn is_existing_dir(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+fn nearest_existing_dir(path: &str) -> String {
+    let mut p = normalize_path(path);
+    loop {
+        if is_existing_dir(&p) {
+            return p;
+        }
+        match parent_path(&p) {
+            Some(parent) => p = parent,
+            None => return "/".to_string(),
+        }
+    }
+}
+
 fn sanitize_name(input: &str) -> Result<String, String> {
     let name = input.trim();
     if name.is_empty() {
@@ -562,11 +581,12 @@ fn trash_dir() -> Option<PathBuf> {
 }
 
 fn trash_display_path() -> String {
-    if Path::new(TRASH_CANDIDATES[0]).is_dir() {
-        TRASH_CANDIDATES[0].to_string()
-    } else {
-        TRASH_CANDIDATES[1].to_string()
+    for cand in TRASH_CANDIDATES {
+        if is_existing_dir(cand) {
+            return cand.to_string();
+        }
     }
+    TRASH_CANDIDATES[0].to_string()
 }
 
 fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
@@ -960,6 +980,7 @@ struct State {
     clipboard: Option<String>,
     message: Option<(String, Instant)>,
     last_click: Option<(usize, Instant)>,
+    hover_btn: Option<(Btn, Instant)>,
 }
 
 impl State {
@@ -978,16 +999,18 @@ impl State {
             clipboard: None,
             message: None,
             last_click: None,
+            hover_btn: None,
         };
         let p = normalize_path(&start);
-        if Path::new(&p).is_dir() {
+        if is_existing_dir(&p) {
             s.cwd = p;
         } else {
-            s.cwd = if Path::new(HOME_DIR).is_dir() {
+            let fallback = if is_existing_dir(HOME_DIR) {
                 HOME_DIR.to_string()
             } else {
-                "/".to_string()
+                nearest_existing_dir(&p)
             };
+            s.cwd = fallback;
             s.set_message(format!("Каталог не найден: {}", p));
         }
         s.reload();
@@ -1038,11 +1061,28 @@ impl State {
 
     fn go_to(&mut self, path: &str) {
         let p = normalize_path(path);
-        if !Path::new(&p).is_dir() {
-            self.set_message(format!("Нет такой папки: {}", p));
+        if !is_existing_dir(&p) {
+            if fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
+                self.set_message(format!("Это файл, а не папка: {}", p));
+                return;
+            }
+            let fallback = nearest_existing_dir(&p);
+            if fallback == self.cwd {
+                self.set_message(format!("Нет такой папки: {}", p));
+                self.reload();
+                return;
+            }
+            self.back.push(self.cwd.clone());
+            self.fwd.clear();
+            self.cwd = fallback.clone();
+            self.selected = 0;
+            self.scroll = 0;
+            self.set_message(format!("Нет такой папки: {} — открываю {}", p, fallback));
+            self.reload();
             return;
         }
         if p == self.cwd {
+            self.message = None;
             self.reload();
             return;
         }
@@ -1051,35 +1091,51 @@ impl State {
         self.cwd = p;
         self.selected = 0;
         self.scroll = 0;
+        self.message = None;
         self.reload();
     }
 
-    fn go_back(&mut self) {
-        if let Some(p) = self.back.pop() {
-            if Path::new(&p).is_dir() {
-                self.fwd.push(self.cwd.clone());
+    fn navigate_history(&mut self, back: bool) {
+        let mut skipped: Option<String> = None;
+        loop {
+            let next = if back { self.back.pop() } else { self.fwd.pop() };
+            let p = match next {
+                Some(p) => normalize_path(&p),
+                None => {
+                    if let Some(s) = skipped {
+                        self.set_message(format!("Папка больше не существует: {}", s));
+                    }
+                    return;
+                }
+            };
+            if is_existing_dir(&p) {
+                if back {
+                    self.fwd.push(self.cwd.clone());
+                } else {
+                    self.back.push(self.cwd.clone());
+                }
                 self.cwd = p;
                 self.selected = 0;
                 self.scroll = 0;
+                self.message = None;
                 self.reload();
-            } else {
-                self.set_message(format!("Папка больше не существует: {}", p));
+                if let Some(s) = skipped {
+                    self.set_message(format!("Пропущена исчезнувшая папка: {}", s));
+                }
+                return;
+            }
+            if skipped.is_none() {
+                skipped = Some(p);
             }
         }
     }
 
+    fn go_back(&mut self) {
+        self.navigate_history(true);
+    }
+
     fn go_forward(&mut self) {
-        if let Some(p) = self.fwd.pop() {
-            if Path::new(&p).is_dir() {
-                self.back.push(self.cwd.clone());
-                self.cwd = p;
-                self.selected = 0;
-                self.scroll = 0;
-                self.reload();
-            } else {
-                self.set_message(format!("Папка больше не существует: {}", p));
-            }
-        }
+        self.navigate_history(false);
     }
 
     fn go_up(&mut self) {
@@ -1090,6 +1146,16 @@ impl State {
 
     fn go_home(&mut self) {
         self.go_to(HOME_DIR);
+    }
+
+    fn open_trash(&mut self) {
+        match trash_dir() {
+            Some(p) => {
+                let path = normalize_path(&p.to_string_lossy());
+                self.go_to(&path);
+            }
+            None => self.set_message("Корзина недоступна: не удалось создать каталог"),
+        }
     }
 
     fn selected_entry(&self) -> Option<Entry> {
@@ -1317,7 +1383,6 @@ enum Btn {
 struct Layout {
     w: i32,
     h: i32,
-    compact: bool,
     addr: SdlRect,
     sidebar: SdlRect,
     list: SdlRect,
@@ -1339,55 +1404,24 @@ const SIDEBAR_ROW: i32 = 30;
 fn compute_layout(win_w: i32, win_h: i32) -> Layout {
     let w = win_w.max(320);
     let h = win_h.max(260);
-    let compact = w < 760;
+    let (btn_w, gap) = if w < 400 { (30, 4) } else { (36, 6) };
     let mut buttons = Vec::new();
     let mut x = 12;
-    let left = if compact {
-        [
-            (Btn::Back, 36),
-            (Btn::Forward, 36),
-            (Btn::Up, 36),
-            (Btn::Home, 36),
-            (Btn::Refresh, 36),
-        ]
-    } else {
-        [
-            (Btn::Back, 74),
-            (Btn::Forward, 84),
-            (Btn::Up, 70),
-            (Btn::Home, 76),
-            (Btn::Refresh, 96),
-        ]
-    };
-    for (b, bw) in left {
-        buttons.push((b, SdlRect { x, y: BTN_Y, w: bw, h: BTN_H }));
-        x += bw + 6;
+    for b in [Btn::Back, Btn::Forward, Btn::Up, Btn::Home, Btn::Refresh] {
+        buttons.push((b, SdlRect { x, y: BTN_Y, w: btn_w, h: BTN_H }));
+        x += btn_w + gap;
     }
-    let right = if compact {
-        [
-            (Btn::Terminal, 36),
-            (Btn::Delete, 36),
-            (Btn::NewFolder, 36),
-        ]
-    } else {
-        [
-            (Btn::Terminal, 100),
-            (Btn::Delete, 86),
-            (Btn::NewFolder, 122),
-        ]
-    };
     let mut rx = (w - 12).max(12);
-    for (b, bw) in right {
-        rx -= bw;
-        buttons.push((b, SdlRect { x: rx, y: BTN_Y, w: bw, h: BTN_H }));
-        rx -= 6;
+    for b in [Btn::Terminal, Btn::Delete, Btn::NewFolder] {
+        rx -= btn_w;
+        buttons.push((b, SdlRect { x: rx, y: BTN_Y, w: btn_w, h: BTN_H }));
+        rx -= gap;
     }
     let list_w = (w - 12 - LIST_X).max(240);
     let body_h = (h - BODY_Y - 28).max(160);
     Layout {
         w,
         h,
-        compact,
         addr: SdlRect { x: 12, y: ADDR_Y, w: (w - 24).max(240), h: ADDR_H },
         sidebar: SdlRect { x: SIDEBAR_X, y: BODY_Y, w: SIDEBAR_W, h: body_h },
         list: SdlRect { x: LIST_X, y: BODY_Y, w: list_w, h: body_h },
@@ -1397,17 +1431,50 @@ fn compute_layout(win_w: i32, win_h: i32) -> Layout {
     }
 }
 
-fn sidebar_items() -> Vec<(&'static str, &'static str, String)> {
-    vec![
-        ("Дом", "home", HOME_DIR.to_string()),
-        ("/persist", "folder", "/persist".to_string()),
-        ("/disk", "folder", "/disk".to_string()),
-        ("/run/kos", "folder", "/run/kos".to_string()),
-        ("/etc/kos", "folder", "/etc/kos".to_string()),
-        ("/usr/share/kos", "folder", "/usr/share/kos".to_string()),
-        ("Корень /", "files", "/".to_string()),
-        ("Корзина", "trash", trash_display_path()),
-    ]
+struct SidebarItem {
+    label: &'static str,
+    icon: &'static str,
+    path: String,
+    trash: bool,
+}
+
+const PLACES: [(&str, &str, &str); 7] = [
+    ("Дом", "home", HOME_DIR),
+    ("/persist", "folder", "/persist"),
+    ("/disk", "folder", "/disk"),
+    ("/run/kos", "folder", "/run/kos"),
+    ("/etc/kos", "folder", "/etc/kos"),
+    ("/usr/share/kos", "folder", "/usr/share/kos"),
+    ("Корень /", "files", "/"),
+];
+
+fn sidebar_items() -> Vec<SidebarItem> {
+    let mut items: Vec<SidebarItem> = PLACES
+        .iter()
+        .filter(|(_, _, path)| is_existing_dir(path))
+        .map(|(label, icon, path)| SidebarItem {
+            label,
+            icon,
+            path: (*path).to_string(),
+            trash: false,
+        })
+        .collect();
+    items.push(SidebarItem {
+        label: "Корзина",
+        icon: "trash",
+        path: trash_display_path(),
+        trash: true,
+    });
+    items
+}
+
+fn sidebar_row_rect(l: &Layout, i: usize) -> Option<SdlRect> {
+    let sb = l.sidebar;
+    let y = sb.y + 24 + i as i32 * SIDEBAR_ROW;
+    if y + SIDEBAR_ROW > sb.y + sb.h {
+        return None;
+    }
+    Some(SdlRect { x: sb.x + 4, y, w: sb.w - 8, h: SIDEBAR_ROW - 2 })
 }
 
 fn button_label(b: Btn) -> &'static str {
@@ -1489,29 +1556,14 @@ fn draw_ui(
     draw_text_vcenter(renderer, fonts.f_small, ht, l.hidden_btn.x + 8, l.hidden_btn.y + 11,
         if st.show_hidden { t.accent } else { t.muted });
 
-    // Тулбар
+    // Тулбар: только иконки, подписи — во всплывающей подсказке.
     for &(b, r) in &l.buttons {
         let hover = in_rect(r, mouse.0, mouse.1) && st.mode == Mode::Normal;
         let enabled = btn_is_enabled(b, st);
-        fill(renderer, r.x, r.y, r.w, r.h, if hover { t.panel_alt } else { t.panel }, 255);
-        frame(renderer, r.x, r.y, r.w, r.h, if hover { t.accent } else { t.border }, 255, 1);
-        if l.compact {
-            icons.draw(renderer, 24, button_icon(b), r.x + (r.w - 18) / 2, r.y + (r.h - 18) / 2, 18);
-        } else {
-            let label = button_label(b);
-            let (tw, _) = text_size(fonts.f_main, label);
-            let content_w = 18 + 4 + tw;
-            let start_x = r.x + (r.w - content_w).max(4) / 2;
-            icons.draw(renderer, 24, button_icon(b), start_x, r.y + (r.h - 18) / 2, 18);
-            draw_text_vcenter(
-                renderer,
-                fonts.f_main,
-                label,
-                start_x + 22,
-                r.y + r.h / 2,
-                if enabled { t.text } else { t.dim },
-            );
-        }
+        let hot = hover && enabled;
+        fill(renderer, r.x, r.y, r.w, r.h, if hot { t.panel_alt } else { t.panel }, 255);
+        frame(renderer, r.x, r.y, r.w, r.h, if hot { t.accent } else { t.border }, 255, 1);
+        icons.draw(renderer, 24, button_icon(b), r.x + (r.w - 18) / 2, r.y + (r.h - 18) / 2, 18);
     }
 
     // Адресная строка
@@ -1535,13 +1587,13 @@ fn draw_ui(
     fill(renderer, sb.x, sb.y, sb.w, sb.h, t.panel, 255);
     frame(renderer, sb.x, sb.y, sb.w, sb.h, t.border, 255, 1);
     draw_text(renderer, fonts.f_small, "МЕСТА", sb.x + 10, sb.y + 6, t.muted);
-    for (i, (label, icon, path)) in sidebar_items().iter().enumerate() {
-        let y = sb.y + 24 + i as i32 * SIDEBAR_ROW;
-        if y + SIDEBAR_ROW > sb.y + sb.h {
-            break;
-        }
-        let r = SdlRect { x: sb.x + 4, y, w: sb.w - 8, h: SIDEBAR_ROW - 2 };
-        let active = normalize_path(path) == normalize_path(&st.cwd);
+    let cwd_norm = normalize_path(&st.cwd);
+    for (i, item) in sidebar_items().iter().enumerate() {
+        let r = match sidebar_row_rect(l, i) {
+            Some(r) => r,
+            None => break,
+        };
+        let active = normalize_path(&item.path) == cwd_norm;
         let hover = in_rect(r, mouse.0, mouse.1);
         if active || hover {
             fill(renderer, r.x, r.y, r.w, r.h,
@@ -1550,8 +1602,8 @@ fn draw_ui(
         if active {
             fill(renderer, r.x, r.y, 3, r.h, t.accent, 255);
         }
-        icons.draw(renderer, 24, icon, r.x + 8, r.y + (r.h - 20) / 2, 20);
-        let txt = truncate_to_width(fonts.f_main, label, r.w - 40);
+        icons.draw(renderer, 24, item.icon, r.x + 8, r.y + (r.h - 20) / 2, 20);
+        let txt = truncate_to_width(fonts.f_main, item.label, r.w - 40);
         draw_text_vcenter(renderer, fonts.f_main, &txt, r.x + 34, r.y + r.h / 2,
             if active { t.text_bright } else { t.text });
     }
@@ -1651,6 +1703,23 @@ fn draw_ui(
             draw_text_vcenter(renderer, fonts.f_small, &txt, x + 10, y + 15, t.text_bright);
         }
     }
+
+    // Всплывающая подсказка кнопки тулбара.
+    if let Some((b, at)) = st.hover_btn {
+        if st.mode == Mode::Normal && at.elapsed() >= Duration::from_millis(350) {
+            if let Some(&(_, r)) = l.buttons.iter().find(|(bb, _)| *bb == b) {
+                let label = button_label(b);
+                let (tw, th) = text_size(fonts.f_small, label);
+                let w = tw + 16;
+                let h = th + 8;
+                let x = (r.x + (r.w - w) / 2).clamp(4, (l.w - w - 4).max(4));
+                let y = r.y + r.h + 4;
+                fill(renderer, x, y, w, h, t.panel_alt, 250);
+                frame(renderer, x, y, w, h, t.border_hi, 255, 1);
+                draw_text_vcenter(renderer, fonts.f_small, label, x + 8, y + h / 2, t.text_bright);
+            }
+        }
+    }
 }
 
 fn modal_rect(l: &Layout) -> SdlRect {
@@ -1728,12 +1797,18 @@ fn handle_click(l: &Layout, st: &mut State, mx: i32, my: i32, clicks: u8) {
         return;
     }
     if in_rect(l.sidebar, mx, my) {
-        let rel = my - (l.sidebar.y + 24);
-        if rel >= 0 {
-            let i = (rel / SIDEBAR_ROW) as usize;
-            let items = sidebar_items();
-            if let Some((_, _, path)) = items.get(i) {
-                st.go_to(path);
+        for (i, item) in sidebar_items().iter().enumerate() {
+            let r = match sidebar_row_rect(l, i) {
+                Some(r) => r,
+                None => break,
+            };
+            if in_rect(r, mx, my) {
+                if item.trash {
+                    st.open_trash();
+                } else {
+                    st.go_to(&item.path);
+                }
+                break;
             }
         }
         return;
@@ -1771,11 +1846,7 @@ fn handle_key(st: &mut State, sym: i32, mods: u16, running: &mut bool) {
                         Mode::PathInput(s) => {
                             st.mode = Mode::Normal;
                             let p = resolve_input(&st.cwd, &s);
-                            if !Path::new(&p).is_dir() {
-                                st.set_message(format!("Нет такой папки: {}", p));
-                            } else {
-                                st.go_to(&p);
-                            }
+                            st.go_to(&p);
                         }
                         Mode::Rename(s) => st.commit_rename(&s),
                         Mode::NewFolder(s) => st.commit_new_folder(&s),
@@ -1886,6 +1957,7 @@ fn run(start: String) -> Result<(), String> {
     let mut icons = Icons::new();
     let mut mouse = (0, 0);
     let mut dirty = true;
+    let mut hover_ready = false;
     let mut running = true;
 
     while running {
@@ -1970,6 +2042,36 @@ fn run(start: String) -> Result<(), String> {
                     }
                     _ => {}
                 }
+            }
+        }
+
+        let hover_now = if state.mode == Mode::Normal {
+            layout
+                .buttons
+                .iter()
+                .find(|(_, r)| in_rect(*r, mouse.0, mouse.1))
+                .map(|(b, _)| *b)
+        } else {
+            None
+        };
+        match (state.hover_btn, hover_now) {
+            (Some((b, _)), Some(nb)) if b == nb => {}
+            (_, Some(nb)) => {
+                state.hover_btn = Some((nb, Instant::now()));
+                hover_ready = false;
+                dirty = true;
+            }
+            (_, None) => {
+                if state.hover_btn.take().is_some() {
+                    hover_ready = false;
+                    dirty = true;
+                }
+            }
+        }
+        if let Some((_, at)) = state.hover_btn {
+            if !hover_ready && at.elapsed() >= Duration::from_millis(350) {
+                hover_ready = true;
+                dirty = true;
             }
         }
 
@@ -2236,6 +2338,31 @@ mod tests {
         assert_eq!(normalize_path(TRASH_CANDIDATES[0]), "/persist/.Trash");
         assert_eq!(normalize_path(TRASH_CANDIDATES[1]), "/run/kos/.Trash");
         assert_eq!(trash_display_path(), trash_display_path());
+        assert!(TRASH_CANDIDATES.contains(&trash_display_path().as_str()));
+    }
+
+    #[test]
+    fn nearest_existing_dir_walks_up_to_root() {
+        assert_eq!(nearest_existing_dir("/"), "/");
+        assert_eq!(nearest_existing_dir("/definitely/not/here"), "/");
+        assert_eq!(nearest_existing_dir("/definitely/not/here/../../.."), "/");
+    }
+
+    #[test]
+    fn sidebar_lists_only_existing_places_and_trash() {
+        let items = sidebar_items();
+        assert!(!items.is_empty());
+        let last = items.last().unwrap();
+        assert!(last.trash);
+        assert_eq!(last.label, "Корзина");
+        for item in &items[..items.len() - 1] {
+            assert!(!item.trash);
+            assert!(
+                is_existing_dir(&item.path),
+                "закладка ведёт в несуществующий каталог: {}",
+                item.path
+            );
+        }
     }
 
     #[test]
@@ -2254,6 +2381,7 @@ mod tests {
             clipboard: None,
             message: None,
             last_click: None,
+            hover_btn: None,
         };
         st.step_selection(-1);
         assert_eq!(st.selected, 0);
@@ -2268,6 +2396,40 @@ mod tests {
         st.selected = 39;
         st.clamp_scroll();
         assert_eq!(st.scroll, 40 - VISIBLE_ROWS);
+    }
+
+    #[test]
+    fn go_to_missing_folder_falls_back_to_nearest_existing() {
+        let mut st = State {
+            cwd: "/".to_string(),
+            all: Vec::new(),
+            vis: Vec::new(),
+            total_visible: 0,
+            selected: 0,
+            scroll: 0,
+            show_hidden: false,
+            back: Vec::new(),
+            fwd: Vec::new(),
+            mode: Mode::Normal,
+            clipboard: None,
+            message: None,
+            last_click: None,
+            hover_btn: None,
+        };
+        st.go_to("/definitely/not/here/child");
+        assert_eq!(st.cwd, "/");
+        assert!(st.back.is_empty());
+        let msg = st.message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        assert!(msg.contains("Нет такой папки"), "{}", msg);
+
+        st.message = None;
+        st.back.push("/definitely/not/here".to_string());
+        st.go_back();
+        assert_eq!(st.cwd, "/");
+        assert!(st.back.is_empty());
+        assert!(st.fwd.is_empty());
+        let msg = st.message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        assert!(msg.contains("больше не существует"), "{}", msg);
     }
 
     #[test]

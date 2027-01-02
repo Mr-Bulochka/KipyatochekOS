@@ -13,6 +13,17 @@
 # kos-layout-watch). Без данных о раскладке выводим прежний формат без «·».
 # ==============================================================================
 
+no_layout=0
+case "${1:-}" in
+    --no-layout|-n) no_layout=1 ;;
+    -h|--help|help)
+        echo "kos-clock — часы верхней панели kOS (Вт, 6 мая 16:42 · RU)"
+        echo "  kos-clock             время и дата (с раскладкой, если доступна)"
+        echo "  kos-clock --no-layout только время и дата (раскладка — в custom/lang)"
+        exit 0
+        ;;
+esac
+
 unquote_theme_value() { # $1 сырое значение из theme.env -> TZ_VALUE
     _v=$1
     case "$_v" in
@@ -239,18 +250,20 @@ fi
 layout_label=""
 _kos_self_dir=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
 _kos_layout_lib="${KOS_LAYOUT_LIB:-}"
-if [ -z "$_kos_layout_lib" ]; then
-    if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
-        _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
-    elif [ -r /usr/bin/kos-layout-lib ]; then
-        _kos_layout_lib=/usr/bin/kos-layout-lib
+if [ "$no_layout" = "0" ]; then
+    if [ -z "$_kos_layout_lib" ]; then
+        if [ -n "$_kos_self_dir" ] && [ -r "$_kos_self_dir/kos-layout-lib" ]; then
+            _kos_layout_lib="$_kos_self_dir/kos-layout-lib"
+        elif [ -r /usr/bin/kos-layout-lib ]; then
+            _kos_layout_lib=/usr/bin/kos-layout-lib
+        fi
     fi
-fi
-if [ -n "$_kos_layout_lib" ] && [ -r "$_kos_layout_lib" ]; then
-    . "$_kos_layout_lib"
-    kl_load_conf
-    if _lbl=$(kl_current_label 2>/dev/null) && [ -n "$_lbl" ]; then
-        layout_label=$_lbl
+    if [ -n "$_kos_layout_lib" ] && [ -r "$_kos_layout_lib" ]; then
+        . "$_kos_layout_lib"
+        kl_load_conf
+        if _lbl=$(kl_current_label 2>/dev/null) && [ -n "$_lbl" ]; then
+            layout_label=$_lbl
+        fi
     fi
 fi
 

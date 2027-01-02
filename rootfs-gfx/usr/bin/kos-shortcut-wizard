@@ -1,0 +1,218 @@
+#!/bin/sh
+# ==============================================================================
+# kOS — мастер создания и переименования пользовательских ярлыков
+# ==============================================================================
+# Запускается из меню (s) или контекстного меню рабочего стола в окне foot:
+#   kos-shortcut-wizard
+#   kos-shortcut-wizard rename app:custom-...
+# Ярлыки сохраняются через kos-shortcuts в /persist/kos/shortcuts
+# (без диска — /run/kos/shortcuts) и появляются на единственном столе 1:home.
+# ==============================================================================
+
+export TERM=xterm-256color
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+SHORTCUTS_BIN="${KOS_SHORTCUTS_BIN:-/usr/bin/kos-shortcuts}"
+[ -x "$SHORTCUTS_BIN" ] || SHORTCUTS_BIN=/usr/bin/kos-shortcuts
+
+if [ -f /usr/bin/kos-theme-env ]; then
+    . /usr/bin/kos-theme-env 2>/dev/null || true
+fi
+ACC=$(printf '\033[1;38;2;%sm' "${KOS_ACCENT2_RGB:-224;169;122}")
+ACC2=$(printf '\033[38;2;%sm' "${KOS_ACCENT_RGB:-224;169;122}")
+BONE=$(printf '\033[38;2;%sm' "${KOS_TEXT_RGB:-234;220;203}")
+MUTE=$(printf '\033[38;2;%sm' "${KOS_MUTED_RGB:-166;146;126}")
+DIM=$(printf '\033[38;2;%sm' "${KOS_DIM_RGB:-93;74;58}")
+ERR=$(printf '\033[1;38;2;%sm' "${KOS_URGENT_RGB:-211;126;96}")
+RST=$(printf '\033[0m')
+
+cleanup() { printf '\033[0m\033[?25h\033[?7h\n'; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+clear_screen() {
+    printf '\033[2J\033[H'
+}
+
+header() {
+    clear_screen
+    printf '  %s%s%s\n' "$ACC" "$1" "$RST"
+    printf '  %s────────────────────────────────────────────%s\n' "$DIM" "$RST"
+    printf '\n'
+}
+
+pause_msg() {
+    printf '\n  %s%s%s\n' "$MUTE" "$1" "$RST"
+    printf '  %sEnter — закрыть%s' "$DIM" "$RST"
+    IFS= read -r _ || true
+}
+
+read_trimmed() {
+    printf '  %s%s%s ' "$BONE" "$1" "$RST"
+    IFS= read -r READ_VALUE || READ_VALUE=""
+    READ_VALUE=$(printf '%s' "$READ_VALUE" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+}
+
+default_name_from_cmd() {
+    _first=${1%% *}
+    _base=${_first##*/}
+    [ -n "$_base" ] || _base="Команда"
+    printf '%s' "$_base"
+}
+
+create_flow() {
+    header "Новый ярлык"
+    printf '  %s1%s  Приложение\n' "$ACC2" "$RST"
+    printf '  %s2%s  Команда\n' "$ACC2" "$RST"
+    printf '  %s3%s  Папка\n' "$ACC2" "$RST"
+    printf '\n'
+    read_trimmed "Тип ярлыка [1–3, q — отмена]:"
+    choice=$READ_VALUE
+    case "$choice" in
+        1) ;;
+        2) ;;
+        3) ;;
+        q|Q|"") return 1 ;;
+        *) pause_msg "Нужно выбрать 1, 2, 3 или q."; return 1 ;;
+    esac
+    rc=1
+    out=""
+    if [ "$choice" = "1" ]; then
+        list_file=$(mktemp "${TMPDIR:-/tmp}/kos-shortcut-list.XXXXXX") || return 1
+        "$SHORTCUTS_BIN" list > "$list_file" 2>/dev/null
+        count=0
+        header "Приложение для ярлыка"
+        while IFS='|' read -r aid aname aicon atb adt; do
+            [ -n "$aid" ] || continue
+            count=$((count + 1))
+            printf '  %s%2d%s  %s\n' "$ACC2" "$count" "$RST" "$aname"
+        done < "$list_file"
+        if [ "$count" -eq 0 ]; then
+            rm -f -- "$list_file"
+            pause_msg "Нет доступных приложений."
+            return 1
+        fi
+        printf '\n'
+        read_trimmed "Номер или id приложения [q — отмена]:"
+        pick=$READ_VALUE
+        if [ "$pick" = "q" ] || [ "$pick" = "Q" ] || [ -z "$pick" ]; then
+            rm -f -- "$list_file"
+            return 1
+        fi
+        app_id=""
+        app_default=""
+        case "$pick" in
+            *[!0-9]*)
+                app_id=$pick
+                ;;
+            *)
+                line=$(sed -n "${pick}p" "$list_file" 2>/dev/null)
+                if [ -n "$line" ]; then
+                    app_id=${line%%|*}
+                    rest=${line#*|}
+                    app_default=${rest%%|*}
+                fi
+                ;;
+        esac
+        rm -f -- "$list_file"
+        if [ -z "$app_id" ]; then
+            pause_msg "Приложение не выбрано."
+            return 1
+        fi
+        if [ -z "$app_default" ]; then
+            app_default=$("$SHORTCUTS_BIN" name "app:$app_id" 2>/dev/null)
+        fi
+        [ -n "$app_default" ] || app_default=$app_id
+        printf '\n'
+        read_trimmed "Имя ярлыка [Enter — $app_default]:"
+        name=$READ_VALUE
+        [ -n "$name" ] || name=$app_default
+        printf '\n'
+        out=$("$SHORTCUTS_BIN" create app "$app_id" "$name" 2>&1)
+        rc=$?
+    elif [ "$choice" = "2" ]; then
+        header "Команда для ярлыка"
+        printf '  %sНапример: /usr/bin/kos-term -e top или echo Привет%s\n\n' "$MUTE" "$RST"
+        read_trimmed "Команда [q — отмена]:"
+        cmd=$READ_VALUE
+        if [ "$cmd" = "q" ] || [ "$cmd" = "Q" ] || [ -z "$cmd" ]; then
+            return 1
+        fi
+        def=$(default_name_from_cmd "$cmd")
+        printf '\n'
+        read_trimmed "Имя ярлыка [Enter — $def]:"
+        name=$READ_VALUE
+        [ -n "$name" ] || name=$def
+        printf '\n'
+        out=$("$SHORTCUTS_BIN" create command "$cmd" "$name" 2>&1)
+        rc=$?
+    else
+        header "Папка для ярлыка"
+        printf '  %sНапример: /root, /persist, /etc/kos%s\n\n' "$MUTE" "$RST"
+        read_trimmed "Путь к папке [q — отмена]:"
+        folder=$READ_VALUE
+        if [ "$folder" = "q" ] || [ "$folder" = "Q" ] || [ -z "$folder" ]; then
+            return 1
+        fi
+        if [ ! -d "$folder" ]; then
+            pause_msg "Папка не найдена: $folder"
+            return 1
+        fi
+        def=$(basename "$folder")
+        [ -n "$def" ] || def="/"
+        printf '\n'
+        read_trimmed "Имя ярлыка [Enter — $def]:"
+        name=$READ_VALUE
+        [ -n "$name" ] || name=$def
+        printf '\n'
+        out=$("$SHORTCUTS_BIN" create folder "$folder" "$name" 2>&1)
+        rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+        pause_msg "$out"
+        return 0
+    fi
+    printf '  %s%s%s\n' "$ERR" "${out:-Не удалось создать ярлык}" "$RST"
+    pause_msg "Ярлык не создан."
+    return 1
+}
+
+rename_flow() {
+    key=$1
+    if [ -z "$key" ]; then
+        pause_msg "Не указан ярлык для переименования."
+        return 1
+    fi
+    is_custom=$("$SHORTCUTS_BIN" is-custom "$key" 2>/dev/null)
+    if [ "$is_custom" != "1" ]; then
+        pause_msg "Переименовать можно только свой ярлык."
+        return 1
+    fi
+    cur=$("$SHORTCUTS_BIN" name "$key" 2>/dev/null)
+    header "Переименовать ярлык"
+    printf '  %sСейчас: %s%s\n\n' "$MUTE" "${cur:-$key}" "$RST"
+    read_trimmed "Новое имя [Enter — отмена]:"
+    new_name=$READ_VALUE
+    if [ -z "$new_name" ]; then
+        return 1
+    fi
+    printf '\n'
+    out=$("$SHORTCUTS_BIN" rename "$key" "$new_name" 2>&1)
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        pause_msg "$out"
+        return 0
+    fi
+    printf '  %s%s%s\n' "$ERR" "${out:-Не удалось переименовать ярлык}" "$RST"
+    pause_msg "Имя не изменено."
+    return 1
+}
+
+if [ "${1:-}" = "rename" ]; then
+    rename_flow "${2:-}"
+else
+    create_flow
+fi
+exit 0

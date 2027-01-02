@@ -2,8 +2,9 @@
 # ==============================================================================
 # kOS — новогодний праздничный режим (kos-festive)
 # ==============================================================================
-# Включает и выключает праздничное оформление: новогодние обои, гирлянду в
-# верхней панели, ёлку в kos-dash и праздничный экран блокировки.
+# Включает и выключает праздничное оформление: прозрачные новогодние
+# оверлеи (ёлка/снег рисует kos-wallpaperd, гирлянда — в верхней панели)
+# поверх динамического слоя обоев и праздничный экран блокировки.
 #
 # Команды:
 #   kos-festive on       включить праздничный режим
@@ -84,33 +85,18 @@ save_state() { # $1 = 0|1
 }
 
 pick_wallpaper() {
-    if ! is_on; then
-        if [ -r "$RUN_DIR/theme.env" ]; then
-            _nw=$(grep '^KOS_WALLPAPER=' "$RUN_DIR/theme.env" 2>/dev/null | head -n 1 | sed 's/^KOS_WALLPAPER=//; s/^"//; s/"$//')
-            if [ -n "$_nw" ] && [ -r "$_nw" ]; then
-                printf '%s' "$_nw"
-                return 0
-            fi
-        fi
-        if [ -r /etc/kos/wallpaper.png ]; then
-            printf '%s' /etc/kos/wallpaper.png
-            return 0
-        fi
+    # Динамический слой (небо, волны, солнце/луна) рисует kos-wallpaperd
+    # поверх wbg; новогодний режим добавляет прозрачные оверлеи (ёлка, снег),
+    # а не подменяет обои статичной картинкой.
+    if [ -r "$WALL_DIR/base.png" ]; then
+        printf '%s' "$WALL_DIR/base.png"
+        return 0
     fi
-    if command -v kos_tz_init >/dev/null 2>&1; then
-        kos_tz_init
+    if [ -r /etc/kos/wallpaper.png ]; then
+        printf '%s' /etc/kos/wallpaper.png
+        return 0
     fi
-    _h=$(date +%H 2>/dev/null)
-    _h=${_h#0}
-    [ -n "$_h" ] || _h=0
-    case "$_h" in ''|*[!0-9]*) _h=0 ;; esac
-    if [ "$_h" -ge 7 ] && [ "$_h" -lt 18 ]; then
-        _w="$DAY_WALL"; _cw="$RUN_DIR/kos-newyear-wallpaper-day.png"
-    else
-        _w="$NIGHT_WALL"; _cw="$RUN_DIR/kos-newyear-wallpaper-night.png"
-    fi
-    [ -r "$_cw" ] && _w="$_cw"
-    printf '%s' "$_w"
+    printf '%s' "$DAY_WALL"
 }
 
 render_wallpapers() {
@@ -139,20 +125,18 @@ render_wallpapers() {
 
 apply_wallpaper() {
     [ -n "${KOS_FESTIVE_NO_WALLPAPER:-}" ] && return 0
-    _wp=$(pick_wallpaper)
-    [ -r "$_wp" ] || _wp="$DAY_WALL"
-    [ -r "$_wp" ] || _wp="$WALL_DIR/wallpaper-23.png"
+    # Не убиваем wbg и не подменяем пользовательские обои: kos-wallpaperd
+    # рисует прозрачный динамический слой поверх любой подложки. Если wbg
+    # вообще не запущен — поднимаем базовую подложку.
+    if pidof wbg >/dev/null 2>&1 || pidof swaybg >/dev/null 2>&1; then
+        return 0
+    fi
+    _wp="$WALL_DIR/base.png"
     [ -r "$_wp" ] || _wp="/etc/kos/wallpaper.png"
     [ -r "$_wp" ] || return 0
     if command -v wbg >/dev/null 2>&1; then
-        for _p in $(pidof wbg 2>/dev/null); do
-            kill "$_p" 2>/dev/null
-        done
         setsid wbg -s "$_wp" >/dev/null 2>&1 &
     elif command -v swaybg >/dev/null 2>&1; then
-        for _p in $(pidof swaybg 2>/dev/null); do
-            kill "$_p" 2>/dev/null
-        done
         setsid swaybg -i "$_wp" -m fill >/dev/null 2>&1 &
     fi
     return 0
@@ -163,12 +147,8 @@ restore_wallpaper() {
     if [ -x "$DAYNIGHT_BIN" ]; then
         "$DAYNIGHT_BIN" --apply >/dev/null 2>&1 && return 0
     fi
-    if command -v wbg >/dev/null 2>&1 && [ -r /etc/kos/wallpaper.png ]; then
-        for _p in $(pidof wbg 2>/dev/null); do
-            kill "$_p" 2>/dev/null
-        done
-        setsid wbg -s /etc/kos/wallpaper.png >/dev/null 2>&1 &
-    fi
+    apply_wallpaper
+    return 0
 }
 
 # Возраст процесса waybar в секундах (пусто, если процесса нет или он зомби).
@@ -382,9 +362,7 @@ cmd_on() {
     else
         echo "Праздничный режим: включён до перезагрузки (/persist недоступен)."
     fi
-    render_wallpapers
     apply_theme
-    apply_wallpaper
     restart_dash
 }
 
@@ -401,7 +379,9 @@ cmd_boot() {
     # салют при входе не запускаются — этим занимается kos-festive-auto
     # строго 1 января в окне 00:00–00:02 по местному времени.
     is_on || return 0
-    render_wallpapers
+    if [ -x "$DAYNIGHT_BIN" ]; then
+        "$DAYNIGHT_BIN" --render >/dev/null 2>&1 || true
+    fi
     apply_wallpaper
 }
 
