@@ -77,9 +77,12 @@ assets/brand/
 
 ## Где что стоит на сайте
 
-- **Шапка, футер и админка** — оригинальная пиксельная надпись kOS
-  (`website/public/assets/kos-mark.png`, 31×15; выводится ровно в 2× — 62×30 —
-  с `image-rendering: pixelated`, без растягивания).
+- **Шапка, футер и админка** — исправленный блочный знак kOS
+  (`website/public/assets/kos-mark.png`, 209×63: три плитки 63×63 с сеткой
+  7×7 по 9 px и прозрачными зазорами 10 px, у буквы K добавлена верхняя правая
+  диагональная палочка; выводится 100×30 с `image-rendering: pixelated`, без
+  растягивания; прежняя надпись 31×15 лежит рядом как
+  `kos-mark-wordmark.png`).
 - **Фавикон и иконки** — кружка без плитки: `favicon.svg`, `favicon.ico`,
   `favicon-{16x16,32x32,48x48,64x64}.png`, `apple-touch-icon.png`,
   `icon-192.png`, `icon-512.png`, `maskable-512.png`, `site.webmanifest`.
@@ -98,8 +101,8 @@ python assets/brand/tools/generate_brand_assets.py
 Скрипт не требует исходного листа: сетка 15×15 встроена в него. Он заново
 создаёт `assets/brand/**`, иконки и логотипы в `website/public/**`
 (шрифт для обложек берётся из `website/public/assets/fonts/kos-pixel.ttf`;
-`website/public/assets/kos-mark.png` — оригинальная надпись kOS — скрипт не
-трогает).
+блочный знак `website/public/assets/kos-mark.png` — копия
+`rootfs-gfx/etc/kos/kos-mark.png` — скрипт не трогает).
 
 ## GitHub: Social preview и аватар
 

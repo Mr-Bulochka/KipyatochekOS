@@ -65,7 +65,7 @@ def write_logo():
     # Блочный kOS как на референсе: три керамические плитки с полями,
     # тёмные буквы, оранжевый низ у «O». Ширина — 23 видимых колонки,
     # высота — 7 строк.
-    k = ["CDCCC", "CDCCC", "CDDCC", "CDCDC", "CDCCD"]
+    k = ["CDCCD", "CDCDC", "CDDCC", "CDCDC", "CDCCD"]
     o = ["CDDDC", "CDCDC", "CDCDC", "CDDDC", "COOOC"]
     s = ["CDDDC", "CDCCC", "CDDDC", "CCCDC", "CDDDC"]
     edge = "CCCCCCC"
@@ -85,7 +85,7 @@ def write_logo():
 def write_mark():
     """Блочный знак kOS для верхней панели: три керамические плитки."""
     path = os.path.join(ROOT, "rootfs-gfx", "etc", "kos", "kos-mark.png")
-    k = ["CDCCC", "CDCCC", "CDDCC", "CDCDC", "CDCCD"]
+    k = ["CDCCD", "CDCDC", "CDDCC", "CDCDC", "CDCCD"]
     o = ["CDDDC", "CDCDC", "CDCDC", "CDDDC", "COOOC"]
     s = ["CDDDC", "CDCCC", "CDDDC", "CCCDC", "CDDDC"]
     edge = "CCCCCCC"

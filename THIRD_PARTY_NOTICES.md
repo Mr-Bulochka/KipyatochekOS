@@ -8,8 +8,8 @@ the package set changes.
 
 ## Summary
 
-- Packages in the image: **525**
-- License expressions: **93**
+- Packages in the image: **547**
+- License expressions: **94**
 - kOS's own code: PolyForm Noncommercial 1.0.0 (see `LICENSE` and below)
 - Canonical license texts: `licenses/`
 - Written offer of source code for GPL/LGPL/AGPL components: `SOURCE_OFFER.md`
@@ -19,9 +19,10 @@ the package set changes.
 | License expression | Packages |
 | --- | ---: |
 | MIT | 91 |
-| GPL-2.0-or-later | 65 |
+| GPL-2.0-or-later | 66 |
 | LGPL-2.1-or-later | 48 |
-| BSD-3-Clause | 42 |
+| BSD-3-Clause | 43 |
+| custom | 27 |
 | GPL-3.0-or-later | 25 |
 | Apache-2.0 | 17 |
 | BSD-2-Clause | 12 |
@@ -29,10 +30,9 @@ the package set changes.
 | GPL-2.0-or-later AND LGPL-2.1-or-later | 12 |
 | X11 | 11 |
 | LGPL-2.0-or-later | 10 |
-| custom | 10 |
+| ISC | 9 |
 | LGPL-3.0-or-later | 9 |
 | MIT AND SGI-B-2.0 AND BSL-1.0 | 9 |
-| ISC | 8 |
 | Zlib | 8 |
 | MPL-2.0 | 7 |
 | SSH-OpenSSH | 7 |
@@ -41,13 +41,13 @@ the package set changes.
 | GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT | 4 |
 | LGPL-2.1-only | 4 |
 | LGPL-2.1-or-later AND GPL-2.0-or-later | 4 |
+| AFL-2.1 OR GPL-2.0-or-later | 3 |
 | GPL-2.0-or-later OR LGPL-3.0-or-later | 3 |
 | GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later ) | 3 |
 | GPL-3.0-or-later AND GPL-2.0-or-later AND GPL-2.0-only AND GPL-1.0-only AND LGPL-2.1-or-later AND BSD-1-Clause AND BSD-3-Clause AND BSD-4-Clause-UC AND MIT AND Public-Domain | 3 |
 | LGPL-2.1-or-later OR MPL-1.1 | 3 |
 | Net-SNMP | 3 |
 | Vim | 3 |
-| AFL-2.1 OR GPL-2.0-or-later | 2 |
 | BSD-3-Clause OR GPL-2.0-or-later | 2 |
 | GPL-2.0-or-later AND 0BSD AND Public-Domain AND LGPL-2.1-or-later | 2 |
 | GPL-2.0-or-later AND LGPL-2.0-or-later | 2 |
@@ -69,6 +69,7 @@ the package set changes.
 | BSD-2-Clause AND custom | 1 |
 | BSD-2-Clause OR GPL-2.0-only | 1 |
 | BSD-2-Clause custom | 1 |
+| BSD-3-Clause AND BSD-2-Clause AND ISC | 1 |
 | BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND Public Domain | 1 |
 | BSD-3-Clause AND IJG AND Zlib | 1 |
 | BSD-3-Clause OR GPL-2.0-only | 1 |
@@ -176,6 +177,7 @@ each package are the Alpine `aports` tree at the recorded commit:
 | cups-libs | 2.4.21-r0 | Apache-2.0 | cups | a48e888d13f9b7ed32ce693a2d884f93846f5448 |
 | curl | 8.23.0-r0 | curl | curl | c65a7b3f6d6bc4b3c0a8a6fff759d8fd05a167ce |
 | dbus | 1.16.6-r0 | AFL-2.1 OR GPL-2.0-or-later | dbus | 66869b7995da16fb73be68f2f57ee7b225db5f5d |
+| dbus-daemon-launch-helper | 1.16.6-r0 | AFL-2.1 OR GPL-2.0-or-later | dbus | 66869b7995da16fb73be68f2f57ee7b225db5f5d |
 | dbus-libs | 1.16.6-r0 | AFL-2.1 OR GPL-2.0-or-later | dbus | 66869b7995da16fb73be68f2f57ee7b225db5f5d |
 | device-mapper-event-libs | 2.03.35-r3 | GPL-2.0-or-later AND LGPL-2.1-or-later | device-mapper | a9f462dee63c7d522585e53f5c04b71eab563ec7 |
 | device-mapper-libs | 2.03.35-r3 | GPL-2.0-or-later AND LGPL-2.1-or-later | device-mapper | a9f462dee63c7d522585e53f5c04b71eab563ec7 |
@@ -441,6 +443,23 @@ each package are the Alpine `aports` tree at the recorded commit:
 | libyuv | 0.0.1928-r0 | BSD-3-Clause | libyuv | 6d055fa770a2fbbd807ee496c4dc8c69d00fbee4 |
 | libzbar | 0.23.93-r2 | LGPL-2.0-or-later | zbar | f3b3b20c95cbbcaf4f81fd1d083352a541c597fa |
 | libzmq | 4.3.5-r2 | MPL-2.0 | zeromq | 03fe9a0a61940d07592e897e7a5983e2c7d91fff |
+| linux-firmware-ath10k | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-ath11k | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-ath12k | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-brcm | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-cypress | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-dell | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-hp | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-intel | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-lenovo | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-libertas | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-mediatek | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-mwlwifi | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-rtl_nic | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-rtlwifi | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-rtw88 | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-rtw89 | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
+| linux-firmware-synaptics | 20260519-r0 | custom | linux-firmware | 0d703a66341886130fe4e46c51cd4f161d8b96b8 |
 | linux-pam | 1.7.1-r2 | BSD-3-Clause | linux-pam | b30bac94ff81d73cc5038f795cf60d82c2497a93 |
 | linuxconsoletools | 1.8.1-r1 | GPL-2.0-or-later | linuxconsoletools | 5502fb9a4079779377b5c86a996cb0ef774b8d6e |
 | llvm22-libs | 22.1.3-r1 | Apache-2.0 | llvm22 | 7d10bc6cb2ec4d1202cc140ecc753d3200d84fc2 |
@@ -497,6 +516,7 @@ each package are the Alpine `aports` tree at the recorded commit:
 | networkmanager | 1.52.2-r0 | GPL-2.0-or-later | networkmanager | 2c1b69b2787eaa36668fad293f3e21d75829f14e |
 | networkmanager-cli | 1.52.2-r0 | GPL-2.0-or-later | networkmanager | 2c1b69b2787eaa36668fad293f3e21d75829f14e |
 | networkmanager-initrd-generator | 1.52.2-r0 | GPL-2.0-or-later | networkmanager | 2c1b69b2787eaa36668fad293f3e21d75829f14e |
+| networkmanager-wifi | 1.52.2-r0 | GPL-2.0-or-later | networkmanager | 2c1b69b2787eaa36668fad293f3e21d75829f14e |
 | nftables | 1.1.6-r1 | GPL-2.0-or-later | nftables | e0326a8ae770e02742daadffe8a8e64d8290ce06 |
 | nghttp2-libs | 1.70.0-r0 | MIT | nghttp2 | d5a34efc88bbe8d18737fda28125071c4aef8517 |
 | ngrep | 1.49.0-r0 | custom | ngrep | cce65e25827f8a51a4e20c020e54069687fd2d2c |
@@ -535,6 +555,7 @@ each package are the Alpine `aports` tree at the recorded commit:
 | pciutils-libs | 3.15.0-r0 | GPL-2.0-or-later | pciutils | 6f2cdac966e30da20250e59cb11b899fbc03a957 |
 | pcre | 8.45-r4 | BSD-3-Clause | pcre | 58a609a9bf63314b01b3f268774c82d8d3afc73a |
 | pcre2 | 10.49-r0 | BSD-3-Clause | pcre2 | 3d497cbb3217749c4fb85f90f3b6f7908b0c1f95 |
+| pcsc-lite-libs | 2.4.0-r4 | BSD-3-Clause AND BSD-2-Clause AND ISC | pcsc-lite | 8f98e20b3b5b924d266d168b453e0a8467849572 |
 | pipewire-libs | 1.6.8-r4 | MIT AND LGPL-2.1-or-later | pipewire | ad5814b3ee6f1aef1ec86c64c973948d7869511d |
 | pixman | 0.46.4-r0 | MIT | pixman | 9337ac809a431f004386ea3e279e3d55f770e7d3 |
 | pkgconf | 2.5.1-r0 | ISC | pkgconf | c6f80aa8e59c70d19e2d556c526f151656058536 |
@@ -622,11 +643,13 @@ each package are the Alpine `aports` tree at the recorded commit:
 | wget | 1.25.0-r3 | GPL-3.0-or-later WITH OpenSSL-Exception | wget | 7a02ccbc115c031eddb5836df5ed9bf41fb3bd8a |
 | which | 2.23-r0 | GPL-2.0-or-later | which | 183087ae9c6007705b52b2a502a35b444ad41b95 |
 | whois | 5.6.6-r0 | GPL-2.0-or-later | whois | 5dcdef95fde3a1a56836cbeb71b0491d9eb0687e |
+| wireless-regdb | 2025.10.07-r0 | ISC | wireless-regdb | b622fe09a3d285b16d15fac251b30464be85f7aa |
 | wireless-tools | 30_pre9-r5 | GPL-2.0-only | wireless-tools | 999fda402ae45258bb76de73c05946c52eae3067 |
 | wireless-tools-libs | 30_pre9-r5 | GPL-2.0-only | wireless-tools | 999fda402ae45258bb76de73c05946c52eae3067 |
 | wireplumber-libs | 0.5.15-r0 | LGPL-2.1-or-later | wireplumber | adcd5342b81044f65eb3a5eaceee3d084ebfb182 |
 | wl-clipboard | 2.2.1-r1 | GPL-3.0-or-later | wl-clipboard | 2a247ad4cb1ad8ee64353a1c815ee855687c20d2 |
 | wlroots0.20 | 0.20.2-r0 | MIT | wlroots0.20 | 7ba24e6c28edf7c6ad9f3f0b5d9512ef13109ae6 |
+| wpa_supplicant | 2.11-r4 | BSD-3-Clause | wpa_supplicant | a5e7e28d156656420281cc42d2671d795239e6a7 |
 | x264-libs | 0.164.3108-r1 | GPL-2.0-or-later | x264 | 21efe0fb007d881e130592303c1a454434e055eb |
 | x265-libs | 4.1-r0 | GPL-2.0-or-later | x265 | d3b7a03815c4db9a1561bcad406ade4209c08145 |
 | xcb-util-renderutil | 0.3.10-r0 | MIT | xcb-util-renderutil | 72959c97a7f1a16c7cac34bca08b11266602e244 |
