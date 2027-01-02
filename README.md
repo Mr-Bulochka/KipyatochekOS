@@ -57,6 +57,11 @@ Chromium, который называется kOSb.
   `Super+ПКМ` меняет размер; `kos-window` рисует в шапке активного окна
   кнопки свернуть/развернуть/закрыть и держит трей свёрнутых окон (`Super+Z`
   — вернуть, `Super+Shift+Z` — свернуть).
+- Загрузка и терминал показывают каноническую ASCII-чашку kOS (`kos-boot`,
+  `/etc/kos/shrc`), а `kos-brand` собирает её в бренд-лок-ап с пиксельной
+  «Кружкой >_» для `kos-welcome`, TUI-экрана блокировки `kos-lock` и
+  «О системе» (`kos-sysinfo`). В бренд-паке вырезы `>_` и ручки PNG/SVG
+  прозрачные, фавикон — кружка на тёмной плитке `#1A120C`.
 - Меню по `Super+Shift+M` (`kos-menu`) — плавающее окно foot с иконками Nerd
   Font: две страницы (основная и «ещё» по `e`: Магазин, Безопасность,
   Анонимность, Пентест, Обновления, Заметки, Калькулятор, Приветствие,
@@ -72,7 +77,8 @@ Chromium, который называется kOSb.
   `kos-welcome`, который сам открывается при первом входе (`--if-needed`,
   флаг `/persist/kos-welcome.done`): язык интерфейса ru/en, часовой пояс,
   доступность (крупный шрифт, контраст, уменьшение анимаций) и блокировка
-  экрана/пароль.
+  экрана/пароль. Вверху окна — бренд-лок-ап из ASCII-чашки и пиксельной
+  «Кружки >_» (`kos-brand lockup`) с фоном темы.
 - Экран блокировки `kos-screenlock`: swaylock + PAM (`Super+L`), автоблокировка
   по простою через swayidle, общий пароль с `kos-lock`; если пароль не задан,
   показывается подсказка и уведомление, а при недоступности swaylock
@@ -191,7 +197,8 @@ Alpine, а не упрощённые встроенные команды.
 - **Команды kOS:** `kos`, `kos-install`, `kos-fetch`, `kos-sys`, `kos-files`,
   `kos-music`, `kos-settings`, `kos-theme`, `kos-presets`, `kos-selftest`,
   `kos-shortcuts`, `kos-launch`, `kos-open`, `kos-sidebar`, `kos-window`,
-  `kos-layout-toggle`, `kos-wallpaperd`, `kos security`.
+  `kos-brand`, `kos-boot`, `kos-sysinfo`, `kos-layout-toggle`,
+  `kos-wallpaperd`, `kos security`.
 - **Безопасность и анонимность:** `kos-security`, `kos-firewall`, `kos-lock`,
   `kos-anon`, `kos-vault`, `kos-wipe`, `kos-passgen`.
 - **Пентест, форензика и пароли:** `kos-pentest`, `kos-recon`, `kos-lab`,
@@ -435,6 +442,15 @@ scratchpad и показываются чипами в трее над доко�
 `Super+Z` возвращает последнее свёрнутое окно, `Super+Shift+Z` сворачивает
 активное.
 
+Правила Sway привязаны к точным `app_id` (`^kos-...$`), `kos-arrange-once`
+сначала меняет размер, затем позицию и повторяет раскладку через 0.2 с;
+`kos-window` возвращает floating-геометрию после разворачивания с
+повторными попытками, а `kos-daynight` — после перерисовки темы или
+доступности. `kos-term` задаёт заголовки окон (`kOS — терминал`,
+`kOS — калькулятор`, `kOS — настройки`, `kOS — система`), часы Waybar
+обновляются раз в секунду, а `kos-fetch` перерисовывает карточку при
+изменении размера окна.
+
 На рабочем столе (стол `1:home`):
 
 - в центре — ASCII-чашка, имя «KipyatochekOS» и цитата (`kos-dash`);
@@ -460,9 +476,11 @@ scratchpad и показываются чипами в трее над доко�
 `settings`, `solitaire`, `trash`, `doom`, а «Дом» возвращает на `1:home`.
 Если окно приложения уже открыто на другом столе, сайдбар переносит его на
 текущий; свёрнутое окно возвращает из scratchpad, иначе запускает
-приложение. Ярлыки и `kos-launch <id>` запускают приложение на текущем
-столе и не переключают воркспейс из поля `Workspace` (старое поведение —
-`kos-launch --workspace <id>` или `KOS_LAUNCH_WORKSPACE=1`). Сайдбар не
+приложение. Пункт «Корзина» создаёт `/persist/.Trash` (или `/run/kos/.Trash`)
+и открывает её в `kos-files-gui`. Ярлыки и `kos-launch <id>` запускают
+приложение на текущем столе и не переключают воркспейс из поля `Workspace`
+(старое поведение — `kos-launch --workspace <id>` или
+`KOS_LAUNCH_WORKSPACE=1`). Сайдбар не
 закрепляется и не скрывается; «Косынка» и Doom
 появляются, когда включены пасхалки, а в новогоднем режиме сверху есть пункт
 «Праздник». Нижний док — Терминал, Файлы, Браузер, Настройки и Выход, справа
@@ -559,7 +577,8 @@ scratchpad и показываются чипами в трее над доко�
   центре (ASCII-чашка из `/etc/kos/ascii/`, имя «KipyatochekOS» и цитата),
   `kos-fetch` справа сверху (карточка системы, бинарник на Rust из
   `rust/kos-fetch/`) и `kos-sys` справа снизу (CPU, память, swap и процессы).
-  `kos-fetch` и `kos-sys` используют штатную шапку Sway с рабочими кнопками.
+  `kos-fetch` и `kos-sys` используют штатную шапку Sway с рабочими кнопками;
+  `kos-fetch` перерисовывает карточку при изменении размера окна.
   Пока на `1:home` открыто обычное окно приложения, `kos-window` убирает
   виджеты и полосу ярлыков на скрытый стол `9:home-widgets` и возвращает их
   обратно, когда окон нет. Расставляет их `kos-arrange` через
@@ -623,6 +642,27 @@ python build/gen_cup.py
 
 Подробнее про свой `.desktop`, конфиги и пересборку — в
 `docs/customization.md`.
+
+## Бренд и ASCII-чашка
+
+Главный маскот ОС — каноническая ASCII-чашка «Cup of coffee»
+(`/etc/kos/ascii/cup-big.txt` и `cup-mini.txt`): она используется в
+`kos-dash`, `kos-fetch`, загрузочной анимации `kos-boot`, приветствии
+интерактивного терминала (`/etc/kos/shrc`), `kos-welcome`, TUI-экране
+блокировки `kos-lock`, «О системе» (`kos-sysinfo`) и `kos-games`/`kos-menu`.
+Пиксельная «Кружка >_» — маркетинговый логотип: в системе она появляется в
+лок-апе `kos-brand lockup` (ASCII-чашка + кружка рядом) в `kos-welcome`,
+`kos-lock` и `kos-sysinfo`, а также в `/usr/share/kos/brand/`
+(`kos-mug-*.png`, `kos-mug.svg`, `kos-mug.xpm`, `kos-mug.ans`).
+
+Команды `kos-brand`: `cup`, `cup-mini`, `mug [BG]`, `lockup [BG]`, `paths`,
+`check`. В PNG/SVG логотипа вырезы `>_` и ручки прозрачные (`alpha=0`);
+фавикон и иконки — кружка на тёмной скруглённой плитке `#1A120C`. На сайте
+в шапке, футере и админке выводится пиксельная надпись kOS
+(`website/public/assets/kos-mark.png`, 31×15, масштаб 2× без растягивания),
+есть секция «Бренд» на `/about` и Open Graph-обложка. Полный бренд-пак для
+GitHub и печати лежит в `assets/brand/`, его README —
+`assets/brand/README.md`.
 
 ## Игры
 
@@ -947,7 +987,8 @@ kos-wallpaperd --dump out.png --hour 19   # кадр в PNG без Wayland
   всплывающее уведомление с подсказкой `kos-screenlock set-password` (или
   пункт «Блокировка экрана» в `kos-welcome`).
 - Если `swaylock` недоступен, PAM не настроен или `swaylock` завершился с
-  ошибкой, используется TUI-фолбэк `kos-lock lock` (полноэкранное окно foot).
+  ошибкой, используется TUI-фолбэк `kos-lock lock` (полноэкранное окно foot)
+  с бренд-лок-апом `kos-brand lockup` вверху.
 - Автоблокировка по простою — `swayidle`, таймаут `idle_timeout=600` с в
   `/etc/kos/screenlock.conf` (перекрывается `/persist/kos-screenlock.conf`;
   `0` — выключить). `login_lock=1` (или `KOS_LOGIN_LOCK=1`) блокирует экран
@@ -1043,8 +1084,12 @@ Alpine). Исходник лежит в `games/solitaire/`, бинарник —
 анимации `anim/` и `wallpaper.png`),
 `build/gen_ui_assets.py` (иконки Nerd Font
 `kos-icons`, логотип и пасхалки), `build/gen_theme_assets.py` (шаблоны
-Waybar из палитры), `build/gen_cup.py` (ASCII-чашка для `kos-dash` и
-`kos-fetch`), `build/gen_teapot.py` (чайник на загрузке). Общая палитра и
+Waybar из палитры), `build/gen_cup.py` (ASCII-чашка для `kos-dash`,
+`kos-fetch`, `kos-boot`, `shrc` и `kos-brand`), `build/gen_teapot.py`
+(базовый чайник для TUI; в графической сборке `rootfs-gfx/usr/bin/kos-boot`
+показывает ASCII-чашку). Бренд-помощник `kos-brand` и ассеты
+`/usr/share/kos/brand/` (`kos-mug-*.png`, `kos-mug.svg`, `kos-mug.xpm`,
+`kos-mug.ans`) описаны в `rootfs-gfx/usr/share/kos/brand/README.md`. Общая палитра и
 расчёт времени суток для сборки — в `build/kos_theme.py`. Генераторы
 пиксельных иконок и шрифта (`gen_pixel_icons.py`, `gen_pixel_font.py`)
 остаются для пиксельного слоя (иконки ярлыков, шрифт «kOS Pixel»).
@@ -1484,8 +1529,9 @@ Apache-2.0, MIT, BSD, MPL-2.0, OFL-1.1 и другие; они распрост�
 - `keys/kos-release.asc` и `build/sign-release.py` — публичный GPG-ключ
   kos-release и подпись релизных артефактов (SHA256SUMS, ISO, initramfs, ядро,
   sha256); приватный ключ в репозиторий не входит.
-- ASCII-чашка «Cup of coffee» (используется в `kos-dash` и `kos-fetch`,
-  файлы в `rootfs-gfx/etc/kos/ascii/`) взята с
+- ASCII-чашка «Cup of coffee» (используется в `kos-dash`, `kos-fetch`,
+  `kos-boot`, приветствии терминала, `kos-welcome`, `kos-lock`, `kos-sysinfo`
+  и `kos-brand`, файлы в `rootfs-gfx/etc/kos/ascii/`) взята с
   [texteditor.com/gallery/food](https://texteditor.com/gallery/food/#art-coffee),
   автор TextEditor.com, лицензия CC BY 4.0.
 - Doom и doomgeneric — id Software и ozkl, лицензия GNU GPL v2, исходники в

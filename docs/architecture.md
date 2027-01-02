@@ -13,7 +13,8 @@
    ядра, поднимает `udev`, применяет харденинг sysctl (встроенный минимум и
    `/etc/sysctl.d/99-kos.conf`), ищет и монтирует `/persist`, настраивает
    сеть (DHCP), запускает `kos-firewall boot` в фоне, собирает кэши шрифтов и
-   картинок, показывает анимацию загрузки и выбирает режим:
+   картинок, показывает анимацию загрузки `kos-boot` с канонической
+   ASCII-чашкой и выбирает режим:
    - `alpha` — графический рабочий стол;
    - `tui` — текстовый рабочий стол;
    - `minimal` — чистая консоль.
@@ -23,8 +24,8 @@
    (сводка о системе) и `kos-sys` (монитор), — полосу ярлыков
    `kos-desktop --band`, а также `kos-arrange` (расстановка окон),
    `kos-window daemon` (кнопки свернуть/развернуть/закрыть в шапке активного
-   окна, трей свёрнутых и скрытие виджетов `1:home` на стол
-   `9:home-widgets`, пока открыто окно приложения), `kos-layout-watch`
+   окна, трей свёрнутых, скрытие виджетов `1:home` на стол `9:home-widgets`
+   и возврат floating-геометрии после maximize), `kos-layout-watch`
    (индикатор раскладки в часах), `kos-daynight` (тема по времени суток,
    обои, панели и системный часовой пояс через `/etc/localtime` и
    `/etc/timezone`; он же запускает `kos-wallpaperd` для плавной анимации
@@ -39,6 +40,10 @@
    включён `login_lock`. Подписи интерфейса берутся из
    `/usr/share/kos/i18n/*.tsv` через `/usr/bin/kos-lang-env` (язык —
    `/persist/kos-lang.conf` или `/run/kos/kos-lang.conf`, по умолчанию `ru`).
+   Заголовки окон задаёт `kos-term` (`kOS — терминал`, `kOS — калькулятор`,
+   `kOS — настройки`, `kOS — система`), а `kos-brand` собирает бренд-лок-ап
+   из ASCII-чашки и пиксельной «Кружки >_» для `kos-welcome`, `kos-lock` и
+   `kos-sysinfo`.
 
 ## Что где лежит
 
@@ -67,19 +72,26 @@ rootfs-gfx/             графический слой
                         kos-newyear-day.png / kos-newyear-night.png
   etc/kos/wallpaper.png дневной запасной кадр обоев
   etc/kos/kos-newyear-lock.png  новогодний экран блокировки 1920x1080
-  etc/kos/ascii/        ASCII-арт (чашка для kos-dash и kos-fetch)
+  etc/kos/ascii/        ASCII-арт (чашка для kos-dash, kos-fetch, kos-boot,
+                        shrc и kos-brand)
+  etc/kos/shrc          приветствие интерактивного shell с ASCII-чашкой
   etc/xdg/foot/         конфиги foot (терминал, dash, panel, menu, bar)
   etc/kosb/             стартовая страница и расширение kOSb
   etc/apk/repositories, etc/apk/keys/kos@kipyatochek.rsa.pub  локальный
                         APK-репозиторий kOS и его публичный ключ
   usr/share/kos/repo/x86_64/  .apk и подписанный APKINDEX.tar.gz (kos-tools,
                         kos-games, kos-docs, kos-meta)
+  usr/bin/kos-boot      загрузочная анимация с ASCII-чашкой (перекрывает
+                        базовый чайник)
+  usr/bin/kos-brand     ASCII-чашка, кружка >_ и бренд-лок-ап
   usr/bin/kos-dash      центральный виджет (чашка, имя, цитата)
   usr/bin/kos-fetch     сводка о системе (Rust)
   usr/bin/kos-sys       системный монитор
   usr/bin/kos-menu      меню по Super+Shift+M (окно foot)
   usr/bin/kos-sidebar   лаунчер окон в сайдбаре (текущий стол, 1:home)
-  usr/bin/kos-window    кнопки окон в шапке, трей свёрнутых и скрытие виджетов 1:home
+  usr/bin/kos-window    кнопки окон в шапке, трей свёрнутых, скрытие виджетов
+                        1:home и возврат floating-геометрии
+  usr/bin/kos-sysinfo   «О системе» с бренд-лок-апом
   usr/bin/kos-layout-toggle, kos-layout-watch, kos-layout-get, kos-layout-lib
                         раскладка EN/RU и индикатор в часах
   usr/bin/kos-daynight  тема по времени суток, обои и панели
@@ -100,8 +112,11 @@ rootfs-gfx/             графический слой
   usr/bin/kos-settings  настройки (TUI)
   usr/bin/kos-cal       календарь (TUI, окно foot)
   usr/bin/kos-arrange*  расстановка плавающих окон на 1:home (включая полосу
-                        ярлыков kos-desktop 537x190 в 160,40; скрытые на
-                        9:home-widgets виджеты не перекладывает)
+                        ярлыков kos-desktop 537x190 в 160,40; resize до move,
+                        повторный проход; скрытые на 9:home-widgets виджеты
+                        не перекладывает)
+  usr/share/kos/brand/  kos-mug-*.png, kos-mug.svg, kos-mug.xpm, kos-mug.ans и
+                        README бренда ОС
   usr/bin/kos-desktop   полоса ярлыков рабочего стола (--band) и полный
                         пиксельный режим (Rust + SDL2)
   usr/bin/kos-settings-pixel, kos-cal-pixel  пиксельные приложения (не
@@ -138,8 +153,9 @@ docs/                   эта документация
 
 Стандартный интерфейс: Sway запускает `kos-desktop --band` (полоса ярлыков
 рабочего стола), терминальные `kos-menu`, `kos-settings`, `kos-cal`,
-`kos-window` (кнопки в шапках окон, трей свёрнутых и скрытие ярлыков/виджетов
-`1:home` при открытом окне), `kos-layout-watch` (индикатор раскладки),
+`kos-window` (кнопки в шапках окон, трей свёрнутых, скрытие ярлыков/виджетов
+`1:home` при открытом окне и возврат геометрии), `kos-term` (заголовки окон),
+`kos-layout-watch` (индикатор раскладки),
 `kos-daynight`/`kos-wallpaperd` (тема, системный TZ и плавные обои),
 `kos-welcome --if-needed` (первый вход) и модули Waybar (верхняя панель,
 сайдбар-лаунчер `kos-sidebar`, нижний док). `kos-launch` запускает
@@ -178,7 +194,8 @@ docs/                   эта документация
   `night.png`, `shimmer-00..15.png`, `anim.json`) с пиксельными солнцем,
   луной и свечением, новогодних спрайтов и обоев (`kos-newyear-*.png`,
   `kos-newyear-lock.png`), иконок Nerd Font (`kos-icons`), шаблонов Waybar,
-  ASCII-чашки и загрузочного чайника;
+  ASCII-чашки (в графической сборке `kos-boot` показывает её вместо
+  загрузочного чайника) и бренд-ассетов `assets/brand/`;
 - `build/kos_repo.py` — локальный APK-репозиторий (`kos-tools`, `kos-games`,
   `kos-docs`, `kos-meta`, подписанный `APKINDEX.tar.gz`, публичный ключ);
 - `build/gen_pixel_icons.py`, `gen_pixel_font.py` — ассеты пиксельного
@@ -239,8 +256,9 @@ docs/                   эта документация
   `kos-festive on`/`off`, `kos-festive-auto --check` и `--window`,
   `kos-lang get`, `kos-lang set en`/`ru`, `kos-layout-get`,
   `kos-wallpaperd --status`, `kos-window status`, `kos-screenlock status`,
-  `kos-welcome --status`, `date` и `kos-clock` (общий TZ), `apk update` и
-  `apk add --no-network kos-meta` (локальный репозиторий kOS).
+  `kos-welcome --status`, `date` и `kos-clock` (общий TZ), `kos-brand check`,
+  `kos-brand lockup`, `apk update` и `apk add --no-network kos-meta`
+  (локальный репозиторий kOS).
 
 ## Экспериментальное ядро
 

@@ -102,6 +102,45 @@
   `kOS-beta.iso`, `kOS-newyear.iso`, initramfs, `.sha256`, `build.txt` и
   `SHA256SUMS`.
 
+### Пересборка беты: исправления окон и бренд — 2 января 2027
+
+- Геометрия окон: правила Sway привязаны к точным `app_id` (`^kos-menu$`,
+  `^kos-welcome$`, `^kos-cal$`, `^kos-cal-pixel$`, `^kos-fetch$`,
+  `^kos-files-gui$` и т.д.), чтобы `kos-cal` не перехватывал `kos-cal-pixel`
+  и соседние окна. `kos-arrange-once` сначала меняет размер, затем позицию и
+  повторяет раскладку через 0.2 с; `kos-window` восстанавливает
+  floating-геометрию после maximize с повторными попытками; `kos-daynight`
+  возвращает плавающие окна после перерисовки темы/доступности (Waybar
+  CSS/config).
+- Заголовки окон: `kos-term` задаёт `--title` (`kOS — терминал`,
+  `kOS — калькулятор`, `kOS — настройки`, `kOS — система`), `kos-calc`,
+  `kos-settings` и `kos-sys` выставляют OSC 0; `kos-fetch` перерисовывает
+  карточку при изменении размера окна; часы Waybar обновляются раз в
+  секунду.
+- Корзина: `kos-sidebar trash` создаёт `/persist/.Trash` (при смонтированном
+  `/persist`) или `/run/kos/.Trash` и всегда передаёт `--path` в
+  `kos-files-gui`.
+- Часовой пояс и доступность: системный TZ применяется через
+  `/etc/localtime` и `/run/kos/tz.env` для shell; после смены доступности
+  или темы плавающие окна возвращаются на место.
+- Бренд и ASCII-чашка: `kos-boot` показывает каноническую ASCII-чашку
+  `cup-big.txt` (перекрывает базовый чайник), `/etc/kos/shrc` печатает её в
+  новом интерактивном терминале, если `kos-fetch` уже не нарисовал чашку.
+  `kos-brand` (`cup`, `cup-mini`, `mug`, `lockup`, `paths`, `check`) даёт
+  лок-ап из ASCII-чашки и пиксельной «Кружки >_»; лок-ап добавлен в
+  `kos-welcome`, TUI `kos-lock` и `kos-sysinfo`, иконка чашки — в
+  `kos-games`/`kos-menu`.
+- Бренд-ассеты: в PNG/SVG кружки вырезы `>_` и ручки прозрачные (`alpha=0`),
+  фавикон — кружка на тёмной скруглённой плитке `#1A120C`; в
+  `/usr/share/kos/brand/` лежат `kos-mug-*.png`, `kos-mug.svg`, `kos-mug.xpm`,
+  `kos-mug.ans` и README.
+- Сайт: в шапке, футере и админке восстановлена пиксельная надпись kOS
+  (`kos-mark.png`, 31×15, 62×30 без растягивания), добавлены фавиконы,
+  Open Graph и секция «Бренд» на `/about`.
+- Пересобраны образы 0.2.0-beta (commit `4fa4fd5`): обновлены
+  `kOS-beta.iso`, `kOS-newyear.iso`, initramfs, `.sha256`, `build.txt` и
+  `SHA256SUMS`.
+
 ### Оформление рабочего стола
 
 - Обои — плавная анимация `kos-wallpaperd` (Wayland layer-shell, 2 кадра/с):
